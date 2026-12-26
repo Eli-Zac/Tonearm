@@ -8,7 +8,7 @@
 //!   the cache passes its size limit.
 //! - `downloads` holds the songs you chose to keep. They are never evicted,
 //!   carry their details and cover in `index.json`, and play with no
-//!   connection at all.
+//!   connection at all. Their lyrics are beside them (`lyrics_saved`).
 
 use crate::hook::Hook;
 use crate::innertube::model::{Item, Kind, Page, Shelf};
@@ -47,6 +47,7 @@ pub const CACHE_CHOICES: [u64; 5] = [0, 512, 1024, 2048, 5120];
 
 const AUDIO: &str = "m4a";
 const COVER: &str = "jpg";
+const LYRICS: &str = "lyrics";
 const VOICE: &str = "voice";
 const COVER_PX: u32 = 544;
 
@@ -127,6 +128,10 @@ fn download_file(video_id: &str) -> Option<PathBuf> {
 
 fn cover_file(video_id: &str) -> Option<PathBuf> {
     safe(video_id).then(|| Some(downloads_dir()?.join(format!("{video_id}.{COVER}"))))?
+}
+
+fn lyrics_file(video_id: &str) -> Option<PathBuf> {
+    safe(video_id).then(|| Some(downloads_dir()?.join(format!("{video_id}.{LYRICS}"))))?
 }
 
 fn now() -> u64 {
@@ -258,6 +263,43 @@ impl Drop for Streaming {
 /// The video ids of every downloaded song, in no order. Reads no files.
 pub fn downloaded_ids() -> Vec<String> {
     state().downloads.keys().cloned().collect()
+}
+
+pub(crate) fn ids_newest_first() -> Vec<String> {
+    let state = state();
+    let mut saved: Vec<(u64, String)> = state.downloads.iter().map(|(id, s)| (s.at, id.clone())).collect();
+    saved.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+    saved.into_iter().map(|(_, id)| id).collect()
+}
+
+/// A download as the lyrics sources are asked for it. None for a song that
+/// isn't one.
+pub(crate) fn lyrics_song(video_id: &str) -> Option<crate::lyrics_saved::Song> {
+    let state = state();
+    let saved = state.downloads.get(video_id)?;
+    let item = &saved.item;
+    let artist = crate::history::artist_of(item);
+    let listed = item.duration_secs();
+    Some(crate::lyrics_saved::Song {
+        title: item.title.clone(),
+        artist: if artist.is_empty() { song_artist(item) } else { artist },
+        seconds: if listed > 0.0 { listed } else { saved.seconds },
+        video: crate::innertube::is_video(item),
+    })
+}
+
+/// What `lyrics_saved` keeps for a download.
+pub(crate) fn lyrics_text(video_id: &str) -> Option<String> {
+    let path = lyrics_file(video_id).filter(|_| is_downloaded(video_id))?;
+    std::fs::read_to_string(path).ok()
+}
+
+/// False when it couldn't be written, or the download is gone: looked at and
+/// written in one go, so none is left behind by a removal.
+pub(crate) fn keep_lyrics(video_id: &str, text: &str) -> bool {
+    let state = state();
+    state.downloads.contains_key(video_id)
+        && lyrics_file(video_id).is_some_and(|path| write_atomic(&path, text.as_bytes()).is_ok())
 }
 
 /// The web link of a download's cover, for another device: the cover file
@@ -488,7 +530,7 @@ pub fn usage() -> (u64, u64) {
     let sum = |folder, ext| listing(folder, ext).iter().map(|f| f.1).sum::<u64>();
     (
         cached().iter().map(|f| f.1).sum(),
-        sum(downloads_dir(), AUDIO) + sum(downloads_dir(), COVER),
+        sum(downloads_dir(), AUDIO) + sum(downloads_dir(), COVER) + sum(downloads_dir(), LYRICS),
     )
 }
 
@@ -817,7 +859,7 @@ pub fn title_of(video_id: &str) -> Option<String> {
     state().downloads.get(video_id).map(|s| s.item.title.clone())
 }
 
-/// Deletes a download and its cover. Blocks on the disk.
+/// Deletes a download, its cover and its lyrics. Blocks on the disk.
 pub fn remove(video_id: &str) {
     let mut state = state();
     if state.downloads.remove(video_id).is_none() {
@@ -825,11 +867,16 @@ pub fn remove(video_id: &str) {
     }
     save_index(&state);
     drop(state);
-    if let Some(path) = download_file(video_id) {
-        let _ = std::fs::remove_file(path);
+    crate::lyrics_saved::forget(video_id);
+    if let Some(folder) = downloads_dir().filter(|_| safe(video_id)) {
+        delete_files(&folder, video_id);
     }
-    if let Some(path) = cover_file(video_id) {
-        let _ = std::fs::remove_file(path);
+}
+
+/// Deletes everything kept in `folder` for a download.
+fn delete_files(folder: &std::path::Path, video_id: &str) {
+    for extension in [AUDIO, COVER, LYRICS] {
+        let _ = std::fs::remove_file(folder.join(format!("{video_id}.{extension}")));
     }
 }
 
@@ -878,6 +925,9 @@ pub fn queue(
                 state.busy.remove(&video_id);
                 state.progress.remove(&video_id);
                 state.saving.retain(|(id, _)| *id != video_id);
+            }
+            if result.is_ok() {
+                crate::lyrics_saved::want(&video_id, false);
             }
             EVENTS.emit(Event::Finished {
                 item,
@@ -990,6 +1040,18 @@ mod tests {
         assert!(!safe("../evil"));
         assert!(!safe("a b"));
         assert!(!safe(""));
+    }
+
+    #[test]
+    fn a_removed_download_takes_its_lyrics_along() {
+        let folder = std::env::temp_dir().join(format!("tonearm-offline-{}", std::process::id()));
+        for name in ["gone.m4a", "gone.jpg", "gone.lyrics", "stays.lyrics"] {
+            write_atomic(&folder.join(name), b"x").unwrap();
+        }
+        delete_files(&folder, "gone");
+        let left: Vec<_> = std::fs::read_dir(&folder).unwrap().flatten().map(|e| e.file_name()).collect();
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(left, ["stays.lyrics"], "and no .part of a file written whole");
     }
 
     #[test]

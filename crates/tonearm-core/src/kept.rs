@@ -60,6 +60,11 @@ impl<T: Clone> Kept<T> {
         }
     }
 
+    /// Lets go of what is kept for `key`, for the next ask to find anew.
+    pub fn forget(&self, key: &str) {
+        self.slots().retain(|(k, _)| k != key);
+    }
+
     pub fn clear(&self) {
         self.slots().clear();
     }
@@ -81,6 +86,8 @@ mod tests {
         assert_eq!((kept.get("a"), kept.get("b"), kept.get("c")), (None, Some(2), Some(3)), "the oldest makes room");
         kept.change(|n| *n *= 10);
         assert_eq!((kept.get("b"), kept.get("c")), (Some(20), Some(30)));
+        kept.forget("b");
+        assert_eq!((kept.get("b"), kept.get("c")), (None, Some(30)));
         kept.clear();
         assert_eq!(kept.get("c"), None);
     }

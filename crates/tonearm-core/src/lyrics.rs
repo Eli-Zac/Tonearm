@@ -18,6 +18,9 @@
 use crate::innertube::{agent, Client};
 use crate::kept::Kept;
 use serde_json::Value;
+use std::cell::Cell;
+use std::cmp::Reverse;
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 const AGENT: &str = concat!("tonearm/", env!("CARGO_PKG_VERSION"));
@@ -30,7 +33,7 @@ pub struct Syllable {
     pub text: String,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Line {
     pub start: u32,
     pub end: u32,
@@ -49,7 +52,7 @@ pub struct Line {
     pub translation: String,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Lyrics {
     pub lines: Vec<Line>,
     /// False for plain text. Then every start and end is zero.
@@ -112,43 +115,77 @@ pub fn cached(video_id: &str) -> Option<Lyrics> {
     FOUND.get(video_id)
 }
 
-/// The song's lyrics from the first source that has them, or from those
-/// found already. Blocks.
+/// The song whose lyrics were last asked for to show. Better ones kept for
+/// it meanwhile wait until it next comes on, so the lines on show never move.
+static SHOWN: Mutex<String> = Mutex::new(String::new());
+
+/// The song's lyrics, to show: those found already, those kept with its
+/// download, or the first source's that has them. Blocks.
 pub fn fetch(client: &Client, q: &Query) -> Option<Lyrics> {
+    let last = std::mem::replace(&mut *SHOWN.lock().unwrap_or_else(PoisonError::into_inner), q.video_id.to_string());
+    find(client, q, last == q.video_id)
+}
+
+/// As `fetch`, for a song not on yet, or not to show.
+pub(crate) fn fetch_ahead(client: &Client, q: &Query) -> Option<Lyrics> {
+    let on_show = *SHOWN.lock().unwrap_or_else(PoisonError::into_inner) == q.video_id;
+    find(client, q, on_show)
+}
+
+fn find(client: &Client, q: &Query, on_show: bool) -> Option<Lyrics> {
     if q.video_id.is_empty() {
-        return look_up(client, q);
+        return look_up(client, q).ok().flatten();
     }
-    FOUND.get_or(q.video_id, || look_up(client, q))
+    if !on_show && crate::lyrics_saved::take_better(q.video_id) {
+        FOUND.forget(q.video_id);
+    }
+    FOUND.get_or(q.video_id, || match crate::offline::lyrics_song(q.video_id) {
+        Some(song) => crate::lyrics_saved::fetch(client, q.video_id, song, q.seconds),
+        None => look_up(client, q).ok().flatten(),
+    })
 }
 
 /// Gets the song up next's lyrics, and their translation where Settings ask
 /// for one, so both are there when it starts. Blocks.
 pub fn prepare(client: &Client, q: &Query) {
     let target = crate::settings::TRANSLATE_CHOICES[crate::settings::translate()];
-    let Some(mut lyrics) = fetch(client, q).filter(|_| !target.is_empty()) else { return };
+    let Some(mut lyrics) = fetch_ahead(client, q).filter(|_| !target.is_empty()) else { return };
     let missing = official_translations(&mut lyrics.lines, target);
     translate_missing(&mut lyrics.lines, &missing, target);
 }
 
-/// Synced lyrics also tell automix when someone sings (`vocals::learn`),
-/// so mixes keep off it.
-fn look_up(client: &Client, q: &Query) -> Option<Lyrics> {
-    let found = fetch_from_sources(client, q).filter(|found| !found.lines.is_empty());
-    if let Some(lyrics) = &found {
-        crate::vocals::learn(q.video_id, lyrics);
-    }
-    found
+/// Nothing was found, but not every source could be asked.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Failed;
+
+/// What the sources are asked with, and whether one couldn't be reached.
+struct Http {
+    agent: ureq::Agent,
+    trouble: Cell<bool>,
 }
 
-fn fetch_from_sources(client: &Client, q: &Query) -> Option<Lyrics> {
-    let http = agent(Duration::from_secs(6));
+/// The song's lyrics from the sources, or None when nobody has any. Synced
+/// ones also tell automix when someone sings (`vocals::learn`), so mixes
+/// keep off it. Blocks.
+pub(crate) fn look_up(client: &Client, q: &Query) -> Result<Option<Lyrics>, Failed> {
+    let http = Http { agent: agent(Duration::from_secs(6)), trouble: Cell::new(false) };
+    let found = fetch_from_sources(client, &http, q).filter(|found| !found.lines.is_empty());
+    match &found {
+        Some(lyrics) => crate::vocals::learn(q.video_id, lyrics),
+        None if http.trouble.get() => return Err(Failed),
+        None => {}
+    }
+    Ok(found)
+}
+
+fn fetch_from_sources(client: &Client, http: &Http, q: &Query) -> Option<Lyrics> {
     let wrap = |lines: Vec<Line>, source| Lyrics {
         lines,
         synced: true,
         source,
     };
     if q.video {
-        if let Some(found) = video_lyrics(client, &http, q) {
+        if let Some(found) = video_lyrics(client, http, q) {
             return Some(found);
         }
         // A video with no song (a live set, a cover) can still be synced by
@@ -157,13 +194,13 @@ fn fetch_from_sources(client: &Client, q: &Query) -> Option<Lyrics> {
             return Some(wrap(lines, CAPTIONS));
         }
     }
-    if let Some(lines) = lrc_red(&http, q) {
+    if let Some(lines) = lrc_red(http, q) {
         return Some(wrap(lines, "lrc.red"));
     }
-    if let Some(lines) = better_lyrics(&http, q) {
+    if let Some(lines) = better_lyrics(http, q) {
         return Some(wrap(lines, "BetterLyrics"));
     }
-    if let Some(lines) = lrclib(&http, q) {
+    if let Some(lines) = lrclib(http, q) {
         return Some(wrap(lines, "LRCLIB"));
     }
     // A video no service knows that YouTube Music files as a song can
@@ -173,7 +210,7 @@ fn fetch_from_sources(client: &Client, q: &Query) -> Option<Lyrics> {
             return Some(wrap(lines, CAPTIONS));
         }
     }
-    let text = client.plain_lyrics(q.video_id).ok()??;
+    let text = client.plain_lyrics(q.video_id).map_err(|_| http.trouble.set(true)).ok()??;
     let lines = text
         .lines()
         .map(|l| Line {
@@ -191,12 +228,55 @@ fn fetch_from_sources(client: &Client, q: &Query) -> Option<Lyrics> {
 /// The source of lyrics from a video's own captions.
 pub const CAPTIONS: &str = "YouTube captions";
 
+/// Every source, in the order asked, those for a video's song first.
+const SOURCES: [&str; 8] = [
+    "lrc.red, timed to the video",
+    "BetterLyrics, timed to the video",
+    "LRCLIB, timed to the video",
+    "lrc.red",
+    "BetterLyrics",
+    "LRCLIB",
+    CAPTIONS,
+    "YouTube Music",
+];
+
+/// The source `name` names, if it is one still asked.
+pub(crate) fn source_named(name: &str) -> Option<&'static str> {
+    SOURCES.into_iter().find(|source| *source == name)
+}
+
+fn by_word(lyrics: &Lyrics) -> bool {
+    lyrics.lines.iter().any(|line| !line.syllables.is_empty())
+}
+
+/// Whether the times are surely the recording's own: a video's come from
+/// its captions, or its song's moved to fit it.
+fn in_step(lyrics: &Lyrics, video: bool) -> bool {
+    !video || lyrics.source == CAPTIONS || lyrics.source.ends_with("timed to the video")
+}
+
+/// Whether `new` lyrics should take the place of `old` ones: timed over
+/// plain, in step with the video, by the word over by the line, then the
+/// source asked first.
+pub(crate) fn better(new: &Lyrics, old: &Lyrics, video: bool) -> bool {
+    let rank = |lyrics: &Lyrics| {
+        let source = SOURCES.iter().position(|source| *source == lyrics.source);
+        (lyrics.synced, in_step(lyrics, video), by_word(lyrics), Reverse(source.unwrap_or(SOURCES.len())))
+    };
+    rank(new) > rank(old)
+}
+
+/// Whether the sources are worth asking for better lyrics than these.
+pub(crate) fn could_be_better(lyrics: &Lyrics, video: bool) -> bool {
+    !(by_word(lyrics) && in_step(lyrics, video))
+}
 
 /// A music video's lyrics: its song's synced lyrics, moved to where the
 /// video has each moment (`video_sync`). None when the video has no song,
 /// the song no synced lyrics, or the two don't sound the same.
-fn video_lyrics(client: &Client, http: &ureq::Agent, q: &Query) -> Option<Lyrics> {
-    let (song, seconds) = client.song_of_video(q.video_id, q.title, q.artist).ok()??;
+fn video_lyrics(client: &Client, http: &Http, q: &Query) -> Option<Lyrics> {
+    let song = client.song_of_video(q.video_id, q.title, q.artist);
+    let (song, seconds) = song.map_err(|_| http.trouble.set(true)).ok()??;
     let song_id = song.video_id.as_deref()?;
     let artist = crate::history::artist_of(&song);
     let sq = Query { video_id: song_id, title: &song.title, artist: &artist, seconds, video: false };
@@ -208,17 +288,26 @@ fn video_lyrics(client: &Client, http: &ureq::Agent, q: &Query) -> Option<Lyrics
     Some(Lyrics { lines: map.retime(lines), synced: true, source })
 }
 
-fn get(http: &ureq::Agent, url: &str, query: &[(&str, &str)]) -> Option<String> {
-    let mut request = http.get(url).set("User-Agent", AGENT);
+fn get(http: &Http, url: &str, query: &[(&str, &str)]) -> Option<String> {
+    let mut request = http.agent.get(url).set("User-Agent", AGENT);
     for (key, value) in query {
         request = request.query(key, value);
     }
-    request.call().ok()?.into_string().ok()
+    let body = match request.call() {
+        Ok(response) => response.into_string().ok(),
+        // The source's way to say it doesn't have the song.
+        Err(ureq::Error::Status(code, _)) if (400..500).contains(&code) && code != 408 && code != 429 => return None,
+        Err(_) => None,
+    };
+    if body.is_none() {
+        http.trouble.set(true);
+    }
+    body
 }
 
 // ---------------------------------------------------------------- lrc.red
 
-fn lrc_red(http: &ureq::Agent, q: &Query) -> Option<Vec<Line>> {
+fn lrc_red(http: &Http, q: &Query) -> Option<Vec<Line>> {
     let body = get(
         http,
         "https://lrc.red/search.json",
@@ -356,7 +445,7 @@ fn best_hit(hits: &[Value], q: &Query) -> Option<String> {
 
 // ----------------------------------------------------------- BetterLyrics
 
-fn better_lyrics(http: &ureq::Agent, q: &Query) -> Option<Vec<Line>> {
+fn better_lyrics(http: &Http, q: &Query) -> Option<Vec<Line>> {
     let seconds = (q.seconds as u32).to_string();
     let mut query = vec![("s", q.title), ("a", q.artist)];
     if q.seconds > 0.0 {
@@ -369,7 +458,7 @@ fn better_lyrics(http: &ureq::Agent, q: &Query) -> Option<Vec<Line>> {
 
 // ----------------------------------------------------------------- LRCLIB
 
-fn lrclib(http: &ureq::Agent, q: &Query) -> Option<Vec<Line>> {
+fn lrclib(http: &Http, q: &Query) -> Option<Vec<Line>> {
     let seconds = (q.seconds as u32).to_string();
     let mut query = vec![("track_name", q.title), ("artist_name", q.artist)];
     if q.seconds > 0.0 {
@@ -489,6 +578,35 @@ fn fill_missing(lines: &mut [Line], missing: &[usize], translate: impl Fn(&[Stri
         }
     }
     true
+}
+
+/// The lines with no translation of their own into `target`.
+fn untranslated(lines: &[Line], target: &str) -> Vec<String> {
+    let mut lines = lines.to_vec();
+    let missing = official_translations(&mut lines, target);
+    missing.into_iter().map(|i| std::mem::take(&mut lines[i].text)).collect()
+}
+
+/// The machine translations `translate_missing` would fill in, to keep with
+/// a download. None unless every line's could be had. Blocks.
+pub(crate) fn whole_translation(lines: &[Line], target: &str) -> Option<Vec<String>> {
+    let texts = untranslated(lines, target);
+    if texts.is_empty() {
+        return Some(texts);
+    }
+    if let Some(known) = TRANSLATED.get(&translation_key(&texts, target)) {
+        return Some(known);
+    }
+    ask_translate(&texts, target).filter(|(_, whole)| *whole).map(|(translated, _)| translated)
+}
+
+/// Has the translations from an earlier `whole_translation` of the same
+/// lines at hand for `translate_missing` and `translate_known`.
+pub(crate) fn know_translation(lines: &[Line], target: &str, translated: &[String]) {
+    let texts = untranslated(lines, target);
+    if !texts.is_empty() && texts.len() == translated.len() {
+        TRANSLATED.get_or(&translation_key(&texts, target), || Some(translated.to_vec()));
+    }
 }
 
 /// Machine translations of `lines` into the language `target`, one per
@@ -948,6 +1066,18 @@ mod tests {
           </div></body></tt>"#;
         let aligns: Vec<u8> = parse_ttml(ttml).iter().map(|l| l.align).collect();
         assert_eq!(aligns, [0, 1, 2, 0]);
+    }
+
+    #[test]
+    fn a_kept_translation_shows_without_asking() {
+        let line = |text: &str| Line { text: text.into(), ..Line::default() };
+        let mut lines = vec![line("kept uno"), line("kept dos")];
+        lines[0].official = vec![("en".into(), "one".into())];
+        know_translation(&lines, "en", &["two".to_string()]);
+        assert_eq!(whole_translation(&lines, "en"), Some(vec!["two".to_string()]));
+        let missing = official_translations(&mut lines, "en");
+        assert!(translate_known(&mut lines, &missing, "en"));
+        assert_eq!((lines[0].translation.as_str(), lines[1].translation.as_str()), ("one", "two"));
     }
 
     #[test]

@@ -54,6 +54,7 @@ pub mod my_playlists;
 pub mod your_songs;
 pub mod library_share;
 pub mod lyrics;
+pub mod lyrics_saved;
 pub mod lyrics_share;
 pub mod menu;
 pub mod mix;
