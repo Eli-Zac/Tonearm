@@ -53,12 +53,14 @@ webpki-roots = "1"
 rquickjs = { version = "0.14", default-features = false, features = ["bindgen"] }
 # The output stream itself, as cpal opens it, for the delay it measures.
 oboe = { version = "0.6", features = ["java-interface"] }
-libc = "0.2"
 # Opened as the app runs, from libonnxruntime.so where the build has it.
 ort = { version = "=2.0.0-rc.15", optional = true, default-features = false, features = ["std", "load-dynamic", "api-31"] }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_Security", "Win32_Security_Cryptography", "Win32_Foundation", "Win32_System_Threading"] }
+windows-sys = { version = "0.59", features = ["Win32_Security", "Win32_Security_Cryptography", "Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
 windows = { version = "0.58", features = ["Win32_NetworkManagement_Dns", "Win32_Foundation", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common"] }
 
 # Runs the larger voice model on the graphics card.

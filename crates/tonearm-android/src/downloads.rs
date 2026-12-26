@@ -102,6 +102,7 @@ impl Tonearm {
         let waiting = match offline::held() {
             Some(Held::Wifi) => "Waiting for Wi-Fi",
             Some(Held::Connection) => "Waiting for a connection",
+            Some(Held::Space) => "Not enough space",
             None => "",
         };
         DownloadMarks { saved, busy, lists: lists::ids(), waiting: waiting.into(), version }

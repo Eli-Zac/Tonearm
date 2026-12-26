@@ -1,7 +1,8 @@
 //! The songs waiting to download, one at a time: a whole album does not
 //! start forty stream lookups at once. They are kept on disk, so what was
 //! still to come when the app closed goes on when it starts again. With no
-//! connection, or on one Settings keeps downloads off, they wait.
+//! connection, on one Settings keeps downloads off, or with the drive nearly
+//! full, they wait.
 
 use super::{download, downloads_dir, now, safe, state, write_atomic, Event, EVENTS};
 use crate::innertube::model::Item;
@@ -20,6 +21,9 @@ const TRY_AGAIN: u64 = 20;
 const LOOK: Duration = Duration::from_secs(5);
 /// Seconds before YouTube is tried again once it could not be reached.
 const OFFLINE: u64 = 15;
+/// Bytes left free on the drive, and by what nobody asked for just now.
+const ROOM: u64 = 200 << 20;
+const UPKEEP_ROOM: u64 = 1 << 30;
 
 /// Why a song is downloaded.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -38,6 +42,33 @@ pub enum Why {
 pub enum Held {
     Connection,
     Wifi,
+    Space,
+}
+
+/// What downloads have to go by at a moment.
+#[derive(Clone, Copy)]
+struct Terms {
+    metered: bool,
+    wifi_only: bool,
+    /// Bytes free on the drive.
+    free: u64,
+}
+
+impl Terms {
+    fn now(means: &Means) -> Terms {
+        let free = downloads_dir().and_then(|dir| super::space::free(&dir)).unwrap_or(u64::MAX);
+        Terms { metered: (means.metered)(), wifi_only: wifi_only(), free }
+    }
+
+    /// What a song downloaded for `why` has to wait for.
+    fn hold(self, why: Why) -> Option<Held> {
+        let upkeep = why == Why::Upkeep;
+        if self.free < if upkeep { UPKEEP_ROOM } else { ROOM } {
+            Some(Held::Space)
+        } else {
+            (self.metered && (self.wifi_only || upkeep)).then_some(Held::Wifi)
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -264,15 +295,18 @@ pub fn held() -> Option<Held> {
     if line.running.is_some() || line.songs.is_empty() {
         return None;
     }
-    let metered = line.means.as_ref().is_some_and(|means| (means.metered)());
-    holds(&line.songs, line.offline_until > now(), metered, wifi_only())
-}
-
-fn holds(songs: &[Waiting], offline: bool, metered: bool, wifi_only: bool) -> Option<Held> {
-    if offline {
+    if line.offline_until > now() {
         return Some(Held::Connection);
     }
-    songs.iter().all(|song| metered && (wifi_only || song.why == Why::Upkeep)).then_some(Held::Wifi)
+    holds(&line.songs, Terms::now(line.means.as_ref()?))
+}
+
+/// What the song next in turn waits for, when all of them wait.
+fn holds(songs: &[Waiting], terms: Terms) -> Option<Held> {
+    if songs.iter().any(|song| terms.hold(song.why).is_none()) {
+        return None;
+    }
+    terms.hold(songs.iter().min_by_key(|song| song.why == Why::Upkeep)?.why)
 }
 
 /// Whether downloads wait for a connection that isn't paid by the amount.
@@ -293,8 +327,8 @@ pub fn connection_changed() {
 }
 
 /// Which song is next: those asked for before upkeep, in the order asked.
-fn next(songs: &[Waiting], metered: bool, wifi_only: bool, now: u64) -> Option<usize> {
-    let ready = |song: &&(usize, &Waiting)| song.1.after <= now && !(metered && (wifi_only || song.1.why == Why::Upkeep));
+fn next(songs: &[Waiting], terms: Terms, now: u64) -> Option<usize> {
+    let ready = |song: &&(usize, &Waiting)| song.1.after <= now && terms.hold(song.1.why).is_none();
     let songs: Vec<(usize, &Waiting)> = songs.iter().enumerate().collect();
     songs.iter().filter(ready).min_by_key(|(n, song)| (song.why == Why::Upkeep, *n)).map(|(n, _)| *n)
 }
@@ -305,7 +339,7 @@ fn work() {
             let mut line = line();
             loop {
                 let means = line.means.clone().filter(|_| !line.songs.is_empty() && line.offline_until <= now());
-                let found = means.and_then(|means| Some((next(&line.songs, (means.metered)(), wifi_only(), now())?, means)));
+                let found = means.and_then(|means| Some((next(&line.songs, Terms::now(&means), now())?, means)));
                 if let Some((at, means)) = found {
                     let song = line.songs[at].clone();
                     let stop = Arc::new(AtomicBool::new(false));
@@ -385,23 +419,35 @@ mod tests {
         Waiting { item, why, tries: 0, after: 0, batch: 0 }
     }
 
+    const WIFI: Terms = Terms { metered: false, wifi_only: false, free: u64::MAX };
+    const MOBILE: Terms = Terms { metered: true, ..WIFI };
+
     #[test]
     fn what_was_asked_for_goes_before_upkeep() {
         let songs = [song("a", Why::Upkeep), song("b", Why::List), song("c", Why::Song)];
-        assert_eq!(next(&songs, false, false, 10), Some(1));
-        assert_eq!(next(&songs, true, true, 10), None);
-        assert_eq!(next(&songs[..1], true, false, 10), None, "upkeep never uses mobile data");
+        assert_eq!(next(&songs, WIFI, 10), Some(1));
+        assert_eq!(next(&songs, Terms { wifi_only: true, ..MOBILE }, 10), None);
+        assert_eq!(next(&songs[..1], MOBILE, 10), None, "upkeep never uses mobile data");
         let later = [Waiting { after: 20, ..song("a", Why::Song) }, song("b", Why::Song)];
-        assert_eq!(next(&later, false, false, 10), Some(1));
+        assert_eq!(next(&later, WIFI, 10), Some(1));
     }
 
     #[test]
     fn it_says_what_they_wait_for() {
         let songs = [song("a", Why::Upkeep), song("b", Why::Song)];
-        assert_eq!(holds(&songs, false, true, false), None);
-        assert_eq!(holds(&songs, false, true, true), Some(Held::Wifi));
-        assert_eq!(holds(&songs[..1], false, true, false), Some(Held::Wifi));
-        assert_eq!(holds(&songs, true, true, true), Some(Held::Connection));
+        assert_eq!(holds(&songs, MOBILE), None);
+        assert_eq!(holds(&songs, Terms { wifi_only: true, ..MOBILE }), Some(Held::Wifi));
+        assert_eq!(holds(&songs[..1], MOBILE), Some(Held::Wifi));
+    }
+
+    #[test]
+    fn a_nearly_full_drive_is_left_room() {
+        let songs = [song("a", Why::Upkeep), song("b", Why::Song)];
+        let low = Terms { free: UPKEEP_ROOM - 1, ..WIFI };
+        assert_eq!((next(&songs, low, 10), holds(&songs, low)), (Some(1), None));
+        assert_eq!((next(&songs[..1], low, 10), holds(&songs[..1], low)), (None, Some(Held::Space)));
+        let full = Terms { free: ROOM - 1, ..WIFI };
+        assert_eq!((next(&songs, full, 10), holds(&songs, full)), (None, Some(Held::Space)));
     }
 
     #[test]
