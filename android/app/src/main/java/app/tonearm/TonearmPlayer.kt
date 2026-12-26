@@ -122,7 +122,7 @@ class TonearmPlayer(private val context: Context, private val core: Tonearm) :
             toldPlaying = now.state == PlayState.PLAYING
             invalidateState()
         }
-        noisy(!remote && now.state == PlayState.PLAYING)
+        noisy(!remote && (now.state == PlayState.PLAYING || pausedForFocus))
         // The phone's volume keys move the device's volume while casting,
         // and the active device's while a Tonearm Connect remote for a
         // computer (a phone keeps its volume to itself). A watch's volume
@@ -514,14 +514,17 @@ class TonearmPlayer(private val context: Context, private val core: Tonearm) :
 
     private val unplugged = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            // Headphones out or Bluetooth gone: never on to the speaker.
+            // Headphones out or Bluetooth gone: never on to the speaker,
+            // nor once the app we are paused for is done.
+            pausedForFocus = false
             pauseHere()
             refresh()
         }
     }
     private var listening = false
 
-    /** Listens for headphones going while something plays, and only then. */
+    /** Listens for headphones going while something plays, or is to carry on
+     *  after another app, and only then. */
     private fun noisy(on: Boolean) {
         if (on == listening) return
         listening = on
