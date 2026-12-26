@@ -499,6 +499,19 @@ impl Search {
             && artists_of(item).iter().flat_map(|artist| places(artist)).any(|a| titles.iter().any(|t| t.end <= a.start || a.end <= t.start))
     }
 
+    /// Whether `item` is the song typed before a "from", what follows being
+    /// the film or album it is from: "shallow from a star is born".
+    fn from_elsewhere(&self, item: &Item) -> bool {
+        let Some(from) = self.typed.iter().position(|w| w == "from") else { return false };
+        let (song, source) = (&self.typed[..from], &self.typed[from + 1..]);
+        item.video_id.is_some()
+            && !self.titled
+            && !source.is_empty()
+            // "halo from glastonbury live" wants that take.
+            && !source.iter().any(|w| TAKES.contains(&w.as_str()))
+            && (song.concat() == core_words(&item.title).concat() || self.title_and_artist(item))
+    }
+
     fn found(&self, names: &[Vec<String>]) -> Option<usize> {
         found(&self.typed, names, self.half_slip)
     }
@@ -522,7 +535,14 @@ impl Search {
         if self.left_over {
             return self.title_and_artist(item).then_some((Reverse(0), true));
         }
-        let slips = self.found(&names_of(item))?;
+        // As good as a cover with the film in its title.
+        if self.from_elsewhere(item) {
+            return Some((Reverse(0), self.title_and_artist(item)));
+        }
+        let Some(slips) = self.found(&names_of(item)) else {
+            // Behind whatever has every word.
+            return (!self.titled && self.title_and_artist(item)).then_some((Reverse(usize::MAX), true));
+        };
         let title = core_words(&item.title);
         // Neither the title nor the artists alone are all that was typed.
         let named = !self.titled
@@ -692,7 +712,7 @@ fn core_words(title: &str) -> Vec<String> {
 }
 
 /// Whether `video` is a video of `song`: the song's title is in the
-/// video's, and so is its artist unless the two share the artist.
+/// video's, and so is its artist unless the video is by one of its artists.
 fn song_of_video(song: &Item, video: &Item) -> bool {
     let title = plain_words(&song.title);
     let in_video = plain_words(&video.title);
@@ -700,8 +720,9 @@ fn song_of_video(song: &Item, video: &Item) -> bool {
     if !has(&title) {
         return false;
     }
-    let artist = first_artist(song).unwrap_or_default();
-    first_artist(video).is_some_and(|a| a == artist) || has(&plain_words(&artist))
+    let by = first_artist(video);
+    song.artists.iter().any(|(name, _)| by.as_ref() == Some(&name.to_lowercase()))
+        || has(&plain_words(&first_artist(song).unwrap_or_default()))
 }
 
 /// Whether two results are the same thing: the same id, or for songs, the
@@ -1199,6 +1220,31 @@ mod tests {
         // A name typed once is not both the title and the artist.
         let songs = [by("Something", "Song • A", "A"), by("Herbs", "Song • Herbs", "Herbs")];
         assert_eq!(tab(&songs, "growing herbs indoors")[0], "Something");
+    }
+
+    #[test]
+    fn a_song_typed_with_the_film_or_album_it_is_from_is_on_top() {
+        let mut shallow = by("Shallow", "Song • Lady Gaga & Bradley Cooper • 2.7B plays", "Lady Gaga");
+        shallow.artists.push(("Bradley Cooper".into(), None));
+        let film = "Shallow (from A Star Is Born) (Official Music Video)";
+        let songs = [
+            Item { artists: vec![("Bradley Cooper".into(), None)], ..item(Kind::Song, film, "Video • Bradley Cooper • 1.9B views", "v") },
+            by("Always Remember Us This Way", "Song • Lady Gaga • 1.4B plays", "Lady Gaga"),
+            by("Shallow (From A Star Is Born)", "Song • Covers • 121 plays", "Covers"),
+            shallow,
+        ];
+        assert_eq!(top(&songs, "shallow from a star is born"), "Shallow");
+        assert_eq!(top(&songs, "shallow from a star is born live"), film);
+
+        let opera = Item { artists: vec![("Queen".into(), None)], ..item(Kind::Album, "A Night At The Opera", "Album • Queen • 1975", "a") };
+        let songs = [
+            opera,
+            by("Death On Two Legs", "Song • Queen • 11M plays", "Queen"),
+            by("Bohemian Rhapsody", "Song • Queen • 2.7B plays", "Queen"),
+            by("Queen - Bohemian Rhapsody (A Night At The Opera)", "Video • Fan • 9K views", "Fan"),
+        ];
+        assert_eq!(top(&songs, "bohemian rhapsody by queen from a night at the opera"), "Bohemian Rhapsody");
+        assert_eq!(top(&songs, "a night at the opera"), "A Night At The Opera");
     }
 
     #[test]
