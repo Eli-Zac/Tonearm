@@ -108,7 +108,7 @@ pub fn prefetch(client: &Client, video_id: &str, title: &str, artist: &str, seco
         .name("vocals".into())
         .spawn(move || {
             // Learned inside, as every fetch is.
-            let _ = lyrics::fetch(&client, &lyrics::Query { video_id: &id, title: &title, artist: &artist, seconds, video: false });
+            let _ = lyrics::fetch_ahead(&client, &lyrics::Query { video_id: &id, title: &title, artist: &artist, seconds, video: false });
         })
         .ok();
 }

@@ -1603,9 +1603,6 @@ fn repeat_mode(repeat: Repeat) -> RepeatMode {
 impl Tonearm {
     /// The core's lyrics for a song, kept by the core once found.
     fn core_lyrics(&self, video_id: String, title: String, artist: String, seconds: f32) -> Option<tonearm_core::lyrics::Lyrics> {
-        if let Some(found) = tonearm_core::lyrics::cached(&video_id) {
-            return Some(found);
-        }
         // The queue's own name for the song wins: the app's can still be
         // the last song's for a moment as the next one comes on, which
         // would find the wrong song's lyrics.
