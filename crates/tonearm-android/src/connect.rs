@@ -163,7 +163,7 @@ pub(crate) fn set_party(ticket: Option<&tonearm_core::party::Ticket>) {
 
 /// Has the account's device that plays the hosted Party change a setting.
 /// False when that is this phone.
-pub(crate) fn set_party_setting(setting: tonearm_core::connect_link::PartySetting) -> bool {
+pub(crate) fn set_party_setting(setting: &tonearm_core::connect_link::PartySetting) -> bool {
     LINK.lock().unwrap().as_mut().is_some_and(|link| link.set_party_setting(setting))
 }
 

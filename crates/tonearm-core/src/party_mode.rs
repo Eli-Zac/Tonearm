@@ -102,7 +102,7 @@ impl Mode {
 
     /// Whether nobody gets a second song before everyone waiting has had
     /// theirs.
-    fn takes_turns(self) -> bool {
+    pub fn takes_turns(self) -> bool {
         matches!(self, Mode::Turns | Mode::Karaoke | Mode::Dj)
     }
 

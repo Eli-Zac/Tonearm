@@ -25,6 +25,7 @@ use crate::innertube::model::Item;
 use crate::karaoke::{self, Vocals};
 use crate::party_mode::Mode;
 use crate::party::{self, Clock, Pacer, Ticket};
+use crate::party_turns::Turns;
 use crate::party_votes::Vote;
 use crate::session::{Repeat, Session};
 use crate::transition::Settings;
@@ -246,24 +247,27 @@ pub enum Command {
 }
 
 /// A setting of the Party this account hosts, kept by the device playing it.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum PartySetting {
     Mode(Mode),
     SharedPause(bool),
+    Turns(Turns),
 }
 
 impl PartySetting {
     /// Goes as a `volume`, as the Vocals level does (see [`vocals_from`]).
-    fn to_args(self) -> Value {
+    fn to_args(&self) -> Value {
         match self {
             PartySetting::Mode(mode) => json!({ "party_mode": mode.id() }),
             PartySetting::SharedPause(on) => json!({ "party_shared_pause": on }),
+            PartySetting::Turns(turns) => json!({ "party_turns": turns.to_json() }),
         }
     }
 
     fn from_args(args: &Value) -> Option<PartySetting> {
         let mode = args["party_mode"].as_str().and_then(Mode::from_id).map(PartySetting::Mode);
         mode.or_else(|| args["party_shared_pause"].as_bool().map(PartySetting::SharedPause))
+            .or_else(|| Turns::from_json(&args["party_turns"]).map(PartySetting::Turns))
     }
 }
 
@@ -953,7 +957,7 @@ impl Link {
 
     /// Asks the device playing the hosted Party to change `setting`. False
     /// when this is that device: the app then changes it itself.
-    pub fn set_party_setting(&mut self, setting: PartySetting) -> bool {
+    pub fn set_party_setting(&mut self, setting: &PartySetting) -> bool {
         self.tell_party_device(setting.to_args())
     }
 
@@ -1723,6 +1727,16 @@ mod tests {
         assert!(matches!(Command::from_device("volume", &args), Some(Command::PartyTakeOut(who)) if who.name == "Sam" && who.id == "m1"));
         assert!(Command::parse("volume", &args).is_none());
         assert!(matches!(Command::from_device("volume", &json!({ "level": 0.5 })), Some(Command::Volume(_))));
+    }
+
+    #[test]
+    fn only_a_device_may_set_the_partys_turn_order() {
+        let setting = PartySetting::Turns(Turns::said_in(&json!({ "turns": ["m2", "h", "m1"] })).unwrap());
+        let args = setting.to_args();
+        assert_eq!(args, json!({ "party_turns": ["m2", "h", "m1"] }));
+        assert!(matches!(Command::from_device("volume", &args), Some(Command::Party(read)) if read == setting));
+        assert!(Command::parse("volume", &args).is_none());
+        assert!(PartySetting::from_args(&json!({ "party_turns": [] })).is_none());
     }
 
     #[test]

@@ -4,16 +4,21 @@ import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListItemInfo
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -29,7 +34,7 @@ internal val slideEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 
 /**
  * Dragging rows of a list into a new order, the same in every list that
- * has it (the queue's Next up and Edit order; the Windows build's
+ * has it (the queue's Next up, Edit order and a Party's members; the Windows build's
  * `DragList` does the same). A press on a row's handle picks it up: the
  * row hides, a raised copy ([raisedRow], placed by [liftedAt]) rides on the
  * finger, the rows in between step aside ([rowShift]), and near the list's
@@ -139,6 +144,24 @@ fun Modifier.rowDrag(
                 }
             }
         }
+}
+
+/** A row's handle, at its end within reach of [rowDrag]: six dots, to hold
+ *  and drag it by. */
+@Composable
+internal fun DragHandle() {
+    Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+        Canvas(Modifier.size(width = 12.dp, height = 18.dp)) {
+            val r = 1.6.dp.toPx()
+            for (col in 0 until 2) for (row in 0 until 3) {
+                drawCircle(
+                    Tonearm.dim,
+                    radius = r,
+                    center = Offset(r + col * (size.width - 2 * r), r + row * (size.height - 2 * r) / 2),
+                )
+            }
+        }
+    }
 }
 
 /** Row [i] of a dragged list: it steps aside to open the held row's gap,

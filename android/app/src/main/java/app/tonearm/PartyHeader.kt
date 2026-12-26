@@ -3,6 +3,7 @@ package app.tonearm
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.border
 import androidx.compose.foundation.rememberScrollState
@@ -11,6 +12,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -28,6 +32,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.toClipEntry
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -41,10 +46,13 @@ import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.tonearm_android.PartyAsk
 import uniffi.tonearm_android.PartyLook
+import uniffi.tonearm_android.PartyModes
+import uniffi.tonearm_android.PartyPerson
 import uniffi.tonearm_android.PartyTv
 import uniffi.tonearm_android.PartyView
 import uniffi.tonearm_android.QrMatrix
@@ -267,7 +275,6 @@ private fun PartyFaces(p: PartyView, ring: Color) {
  */
 @Composable
 fun PartySheet(core: Core, ui: PartyUi, onAsk: (PartyAsk?) -> Unit) {
-    val clipboard = LocalClipboard.current
     val scope = ui.scope
     val p = ui.party ?: return
     // A new opening starts on the Party, not where the last one was left.
@@ -315,90 +322,159 @@ fun PartySheet(core: Core, ui: PartyUi, onAsk: (PartyAsk?) -> Unit) {
             modifier = Modifier.weight(1f).fillMaxWidth(),
             label = "party page",
         ) { settings ->
-        Column(
-            Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-                // The invite card opening or closing slides what is under it.
-                .animateContentSize(androidx.compose.animation.core.tween(260, easing = androidx.compose.animation.core.CubicBezierEasing(0.22f, 1f, 0.36f, 1f))),
-        ) {
             if (settings) {
-                PartySettings(core, ui, p)
-                return@Column
-            }
-            Title(p.name, size = 20.sp, weight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp))
-            Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                // + to invite, with the members' faces tucked behind it: the
-                // + and every face are one press, showing the invite.
-                val shown = p.members.take(5)
-                Row(
-                    Modifier.clip(Tonearm.barShape).clickable { ui.invite = !ui.invite }, // round: the + and faces, one press
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(Modifier.size(36.dp).clip(CircleShape).background(Tonearm.hover), contentAlignment = Alignment.Center) {
-                        PlusMark()
-                    }
-                    Box(Modifier.offset(x = (-4).dp).width((shown.size * 26 + 10).dp).height(36.dp), contentAlignment = Alignment.CenterStart) {
-                        shown.forEachIndexed { i, m ->
-                            Box(Modifier.offset(x = (i * 26).dp)) { PartyAvatar(m.name, 36.dp, ring = Tonearm.raised, colour = Color(m.colour.toInt())) }
-                        }
-                    }
+                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).animateContentSize(tween(260, easing = slideEasing))) {
+                    PartySettings(core, ui, p)
                 }
-                Spacer(Modifier.weight(1f))
-                Box(
-                    // Just the icon, as the queue's Party button.
-                    Modifier.size(40.dp).clip(Tonearm.iconShape).clickable { ui.settings = true }, // round: settings
-                    contentAlignment = Alignment.Center,
-                ) { Icon(Icons.settings, role = IconRole.Control) }
-                Spacer(Modifier.width(6.dp))
-                Box(
-                    Modifier.height(36.dp).clip(Tonearm.iconShape).background(Tonearm.hover)
-                        .clickable { ending = true }
-                        .padding(horizontal = 16.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(if (p.host) "End" else "Leave", color = Color(0xFFFF8095), fontFamily = Tonearm.font, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                }
+            } else {
+                PartyPage(core, ui, p, onAsk, onEnd = { ending = true })
             }
-            if (p.note.isNotEmpty()) Dim(p.note, 12.sp, lines = 2, modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
-            if (ui.invite) {
-                Column(Modifier.padding(start = 20.dp, end = 20.dp, top = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    InviteCard(
-                        p,
-                        qr = remember(p.code) { core.partyQr(p.code) },
-                        onCopy = { scope.launch { clipboard.setClipEntry(android.content.ClipData.newPlainText("Party link", p.link).toClipEntry()) } },
-                        onClose = { ui.invite = false },
-                    )
-                    // Friends to invite straight to the Party (docs/friends.md).
-                    if (p.host) InviteFriends(core)
-                }
-            }
-            val modes = remember { core.partyModes() }
-            // One that can't be used here is refused: the row says the mode there is again.
-            var refused by remember { mutableIntStateOf(0) }
-            key(refused) {
-                ChoiceSetting(
-                    "Party mode", "", modes.names, p.mode.toInt(),
-                    Modifier.padding(horizontal = 20.dp, vertical = 10.dp), modes.abouts, enabled = p.host,
-                ) { scope.launch(Dispatchers.IO) { if (!core.partySetMode(it.toUInt())) refused++ } }
-            }
-            PartyLabel("Members", top = 8.dp)
-            p.members.forEach { m ->
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 8.dp).heightIn(min = 56.dp).padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    PartyAvatar(m.name, 36.dp, colour = Color(m.colour.toInt()))
-                    Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                        Title(m.name, size = 14.sp)
-                        if (m.line.isNotEmpty()) Dim(m.line, 12.sp)
-                    }
-                    if (p.host && !m.host) {
-                        PillButton("Remove") { scope.launch { onAsk(withContext(Dispatchers.IO) { core.partyRemove(m.id) }) } }
-                    }
-                }
-            }
-            Spacer(Modifier.height(12.dp))
         }
+    }
+}
+
+private val MEMBER_ROW = 56.dp
+
+/** The sheet's first page: a list, for the host to drag the members in, with
+ *  all that is above them its first item. */
+@Composable
+private fun PartyPage(core: Core, ui: PartyUi, p: PartyView, onAsk: (PartyAsk?) -> Unit, onEnd: () -> Unit) {
+    val scope = ui.scope
+    // Read once: the list drops an item that scrolls away, and this reads files.
+    val modes = remember { core.partyModes() }
+    val list = rememberLazyListState()
+    val drag = remember { RowDrag() }
+    val rowPx = with(LocalDensity.current) { MEMBER_ROW.toPx() }
+    // A drop shows at once, and nobody coming or going moves the list under
+    // a row being dragged.
+    var members by remember { mutableStateOf(p.members) }
+    LaunchedEffect(p) {
+        snapshotFlow { drag.active }.first { !it }
+        members = p.members
+    }
+    fun remove(member: PartyPerson) {
+        scope.launch { onAsk(withContext(Dispatchers.IO) { core.partyRemove(member.id) }) }
+    }
+    Box(Modifier.fillMaxSize()) {
+        LazyColumn(
+            Modifier.fillMaxSize().rowDrag(
+                drag,
+                list,
+                rowPx,
+                members.size,
+                enabled = p.canOrder,
+                // One item above the members, and one below.
+                place = { info -> (info.index - 1).takeIf { it in members.indices } ?: -1 },
+            ) { a, b ->
+                val id = members[a].id
+                members = members.toMutableList().apply { add(b, removeAt(a)) }
+                scope.launch {
+                    withContext(Dispatchers.IO) { core.partyMoveMember(id, b.toUInt()) }
+                    ui.refresh(core)
+                }
+            },
+            state = list,
+            userScrollEnabled = !drag.active,
+        ) {
+            item { PartyHead(core, ui, p, modes, onEnd) }
+            // Without keys, which would scroll the list along with a member
+            // dragged from its top.
+            itemsIndexed(members) { i, m ->
+                PartyMemberRow(m, removable = p.host && !m.host, handle = p.canOrder, Modifier.rowShift(drag, i, rowPx)) { remove(m) }
+            }
+            item { Spacer(Modifier.height(12.dp)) }
         }
+        // The raised copy, riding on the finger, kept within the view.
+        members.getOrNull(drag.from)?.let { m ->
+            PartyMemberRow(m, removable = p.host && !m.host, handle = true, Modifier.liftedAt(drag, rowPx), lifted = true) {}
+        }
+    }
+}
+
+/** A member: their avatar, name and line, Remove for the host, and the
+ *  handle to drag them by while the host sets whose turn is next. */
+@Composable
+private fun PartyMemberRow(m: PartyPerson, removable: Boolean, handle: Boolean, modifier: Modifier, lifted: Boolean = false, onRemove: () -> Unit) {
+    Row(
+        modifier.fillMaxWidth().padding(horizontal = 8.dp).height(MEMBER_ROW).raisedRow(lifted)
+            .padding(start = 12.dp, end = if (handle) 0.dp else 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        PartyAvatar(m.name, 36.dp, colour = Color(m.colour.toInt()))
+        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+            Title(m.name, size = 14.sp)
+            if (m.line.isNotEmpty()) Dim(m.line, 12.sp)
+        }
+        if (removable) PillButton("Remove", onClick = onRemove)
+        if (handle) DragHandle()
+    }
+}
+
+/** All that is above the members: the Party's name and buttons, the invite
+ *  card while shown, and the mode. */
+@Composable
+private fun PartyHead(core: Core, ui: PartyUi, p: PartyView, modes: PartyModes, onEnd: () -> Unit) {
+    val clipboard = LocalClipboard.current
+    val scope = ui.scope
+    // The invite card opening or closing slides what is under it.
+    Column(Modifier.fillMaxWidth().animateContentSize(tween(260, easing = slideEasing))) {
+        Title(p.name, size = 20.sp, weight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp))
+        Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            // + to invite, with the members' faces tucked behind it: the
+            // + and every face are one press, showing the invite.
+            val shown = p.members.take(5)
+            Row(
+                Modifier.clip(Tonearm.barShape).clickable { ui.invite = !ui.invite }, // round: the + and faces, one press
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.size(36.dp).clip(CircleShape).background(Tonearm.hover), contentAlignment = Alignment.Center) {
+                    PlusMark()
+                }
+                Box(Modifier.offset(x = (-4).dp).width((shown.size * 26 + 10).dp).height(36.dp), contentAlignment = Alignment.CenterStart) {
+                    shown.forEachIndexed { i, m ->
+                        Box(Modifier.offset(x = (i * 26).dp)) { PartyAvatar(m.name, 36.dp, ring = Tonearm.raised, colour = Color(m.colour.toInt())) }
+                    }
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            Box(
+                // Just the icon, as the queue's Party button.
+                Modifier.size(40.dp).clip(Tonearm.iconShape).clickable { ui.settings = true }, // round: settings
+                contentAlignment = Alignment.Center,
+            ) { Icon(Icons.settings, role = IconRole.Control) }
+            Spacer(Modifier.width(6.dp))
+            Box(
+                Modifier.height(36.dp).clip(Tonearm.iconShape).background(Tonearm.hover)
+                    .clickable(onClick = onEnd)
+                    .padding(horizontal = 16.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(if (p.host) "End" else "Leave", color = Color(0xFFFF8095), fontFamily = Tonearm.font, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+            }
+        }
+        if (p.note.isNotEmpty()) Dim(p.note, 12.sp, lines = 2, modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
+        if (ui.invite) {
+            Column(Modifier.padding(start = 20.dp, end = 20.dp, top = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                InviteCard(
+                    p,
+                    qr = remember(p.code) { core.partyQr(p.code) },
+                    onCopy = { scope.launch { clipboard.setClipEntry(android.content.ClipData.newPlainText("Party link", p.link).toClipEntry()) } },
+                    onClose = { ui.invite = false },
+                )
+                // Friends to invite straight to the Party (docs/friends.md).
+                if (p.host) InviteFriends(core)
+            }
+        }
+        // One that can't be used here is refused: the row says the mode there is again.
+        var refused by remember { mutableIntStateOf(0) }
+        key(refused) {
+            ChoiceSetting(
+                "Party mode", "", modes.names, p.mode.toInt(),
+                Modifier.padding(horizontal = 20.dp, vertical = 10.dp), modes.abouts, enabled = p.host,
+            ) { scope.launch(Dispatchers.IO) { if (!core.partySetMode(it.toUInt())) refused++ } }
+        }
+        PartyLabel("Members", top = 8.dp)
+        if (p.canOrder) PartyLabel("Drag to set whose turn is next")
     }
 }
 

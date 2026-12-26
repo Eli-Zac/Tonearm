@@ -46,6 +46,25 @@ commit messages. It is separate from joining a Spotify Jam
   was, which is normal to begin with), so the room needs no change, and the browser page says it over Up next. The host's settings changed on
   another of the account's devices go to the one playing the Party
   (`PartySetting`).
+- **Turn order** (core `party_turns.rs`): in a mode that takes turns (Take
+  turns, Karaoke, Party DJ) the host can drag the people in the member list,
+  their own row too, which sets whose turn comes after whose and puts the
+  queue in that order at once. Until then turns go first come, first served.
+  - The order is a circle, starting after whoever added the song playing. Each
+    round has one song from everyone with one waiting; anyone without is
+    skipped, and has their place again when they add. A person's own songs keep
+    their order. Songs nobody added count as the host's.
+  - People who joined later come after the order, as the room lists them, and
+    people who left with songs still waiting come at the very end of the circle.
+  - The song playing and the list behind the queued songs aren't touched. A song
+    added later goes after its adder's last one, where the fewest others are on
+    the wrong side of it, and moves none of them: songs the host dragged one by
+    one in the queue stay where they were put.
+  - Every device lists the members in this order while the mode takes turns, and
+    in the room's order in Normal and Voting. It is kept through a mode change
+    and back, a restart (`party::Kept`), and a move to another of the host's
+    devices, and starts afresh with each Party. It travels as `turns`, and as a
+    `PartySetting`, as the mode does.
 - **Karaoke** (a Party mode, core `party_karaoke.rs`): *Take turns*, where
   whoever added a song sings it, the host included. Each device works it out
   from the host's `state` alone. The singing of every song somebody chose is
@@ -100,7 +119,8 @@ commit messages. It is separate from joining a Spotify Jam
   waiting it asks whether they go too.
 - **Whose songs:** the list behind the queued songs has its own heading and
   nobody's face. Guests can take out songs they queued themselves.
-- **Members:** a list of everyone in the Party, host first. The host can
+- **Members:** a list of everyone in the Party, host first, or in the order the
+  host dragged them to (see "Turn order"). The host can
   remove a member, and is then asked whether to keep the songs they queued.
   Someone who leaves by themselves leaves their songs.
 - **Leave and end:** a guest can leave. The host can end the Party, which
@@ -185,7 +205,8 @@ From the host: `state`:
 ```json
 { "song": {...}, "playing": true, "position_ms": 61000, "duration_ms": 197373,
   "at": 1795850850313, "next": [{..., "added_by": "Sam"}, ...],
-  "people": { "<member id>": { "name": "Sam 2", "colour": 3 }, ... } }
+  "people": { "<member id>": { "name": "Sam 2", "colour": 3 }, ... },
+  "turns": ["<member id>", ...] }
 ```
 
 `people` is what everyone is shown as, in the member list and the queue
@@ -194,6 +215,10 @@ playing the Party gives each a name (the one they joined with, numbered when
 somebody has it) and one of six avatar colours, the least used, which stay
 theirs as others come and go (core `party_people`). From an older host, which
 doesn't send it, each device works them out itself.
+
+`turns` is the order the host dragged the members into (see "Turn order"),
+their own id among them. Left out until they drag someone, and by an older
+host; a state without it changes nothing on a device that knows an order.
 
 `at` is when the host measured `position_ms` (milliseconds since 1970).
 Each song carries `added_by` when a Party member added it, or the host's
