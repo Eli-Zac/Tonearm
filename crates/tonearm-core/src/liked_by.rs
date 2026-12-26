@@ -6,6 +6,7 @@
 use crate::innertube::model::{Header, Item, Page, PageKind, Shelf};
 use crate::innertube::Client;
 use crate::spotify::{self, Track};
+use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -76,6 +77,21 @@ pub fn read(client: &Client) -> Result<(), String> {
         kept.read = Some(began);
     }
     Ok(())
+}
+
+/// Reads them in the background, unless that is fresh. What it returns hears
+/// when they are read.
+pub fn read_ahead(client: &Client) -> Option<Receiver<()>> {
+    if fresh() {
+        return None;
+    }
+    let client = client.clone();
+    let (done, reading) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = read(&client);
+        let _ = done.send(());
+    });
+    Some(reading)
 }
 
 /// How many of the liked songs last read are by the artist of the page

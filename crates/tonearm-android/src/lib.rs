@@ -362,6 +362,9 @@ pub(crate) struct PreviewMix {
 }
 
 /// Saved beside `session` when the phone's own web view made it.
+/// The longest an artist's page waits for the liked songs to be read, so that
+/// the way to them is there as it opens or not at all.
+const LIKED_WAIT: Duration = Duration::from_millis(1500);
 const OWN_SESSION: &str = "session-own";
 
 #[uniffi::export]
@@ -622,6 +625,8 @@ impl Tonearm {
         if id.starts_with(liked_by::PREFIX) {
             return Ok(pages::page(&liked_by::open(&self.client, &id)?));
         }
+        let is_artist = id.starts_with("UC") && params.is_none() && self.client.signed_in();
+        let reading_liked = is_artist.then(|| liked_by::read_ahead(&self.client)).flatten();
         // With an artist's next release, and its own page.
         let page = tonearm_core::upcoming::browse(&self.client, &id, params.as_deref())?;
         // What Quick access and the history kept of this page takes its
@@ -649,8 +654,13 @@ impl Tonearm {
         let artist = page.header.as_ref().filter(|h| h.kind == PageKind::Artist && self.client.signed_in());
         if let (Some(artist), Some(header)) = (artist, shown.header.as_mut()) {
             let liked = liked_by::page_id(&artist.title, artist.channel_id.as_deref());
-            header.liked_count = liked_by::counted(&liked).map(|n| n as u32);
-            header.liked_page = Some(liked).filter(|_| header.liked_count != Some(0));
+            let mut count = liked_by::counted(&liked).unwrap_or(0);
+            if let Some(reading) = reading_liked.filter(|_| count == 0) {
+                let _ = reading.recv_timeout(LIKED_WAIT);
+                count = liked_by::counted(&liked).unwrap_or(0);
+            }
+            header.liked_count = count as u32;
+            header.liked_page = Some(liked).filter(|_| count > 0);
         }
         Ok(shown)
     }

@@ -1836,19 +1836,17 @@ fun PageHeader(
 
 /** On an artist's page, the way to the listener's liked songs by them: the
  *  artist's picture with a heart on it, how many there are, and an arrow.
- *  Not there when there are none; where that isn't known yet as the page
- *  opens, it stays, so nothing under it moves. */
+ *  Not there when there are none. */
 @Composable
 private fun LikedByRow(header: Header, page: String, actions: Actions) {
     var count by remember(page) { mutableStateOf(header.likedCount) }
-    var failed by remember(page) { mutableStateOf(false) }
     LaunchedEffect(page) {
-        val read = withContext(Dispatchers.IO) { actions.likedCount(page) }
-        if (read != null) count = read else failed = count == null
+        withContext(Dispatchers.IO) { actions.likedCount(page) }?.let { count = it }
     }
+    if (count == 0u) return
     Row(
         Modifier.fillMaxWidth()
-            .clickable(enabled = count != 0u) { actions.open(page, null, "Liked songs") }
+            .clickable { actions.open(page, null, "Liked songs") }
             .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1862,13 +1860,9 @@ private fun LikedByRow(header: Header, page: String, actions: Actions) {
         }
         Column(Modifier.weight(1f).padding(start = 14.dp)) {
             Title("Liked songs")
-            when (val songs = count) {
-                null -> if (failed) Dim("Couldn't load them") else TextBone(width = 130.dp, line = 18.dp)
-                0u -> Dim("None yet")
-                else -> Dim("${if (songs == 1u) "1 song" else "$songs songs"} • ${header.title}")
-            }
+            Dim("${if (count == 1u) "1 song" else "$count songs"} • ${header.title}")
         }
-        if (count != 0u) Icon(Icons.right, role = IconRole.Small, tone = IconTone.Idle)
+        Icon(Icons.right, role = IconRole.Small, tone = IconTone.Idle)
     }
 }
 

@@ -183,10 +183,10 @@ pub struct Header {
     /// it is.
     pub saved: Option<bool>,
     /// On an artist's page, the page of the listener's liked songs by them
-    /// (`liked_by::page_id`). None where there are none, or signed out.
+    /// (`liked_by::page_id`). None where there are none known, or signed out.
     pub liked_page: Option<String>,
-    /// How many are on it. None while they haven't been read.
-    pub liked_count: Option<u32>,
+    /// How many are on it.
+    pub liked_count: u32,
     /// An artist page's channel, and whether it is followed, when it can be.
     pub channel_id: Option<String>,
     pub followed: Option<bool>,
@@ -434,7 +434,7 @@ pub fn page(p: &model::Page) -> Page {
             playlist_id: h.playlist_id.clone(),
             saved: h.liked,
             liked_page: None,
-            liked_count: None,
+            liked_count: 0,
             channel_id: h.channel_id.clone(),
             followed: h.subscribed,
             members: h.members.iter().map(|a| art(a, 88)).collect(),
