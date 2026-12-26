@@ -357,8 +357,13 @@ pub fn search_in(client: &Client, query: &str, tab: usize) -> Result<Page, Strin
     }
     let (page, found, all) = std::thread::scope(|scope| {
         let found = scope.spawn(|| search(client, query));
+        let public = client.signed_in().then(|| scope.spawn(|| Client::public().search_in(query, tab)));
         let all = (tab == 1).then(|| scope.spawn(|| client.search_in(query, 0)));
-        let page = client.search_in(query, tab);
+        let own = client.search_in(query, tab);
+        let page = match public.and_then(|p| p.join().ok()).and_then(Result::ok) {
+            Some(public) => Ok(with_own(public, own.unwrap_or_default())),
+            None => own,
+        };
         let all = all.and_then(|a| a.join().ok()).and_then(Result::ok);
         (page, found.join().ok().and_then(Result::ok), all)
     });
@@ -402,6 +407,32 @@ pub fn search_in(client: &Client, query: &str, tab: usize) -> Result<Page, Strin
         full_copies(client, &mut page);
     }
     Ok(page)
+}
+
+/// The results everyone gets, with what only the account's `own` have after
+/// them. An account's can come without plays and without the best known
+/// recording, leaving nothing to tell a song from its covers by.
+fn with_own(mut public: Page, own: Page) -> Page {
+    if public.shelves.iter().all(|s| s.items.is_empty()) {
+        return own;
+    }
+    let key = |i: &Item| i.video_id.clone().or_else(|| i.browse_id.clone()).or_else(|| i.playlist_id.clone());
+    let mut listed: HashSet<_> = public.shelves.iter().flat_map(|s| &s.items).map(key).collect();
+    for mut shelf in own.shelves {
+        shelf.items.retain(|i| listed.insert(key(i)));
+        if shelf.items.is_empty() {
+            continue;
+        }
+        // The account's top result is one more result here.
+        if shelf.title == TOP {
+            shelf.title = String::new();
+        }
+        match public.shelves.iter_mut().find(|s| s.title == shelf.title && s.carousel == shelf.carousel) {
+            Some(same) => same.items.append(&mut shelf.items),
+            None => public.shelves.push(shelf),
+        }
+    }
+    public
 }
 
 /// The page of the artist a search names in full, with words left over for
@@ -628,6 +659,24 @@ mod tests {
         assert_eq!(video.duration, "1:54");
         assert!(video.thumb.ends_with("?b"));
         assert!(crate::innertube::is_video(&video));
+    }
+
+    #[test]
+    fn an_accounts_results_follow_everyones() {
+        let shelf = |title: &str, items: &[&str]| Shelf { title: title.into(), items: items.iter().map(|t| item(t)).collect(), ..Shelf::default() };
+        let page = |shelves: Vec<Shelf>| Page { shelves, ..Page::default() };
+        let titles = |p: &Page| p.shelves.iter().map(|s| (s.title.clone(), s.items.iter().map(|i| i.title.clone()).collect::<Vec<_>>())).collect::<Vec<_>>();
+        let own = || page(vec![shelf(TOP, &["A cover"]), shelf("Songs", &["The song", "My upload"])]);
+        let all = with_own(page(vec![shelf(TOP, &["The song"]), shelf("Songs", &["Another"])]), own());
+        assert_eq!(
+            titles(&all),
+            [
+                (TOP.to_string(), vec!["The song".to_string()]),
+                ("Songs".into(), vec!["Another".into(), "My upload".into()]),
+                (String::new(), vec!["A cover".into()]),
+            ]
+        );
+        assert_eq!(titles(&with_own(Page::default(), own())), titles(&own()));
     }
 
     #[test]

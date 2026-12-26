@@ -598,6 +598,12 @@ impl Client {
         ok
     }
 
+    /// A signed-out client, kept for what is the same for everyone.
+    pub fn public() -> &'static Client {
+        static PUBLIC: std::sync::OnceLock<Client> = std::sync::OnceLock::new();
+        PUBLIC.get_or_init(Client::new)
+    }
+
     pub fn signed_in(&self) -> bool {
         self.session.auth.read().unwrap().is_some()
     }
@@ -1009,7 +1015,7 @@ impl Client {
         // Some accounts get "No results" for every playlist search while
         // signed out finds them; public playlists are the same for all.
         if page.shelves.is_empty() && self.signed_in() {
-            page = Client::new().search_playlists(query)?;
+            page = Client::public().search_playlists(query)?;
         }
         page.title = format!("Results for \u{201c}{query}\u{201d}");
         Ok(page)
