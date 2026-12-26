@@ -960,10 +960,21 @@ impl Tonearm {
 
     /// The host's vote from another of the account's devices.
     pub(crate) fn party_own_vote(&self, vote: &Vote) {
-        if let Some(here) = PARTY.lock().unwrap().as_mut().filter(|h| h.ticket.host && h.mode.by_votes()) {
-            here.votes.take(&party_votes::voter(&here.ticket.member_id), vote);
+        let me = PARTY.lock().unwrap().as_ref().map(|h| party_votes::voter(&h.ticket.member_id));
+        if let Some(me) = me {
+            self.party_take_vote(&me, vote);
         }
+    }
+
+    /// As the phone playing the Party: `who`'s press, counted and shown. The
+    /// count alone redraws only what it moves, not a press that moves nothing.
+    fn party_take_vote(&self, who: &str, vote: &Vote) {
+        match PARTY.lock().unwrap().as_mut().filter(|h| h.ticket.host && h.mode.by_votes()) {
+            Some(here) => here.votes.take(who, vote),
+            None => return,
+        };
         self.party_count_votes();
+        bump();
     }
 
     /// As the phone playing the Party: someone (a guest's member id, or None
@@ -1812,10 +1823,7 @@ impl Tonearm {
             }
             "vote" => {
                 let Some(vote) = Vote::from_args(args) else { return };
-                if let Some(here) = PARTY.lock().unwrap().as_mut().filter(|h| h.mode.by_votes()) {
-                    here.votes.take(&party_votes::voter(from), &vote);
-                }
-                self.party_count_votes();
+                self.party_take_vote(&party_votes::voter(from), &vote);
             }
             // A guest in a browser searching for something to add.
             "search" => live.answer_search(&self.client, from, args),

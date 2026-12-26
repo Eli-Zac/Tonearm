@@ -771,7 +771,11 @@ async function partyRoute(req: Request, env: Env, path: string): Promise<Respons
     const input = await body(req);
     return shared(await partyMiss(env, await ask(env, code, "/join", req, { name: input.name })));
   }
-  if (op === "/live" && method === "GET") return ask(env, code, "/live", req);
+  if (op === "/live" && method === "GET") {
+    // A refusal is for the guest page to read, which is on another host.
+    const live = await ask(env, code, "/live", req);
+    return live.status === 101 ? live : shared(live);
+  }
   if (op === "" && method === "DELETE") return ask(env, code, "/end", req);
   return null;
 }
