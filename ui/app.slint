@@ -24994,7 +24994,7 @@ export component AppWindow inherits Window {
     // opened it: its name, what it does, and a radio button for each
     // choice. A click picks one and closes it; Cancel or a click outside
     // leaves it as it was.
-    if Choice.open: Overlay {
+    if Choice.open: choice-box := Overlay {
         width: root.width;
         height: root.height;
         title: Choice.title;
@@ -25045,6 +25045,9 @@ export component AppWindow inherits Window {
                         }
                         if i < Choice.option-abouts.length: Text {
                             text: Choice.option-abouts[i];
+                            // Set outright: left to the layout, wrapped lines are under-counted.
+                            width: choice-box.card-width - 2 * (Edge.overlay + Edge.box) - 36px;
+                            height: self.preferred-height;
                             color: Theme.dim;
                             font-size: 13px;
                             wrap: word-wrap;
