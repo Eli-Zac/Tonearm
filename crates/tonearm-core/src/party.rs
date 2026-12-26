@@ -693,9 +693,10 @@ impl Unheard {
         self.host_away = away;
     }
 
-    /// Lets go of the songs the host's state has.
+    /// Lets go of the songs the host's state has playing or queued: one further
+    /// down is the list's own, not the guest's.
     fn shown(&mut self, state: &Value) {
-        let next = state["next"].as_array().into_iter().flatten();
+        let next = state["next"].as_array().into_iter().flatten().take(queued(state));
         let ids: HashSet<&str> = std::iter::once(&state["song"]).chain(next).filter_map(|s| s["video_id"].as_str()).collect();
         self.adds.retain(|add| add.message["item"]["video_id"].as_str().is_some_and(|id| !ids.contains(id)));
     }
@@ -1357,8 +1358,10 @@ mod tests {
         unheard.sent(&add("b"), at(0));
         unheard.sent(&json!({ "type": "next" }), at(0));
         assert!(unheard.due(at(5)).is_empty());
-        // One arrived, the other is sent again, with longer waits.
-        unheard.seen(&state(&["x", "a"]), at(6));
+        // One arrived, the other is sent again, with longer waits. The host's
+        // own list having it too isn't their asking for it.
+        let queued_a = json!({ "song": { "video_id": "on" }, "next": [{ "video_id": "a" }, { "video_id": "b" }], "queued": 1 });
+        unheard.seen(&Event::State(queued_a), at(6));
         assert_eq!(unheard.due(at(8)), [add("b")]);
         assert!(unheard.due(at(9)).is_empty());
         // The host was gone after all: sent once they are back.
