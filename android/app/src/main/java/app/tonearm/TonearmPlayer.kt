@@ -346,7 +346,7 @@ class TonearmPlayer(private val context: Context, private val core: Tonearm) :
                 return com.google.common.util.concurrent.Futures.immediateVoidFuture()
             }
         }
-        focus()
+        if (!remote()) focus()
         return work { core.setQueue(songs, start.toUInt()) }
     }
 
