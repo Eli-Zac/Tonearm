@@ -5637,7 +5637,7 @@ component StepSlider inherits HorizontalLayout {
         }
     }
     Text {
-        width: 64px;
+        width: 80px;
         text: root.labels[root.shown];
         color: Theme.text;
         font-size: 14px;
@@ -17352,7 +17352,7 @@ export component AppWindow inherits Window {
                             SwitchedSlider {
                                 title: "Smart downloads";
                                 subtitle: "Keeps the songs you play most and like on this computer, picked again each day. They never take the place of songs you downloaded yourself.";
-                                amounts: ["25 songs", "50 songs", "100 songs", "200 songs", "500 songs"];
+                                amounts: ["25 songs", "50 songs", "100 songs", "200 songs", "500 songs", "1000 songs"];
                                 last <=> root.smart-last;
                                 selected <=> root.smart-choice;
                                 changed(i) => { root.smart-choice-changed(i); }

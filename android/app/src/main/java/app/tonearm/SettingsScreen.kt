@@ -48,6 +48,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
@@ -1669,6 +1670,11 @@ internal fun StepSlider(labels: List<String>, value: Int, modifier: Modifier = M
     }
     val shown = near ?: value
     val accent = Tonearm.accent
+    val words = TextStyle(color = Tonearm.text, fontFamily = Tonearm.font, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, textAlign = TextAlign.End)
+    // As wide as the widest, so the track keeps its length from stop to stop.
+    val measurer = rememberTextMeasurer()
+    val widest = remember(labels, measurer) { labels.maxOfOrNull { measurer.measure(it, words).size.width } ?: 0 }
+    val room = with(LocalDensity.current) { widest.toDp() }.coerceAtLeast(64.dp)
     Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Canvas(
             Modifier.weight(1f).height(40.dp)
@@ -1717,9 +1723,8 @@ internal fun StepSlider(labels: List<String>, value: Int, modifier: Modifier = M
         }
         Text(
             labels.getOrElse(shown) { "" },
-            color = Tonearm.text, fontFamily = Tonearm.font, fontWeight = FontWeight.SemiBold, fontSize = 14.sp,
-            textAlign = TextAlign.End, maxLines = 1,
-            modifier = Modifier.width(64.dp),
+            style = words, maxLines = 1,
+            modifier = Modifier.padding(start = 8.dp).width(room),
         )
     }
 }

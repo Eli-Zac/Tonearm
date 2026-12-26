@@ -410,6 +410,12 @@ pub fn with_quality<R>(quality: i32, f: impl FnOnce() -> R) -> R {
     result
 }
 
+/// Whether what this thread resolves is to be the best there is, however
+/// long that takes to find: a download at High.
+pub fn best_wanted() -> bool {
+    QUALITY_HERE.with(|q| q.get()) == Some(QUALITY_HIGH)
+}
+
 /// The quality to stream at now: Low, Normal or High.
 pub fn quality_now() -> i32 {
     if let Some(quality) = QUALITY_HERE.with(|q| q.get()) {

@@ -23,7 +23,7 @@ const LOOK: Duration = Duration::from_secs(5);
 const OFFLINE: u64 = 15;
 /// Bytes left free on the drive, and by what nobody asked for just now.
 const ROOM: u64 = 200 << 20;
-const UPKEEP_ROOM: u64 = 1 << 30;
+const UPKEEP_ROOM: u64 = 500 << 20;
 
 /// Why a song is downloaded.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

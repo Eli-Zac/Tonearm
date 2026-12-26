@@ -10,7 +10,8 @@
 //! those made for kids. Its links need the player script's challenges
 //! solved, which `challenge.rs` does. Signed in, YouTube Music's web client
 //! comes last: its links open only for Premium accounts, as anyone else
-//! needs a PO token for them. These follow yt-dlp's choices as of
+//! needs a PO token for them. It alone has their 256 kbps, so a download at
+//! High asks it first. These follow yt-dlp's choices as of
 //! 2026.11.23. Android VR is left out, as it now wants sign in for every
 //! video, and so is the web embedded client, which wants a PO token.
 //!
@@ -167,8 +168,11 @@ impl Kind {
 /// The clients to ask, in order. One whose link was lately cut off
 /// partway goes last, and of those, the one cut off latest: with more than
 /// one refused, the usual order would ask the same one again and again.
-fn order(signed_in: bool) -> Vec<Kind> {
-    let mut kinds = if signed_in {
+/// `best` puts the one with the best quality ahead of the quickest.
+fn order(signed_in: bool, best: bool) -> Vec<Kind> {
+    let mut kinds = if signed_in && best {
+        vec![Kind::WebMusic, Kind::Visionos, Kind::TvSamsung]
+    } else if signed_in {
         vec![Kind::Visionos, Kind::TvSamsung, Kind::WebMusic]
     } else {
         vec![Kind::Visionos, Kind::TvSamsung]
@@ -301,7 +305,7 @@ fn resolve_once(http: &ureq::Agent, cookie: Option<&str>, video_id: &str, want: 
     let mut unsupported = Vec::new();
     let mut failed = Vec::new();
     let mut network = false;
-    let kinds = order(cookie.is_some());
+    let kinds = order(cookie.is_some(), want == Want::Audio && crate::settings::best_wanted());
     for (asked, &kind) in kinds.iter().enumerate() {
         if want == Want::Audio {
             crate::play_status::finding(video_id, Some(asked * 100 / kinds.len()));
@@ -722,20 +726,22 @@ mod tests {
 
     #[test]
     fn a_client_whose_link_was_cut_off_goes_last() {
+        assert_eq!(order(true, true), [Kind::WebMusic, Kind::Visionos, Kind::TvSamsung]);
         served("https://a/one", "cut-off-song", Kind::Visionos);
         link_refused("cut-off-song");
-        assert_eq!(order(true), [Kind::TvSamsung, Kind::WebMusic, Kind::Visionos]);
-        assert_eq!(order(false), [Kind::TvSamsung, Kind::Visionos]);
+        assert_eq!(order(true, false), [Kind::TvSamsung, Kind::WebMusic, Kind::Visionos]);
+        assert_eq!(order(false, false), [Kind::TvSamsung, Kind::Visionos]);
         // Another refused after it: the first is asked before that one.
         served("https://a/two", "cut-off-song", Kind::WebMusic);
         link_refused("cut-off-song");
-        assert_eq!(order(true), [Kind::TvSamsung, Kind::Visionos, Kind::WebMusic]);
+        assert_eq!(order(true, false), [Kind::TvSamsung, Kind::Visionos, Kind::WebMusic]);
+        assert_eq!(order(true, true), [Kind::TvSamsung, Kind::Visionos, Kind::WebMusic]);
         // The first link refused again, by a second download that had it:
         // its own client is to blame, not the one given out since.
         url_refused("cut-off-song", "https://a/one");
-        assert_eq!(order(true), [Kind::TvSamsung, Kind::WebMusic, Kind::Visionos]);
+        assert_eq!(order(true, false), [Kind::TvSamsung, Kind::WebMusic, Kind::Visionos]);
         REFUSED.lock().unwrap().clear();
-        assert_eq!(order(false), [Kind::Visionos, Kind::TvSamsung]);
+        assert_eq!(order(false, true), [Kind::Visionos, Kind::TvSamsung]);
     }
 
     #[test]

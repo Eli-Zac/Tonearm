@@ -35,13 +35,14 @@ pub fn set_library_choice(choice: usize) {
     crate::store::save_soon(LIBRARY_ORDER, &choice.to_string());
 }
 
-/// Puts cards or rows in `order`.
+/// Puts cards or rows in `order`, smart downloads ahead of them all.
 pub fn sort(items: &mut [Item], order: Order) {
     match order {
         Order::Recent => recent(items, &times()),
         Order::Name => items.sort_by_cached_key(|item| item.title.to_lowercase()),
         Order::Creator => items.sort_by_cached_key(|item| creator(item).to_lowercase()),
     }
+    items.sort_by_key(|item| item.browse_id.as_deref() != Some(crate::offline::smart::ID));
 }
 
 /// Puts playlists to pick from in order: Liked Music, Spotify's Liked
@@ -196,6 +197,13 @@ mod tests {
         assert_eq!(titles(&items), ["a", "b", "C"]);
         sort(&mut items, Order::Creator);
         assert_eq!(titles(&items), ["C", "a", "b"]);
+    }
+
+    #[test]
+    fn smart_downloads_lead_whatever_the_order() {
+        let mut items = vec![card("a", A, ""), card("smart", crate::offline::smart::ID, "")];
+        sort(&mut items, Order::Name);
+        assert_eq!(titles(&items), ["smart", "a"]);
     }
 
     #[test]

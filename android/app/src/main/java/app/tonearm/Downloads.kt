@@ -176,8 +176,8 @@ fun DownloadsTile(size: Dp, shape: Shape = Tonearm.artShape(size)) {
 fun SmartDownloadsRow(core: Core, onOpenSettings: (String) -> Unit) {
     val choices = remember { core.smartDownloadsChoices() }
     val off = choices.selected == 0u
-    val picks = if (off) "Off • Your music, ready without a connection"
-    else "Smart downloads on • Up to ${choices.names[choices.selected.toInt()]}"
+    val picks = if (off) "Off • Your music, ready offline"
+    else "Smart downloads • ${choices.names[choices.selected.toInt()]}"
     Box(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
         SubpageRow(
             if (off) "Smart downloads" else "Download settings",

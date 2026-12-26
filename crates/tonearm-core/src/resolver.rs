@@ -349,9 +349,11 @@ impl Cached {
     }
 
     /// A song's audio, kept apart for each playback quality, so a change of
-    /// setting or network takes effect from the next song.
+    /// setting or network takes effect from the next song, and for downloads
+    /// after the best there is.
     fn fetch(&self, video_id: &str) -> Result<Stream, String> {
-        let key = format!("audio{}:{video_id}", crate::settings::quality_now());
+        let best = if crate::settings::best_wanted() { "best" } else { "" };
+        let key = format!("audio{}{best}:{video_id}", crate::settings::quality_now());
         self.fetch_as(&key, video_id, |id| self.inner.resolve(id))
     }
 
