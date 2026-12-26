@@ -34,6 +34,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.math.sign
 
 /** Swiped right: into the queue. The green the charts' rises use. */
 private val QueueGreen = Color(0xFF3EC46D)
@@ -68,6 +69,9 @@ fun SwipeRow(
     var width by remember { mutableFloatStateOf(0f) }
     // How far the row is pulled: right is positive.
     var pulled by remember { mutableFloatStateOf(0f) }
+    // How far the finger is from where the row rests, further than `pulled`
+    // where the row gives or can't go: back where it began is no swipe.
+    var finger by remember { mutableFloatStateOf(0f) }
     // Past the mark, so letting go acts; the tick comes as it changes.
     var armed by remember { mutableStateOf(false) }
     // The spring back after letting go. A new swipe stops it, or it would
@@ -82,9 +86,10 @@ fun SwipeRow(
     }
 
     val drag = rememberDraggableState { delta ->
+        finger += delta
         // Past the mark it gives, so the finger feels where it is.
-        val step = if (abs(pulled) > mark) delta * 0.5f else delta
-        pulled = limit(pulled + step)
+        val past = (abs(finger) - mark).coerceAtLeast(0f)
+        pulled = limit(finger - sign(finger) * past * 0.5f)
         val now = abs(pulled) >= mark
         if (now != armed) {
             armed = now
@@ -102,7 +107,11 @@ fun SwipeRow(
                 // Springing back, a finger takes hold of the row at once,
                 // where it is, with no slop to cross first.
                 startDragImmediately = settle?.isActive == true,
-                onDragStarted = { settle?.cancel(); settle = null },
+                onDragStarted = {
+                    settle?.cancel()
+                    settle = null
+                    finger = pulled + sign(pulled) * (abs(pulled) - mark).coerceAtLeast(0f)
+                },
                 onDragStopped = { velocity ->
                     val from = pulled
                     val act = abs(from) >= mark
