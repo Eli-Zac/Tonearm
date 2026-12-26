@@ -829,6 +829,7 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
                             onNew = { newOpen = true },
                             onSpotifySignIn = { stack.add(Route(SettingsPages.spotifySignIn, null, "")) },
                             onSignIn = { Prefs.accountNote = ""; stack.add(Route(SettingsPages.signIn, null, "")) },
+                            onOpenSettings = { stack.add(Route(it, null, "")) },
                         )
                     }
                 }

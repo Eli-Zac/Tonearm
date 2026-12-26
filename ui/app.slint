@@ -17368,14 +17368,11 @@ export component AppWindow inherits Window {
                             SettingRow {
                                 title: "Download on a metered connection";
                                 subtitle: "Off, downloads wait for one that isn't. Smart downloads, and new songs in playlists you have downloaded, always do.";
-                                VerticalLayout {
-                                    alignment: center;
-                                    Switch {
-                                        on: root.downloads-metered;
-                                        toggled(on) => {
-                                            root.downloads-metered = on;
-                                            root.downloads-metered-changed(on);
-                                        }
+                                Switch {
+                                    on: root.downloads-metered;
+                                    toggled(on) => {
+                                        root.downloads-metered = on;
+                                        root.downloads-metered-changed(on);
                                     }
                                 }
                             }

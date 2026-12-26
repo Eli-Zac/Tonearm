@@ -139,6 +139,7 @@ fun LibraryScreen(
     onNew: () -> Unit,
     onSpotifySignIn: () -> Unit,
     onSignIn: () -> Unit,
+    onOpenSettings: (String) -> Unit,
 ) {
     var items by remember(epoch) { mutableStateOf(LibraryStore.kept(epoch)) }
     var error by remember(epoch) { mutableStateOf<String?>(null) }
@@ -287,6 +288,7 @@ fun LibraryScreen(
                 }
             }
         }
+        if (onDownloads) item(contentType = "smart") { SmartDownloadsRow(core, onOpenSettings) }
         when {
             !signedIn && !onSpotify && !onDownloads -> {}
             failure != null -> item { Message(failure) }

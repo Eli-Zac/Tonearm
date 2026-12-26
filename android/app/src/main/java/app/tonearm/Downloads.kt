@@ -45,6 +45,13 @@ data class DownloadState(
     val version: ULong = 0u,
 ) {
     fun isSaved(id: String?) = id != null && id in saved
+
+    /** What is on its way, or null with nothing to come. */
+    fun coming(): String? = when {
+        busy.isEmpty() -> null
+        waiting.isNotEmpty() -> "$waiting • ${busy.size} to go"
+        else -> "Downloading • ${busy.size} to go"
+    }
 }
 
 /** The download marks, for any row or header that shows them. */
@@ -162,6 +169,20 @@ fun DownloadsTile(size: Dp, shape: Shape = Tonearm.artShape(size)) {
     }
 }
 
+/** Over the downloads: whether smart downloads are on, or what is on its way,
+ *  and the way to Downloads in Settings. */
+@Composable
+fun SmartDownloadsRow(core: Core, onOpenSettings: (String) -> Unit) {
+    val choices = remember { core.smartDownloadsChoices() }
+    val picks = if (choices.selected == 0u) "Off • Your music, ready without a connection"
+    else "On • Up to ${choices.names[choices.selected.toInt()]}, picked each day"
+    Box(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+        SubpageRow("Smart downloads", LocalDownloads.current.coming() ?: picks, icon = Icons.sparkle) {
+            onOpenSettings(SettingsPages.downloads)
+        }
+    }
+}
+
 /**
  * The Downloads page, as the desktop's: the playlists and albums downloaded
  * whole, then every song saved on the phone, newest first, as a playlist.
@@ -176,7 +197,6 @@ fun DownloadsScreen(core: Core, actions: Actions, onOpenSettings: (String) -> Un
     var songs by remember { mutableStateOf<List<Item>?>(null) }
     var lists by remember { mutableStateOf<List<Item>>(emptyList()) }
     var summary by remember { mutableStateOf("") }
-    val smart = remember { core.smartDownloadsChoices() }
     // A row swiped left: its download, asked about first.
     var removing by remember { mutableStateOf<Item?>(null) }
     LaunchedEffect(downloads.saved, downloads.lists) {
@@ -185,13 +205,6 @@ fun DownloadsScreen(core: Core, actions: Actions, onOpenSettings: (String) -> Un
         songs = single
         lists = whole
         summary = line
-    }
-    // Under the title: what is on its way, else what is here.
-    val coming = downloads.busy.size
-    val line = when {
-        coming == 0 -> summary
-        downloads.waiting.isNotEmpty() -> "${downloads.waiting} • $coming to go"
-        else -> "Downloading • $coming to go"
     }
     Box(Modifier.fillMaxSize()) {
         val list = songs
@@ -206,7 +219,7 @@ fun DownloadsScreen(core: Core, actions: Actions, onOpenSettings: (String) -> Un
                         DownloadsTile(112.dp)
                         Column(Modifier.weight(1f).padding(start = 16.dp)) {
                             Title("Downloads", size = 30.sp, weight = FontWeight.ExtraBold)
-                            Dim(line.ifEmpty { " " }, 14.sp, modifier = Modifier.padding(top = 4.dp))
+                            Dim(summary.ifEmpty { " " }, 14.sp, modifier = Modifier.padding(top = 4.dp))
                         }
                     }
                     // As every page's row: shuffle and the round play button
@@ -223,14 +236,7 @@ fun DownloadsScreen(core: Core, actions: Actions, onOpenSettings: (String) -> Un
                             RoundButton(Icons.play, accent = true, size = 56.dp) { actions.playList(list, 0, all = true) }
                         }
                     }
-                    Box(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp)) {
-                        SubpageRow(
-                            "Smart downloads",
-                            if (smart.selected == 0u) "Off • Your music, ready without a connection"
-                            else "On • Up to ${smart.names[smart.selected.toInt()]}, picked each day",
-                            icon = Icons.sparkle,
-                        ) { onOpenSettings(SettingsPages.downloads) }
-                    }
+                    SmartDownloadsRow(core, onOpenSettings)
                 }
             }
             if (lists.isNotEmpty()) item(contentType = "lists") {
