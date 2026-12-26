@@ -10,7 +10,7 @@ use tonearm_core::innertube::model::Item;
 use tonearm_core::{lab, youtube_songs};
 
 /// A search waits this long for the typing to stop.
-const TYPING: Duration = Duration::from_millis(300);
+pub(crate) const TYPING: Duration = Duration::from_millis(300);
 /// Whose place it is, the song's going out first.
 const SIDES: [&str; 2] = ["Song going out", "Song coming in"];
 
@@ -81,8 +81,7 @@ impl App {
                 let found = if query.is_empty() {
                     Ok(lab::played().into_iter().map(|song| song.item).collect())
                 } else {
-                    youtube_songs::search_in(&client, &query, 1)
-                        .map(|page| page.shelves.into_iter().flat_map(|shelf| shelf.items).collect())
+                    youtube_songs::songs(&client, &query)
                 };
                 on_ui(move |app| app.studio_offer(generation, found));
             });

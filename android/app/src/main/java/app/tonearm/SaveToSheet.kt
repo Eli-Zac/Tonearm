@@ -62,6 +62,15 @@ fun SaveCircle(on: Boolean, role: IconRole = IconRole.Control, plus: Boolean = t
     }
 }
 
+/** The height of a sheet's list to pick from: fixed, so the sheet doesn't grow
+ *  as the list comes in, and shorter in step with the keyboard as it slides
+ *  up, so the title and search box stay in sight. */
+@Composable
+internal fun pickHeight(): Dp {
+    val keyboard = with(LocalDensity.current) { WindowInsets.ime.getBottom(this).toDp() }
+    return (360.dp - keyboard).coerceIn(200.dp, 360.dp)
+}
+
 /**
  * Add to playlist for one song: find a playlist by name, make a new one,
  * or tick any number of them (Liked Music first) and save them all with
@@ -151,8 +160,6 @@ fun SaveToSheet(
     // puts the keyboard away, and still does what it touched.
     var fieldBounds by remember { mutableStateOf(Rect.Zero) }
     var sheetBounds by remember { mutableStateOf(Rect.Zero) }
-    // How far the keyboard is up, read each frame of its slide.
-    val keyboard = with(LocalDensity.current) { WindowInsets.ime.getBottom(this).toDp() }
     Column(
         Modifier
             .fillMaxWidth()
@@ -193,10 +200,7 @@ fun SaveToSheet(
         }
         SheetLine(Modifier.padding(top = 4.dp))
         val list = targets
-        // A fixed height, so the sheet doesn't grow as the list comes in;
-        // shorter as the keyboard slides up, so the title and box stay in
-        // sight, and longer again as it slides down, in step, with no jump.
-        Box(Modifier.fillMaxWidth().height((360.dp - keyboard).coerceIn(200.dp, 360.dp))) {
+        Box(Modifier.fillMaxWidth().height(pickHeight())) {
             when {
                 list == null -> Loading(Modifier.fillMaxSize())
                 list.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Dim("No playlists to add to", 15.sp) }

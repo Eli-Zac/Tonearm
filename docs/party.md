@@ -252,6 +252,13 @@ refuses everything but `add`,
 `search`, `take_out` and `vote` while the host doesn't let others change
 what's playing.
 
+An `add` with `instead` (a song, as `item`) is Swap song: the host puts `item`
+in the exact place of that song, if it is waiting and the guest's own, and the
+two change places if the guest queued both (not in Voting). Somebody else's song
+stays where it is. With the old song gone the new one is added as any other. A
+host too old to know `instead` adds it too, and the guest, seeing both songs of
+theirs in the next state, sends one `take_out` for the old one.
+
 From the room: `state` (passed on to the guests), `members` (on every join
 and leave), `command` (a guest's request, passed to the host), `removed` (to
 a member the host removed), `ended`.

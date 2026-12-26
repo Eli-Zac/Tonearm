@@ -13,6 +13,8 @@
 //! under a generation of its own so the queue's end-of-song, crossfade and
 //! history code never sees it. The host's speaker plays on as well.
 
+mod swap;
+
 use crate::{on_ui, App};
 use serde_json::{json, Value};
 use slint::{ComponentHandle, Image, ModelRc, Timer, TimerMode, VecModel};
@@ -29,6 +31,7 @@ use tonearm_core::party_karaoke::Karaoke;
 use tonearm_core::party_list::{self, Asked, Pick, Played};
 use tonearm_core::party_mode::Mode;
 use tonearm_core::party_people::{self, People};
+use tonearm_core::party_swap::{self, Sent, Swap};
 use tonearm_core::party_sync::Governor;
 use tonearm_core::party_turns::Turns;
 use tonearm_core::party_votes::{self, Vote, Votes};
@@ -93,6 +96,8 @@ impl Own {
 }
 
 /// The Party this computer is in.
+pub(crate) use swap::Picker;
+
 pub(crate) struct Here {
     ticket: Ticket,
     live: Live,
@@ -125,6 +130,8 @@ pub(crate) struct Here {
     /// A guest's own queue while the host's shows. None until the host's
     /// first song comes.
     own: Option<Own>,
+    /// A guest's swap the host hasn't answered yet.
+    swapped: Option<Sent>,
     /// The host's picks for what the TV shows of the Party. Memory only: a
     /// new Party starts with all on.
     tv: tonearm_core::cast::TvToggles,
@@ -387,6 +394,7 @@ impl App {
             state: Value::Null,
             clock: None,
             own: None,
+            swapped: None,
             tv: Default::default(),
             local: false,
             muted: false,
@@ -470,6 +478,7 @@ impl App {
         self.ui.set_party_members_open(false);
         self.ui.set_party_settings_open(false);
         self.ui.set_party_end_open(false);
+        self.ui.set_swap_open(false);
         // Out of the Party, its panel gives way to the queue.
         if self.ui.get_panel() == 7 {
             self.ui.invoke_open_panel(1);
@@ -1146,6 +1155,8 @@ impl App {
             shown.votes = here.votes.count(id) as i32;
             shown.voted = here.votes.voted(id, &party_votes::voter(&here.ticket.member_id));
         }
+        let plays = self.connect_holds_party() && self.held.borrow().is_none();
+        shown.swaps = party.as_ref().is_some_and(|h| h.mode.takes_turns() && h.swaps(queue, at, plays));
         shown
     }
 
@@ -1347,6 +1358,7 @@ impl App {
         // A guest listening here keeps the host's song going.
         self.party_follow();
         self.dj_for_party(false);
+        self.party_swap_tick();
         // The host's state, when it changed or now and then, from the
         // account's device that plays the Party.
         let host = self.party.borrow().as_ref().is_some_and(|h| h.ticket.host);
@@ -1444,6 +1456,10 @@ impl App {
             let Some(here) = party.as_mut() else { return };
             // The host's new song came in on the mix its last state named.
             let came_in = party::came_in(&here.state, &state);
+            let mine = |by: &Adder| party::is_by(&here.members, &here.ticket.member_id, Some(by));
+            if let Some(message) = Sent::settle(&mut here.swapped, &state, mine) {
+                here.live.send(message);
+            }
             here.state = state;
             here.clock = clock.clone();
             here.adders = songs
@@ -2258,6 +2274,12 @@ impl App {
     /// among the songs queued by hand, before the rest of the list.
     /// A song already queued stays where it is, or moves up for Play next.
     fn party_add(self: &Rc<Self>, who: &Adder, args: &Value, next: bool) {
+        if let Some((old, new)) = party_swap::instead(args).zip(party_list::added(args).first()) {
+            // Gone from the queue meanwhile, the new song is added as any other.
+            if !matches!(self.party_swap_in(Some(who), old, new), None | Some(Swap::Gone { .. })) {
+                return;
+            }
+        }
         // Repeating one song would keep theirs from ever playing.
         if self.player.borrow().queue.repeat == Repeat::One {
             self.player.borrow_mut().queue.set_repeat(Repeat::Off);

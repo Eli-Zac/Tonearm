@@ -28,6 +28,8 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
@@ -206,6 +208,8 @@ private fun QueuePane(core: Core, party: PartyUi, onAsk: (PartyAsk?) -> Unit, on
             votes = withContext(Dispatchers.IO) { core.partyVote(id, skip); core.partyVotes() }
         }
     }
+    // Your own songs a Party that takes turns lets you swap, by place.
+    var swaps by remember { mutableStateOf(core.partySwapButtons()) }
     // Only the Party's host takes songs out (or anyone, with no Party).
     var canRemove by remember { mutableStateOf(core.party()?.host ?: true) }
     var clears by remember { mutableStateOf(core.partyClears()) }
@@ -251,6 +255,7 @@ private fun QueuePane(core: Core, party: PartyUi, onAsk: (PartyAsk?) -> Unit, on
                     locked = info?.let { !it.canReorder } ?: false
                     fixed = info?.let { !it.canDrag } ?: false
                     votes = withContext(Dispatchers.IO) { core.partyVotes() }
+                    swaps = withContext(Dispatchers.IO) { core.partySwapButtons() }
                     canRemove = info?.host ?: true
                     clears = withContext(Dispatchers.IO) { core.partyClears() }
                     adders = withContext(Dispatchers.IO) { core.partyAdders() }
@@ -366,6 +371,7 @@ private fun QueuePane(core: Core, party: PartyUi, onAsk: (PartyAsk?) -> Unit, on
                             adder = adders[song.videoId],
                             votes = votes?.let { it.songs[song.videoId] ?: PartySongVotes(0u, false) },
                             onVote = { vote(song.videoId, false) },
+                            onSwap = if (place.toUInt() !in swaps) null else ({ scope.launch { SwapSong.offer(core, place) } }),
                             // The row picked up leaves a gap; its raised copy
                             // is drawn over the list.
                             modifier = Modifier.rowShift(drag, i, rowPx).padding(horizontal = SIDE),
@@ -421,6 +427,15 @@ private fun VoteButton(votes: PartySongVotes, onClick: () -> Unit) {
     }
 }
 
+@Composable
+private fun SwapButton(onClick: () -> Unit) {
+    Box(
+        Modifier.size(width = 40.dp, height = 44.dp).clip(Tonearm.iconShape)
+            .clickable(onClickLabel = "Swap song", onClick = onClick).semantics { contentDescription = "Swap song" },
+        contentAlignment = Alignment.Center,
+    ) { Icon(Icons.swap, role = IconRole.Control, tone = IconTone.Idle) }
+}
+
 /** Tonearm DJ's picks: not shown, only that it is picking, and in what
  *  style. */
 @Composable
@@ -452,6 +467,8 @@ internal fun QueueRow(
     /** Its votes, in a Party that votes on what plays next. */
     votes: PartySongVotes? = null,
     onVote: () -> Unit = {},
+    /** Swaps it for another: one of your own, in a Party that takes turns. */
+    onSwap: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
@@ -486,6 +503,7 @@ internal fun QueueRow(
         // The room the tempo leaves after a long title.
         if (tempo == null && (votes != null || adder != null)) Spacer(Modifier.width(10.dp))
         if (votes != null) VoteButton(votes, onVote)
+        if (onSwap != null) SwapButton(onSwap)
         // Who added it.
         if (adder != null) {
             Box(Modifier.padding(end = if (handle) 0.dp else 8.dp)) { PartyAvatar(adder.name, 22.dp, colour = Color(adder.colour.toInt())) }

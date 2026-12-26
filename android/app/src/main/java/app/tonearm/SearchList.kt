@@ -127,8 +127,8 @@ private fun SuggestItemRow(item: Item, onClick: () -> Unit, onLongClick: () -> U
  *  The bars' lengths vary by `seed` so a stack doesn't look stamped out,
  *  as the desktop's `SkeletonRow`. */
 @Composable
-private fun SkeletonRow(seed: Int) {
-    Row(Modifier.fillMaxWidth().height(60.dp).padding(start = 8.dp, end = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+internal fun SkeletonRow(seed: Int, modifier: Modifier = Modifier) {
+    Row(modifier.fillMaxWidth().height(60.dp).padding(start = 8.dp, end = 14.dp), verticalAlignment = Alignment.CenterVertically) {
         Bone(Modifier.size(44.dp))
         Column(Modifier.weight(1f).padding(start = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Bone(Modifier.fillMaxWidth(0.62f - (seed * 7 % 5) * 0.055f).height(11.dp), Tonearm.textBone)

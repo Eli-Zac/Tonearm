@@ -498,8 +498,6 @@
       const karaoke = Boolean(song) && state.mode === "karaoke";
       const next = karaoke && state.next && state.next[0];
       const [now, coming] = [karaoke && song.added_by, next && next.added_by];
-      // By name alone from a host too old to send the adder's id.
-      const isMine = (s) => (s.added_by_id ? s.added_by_id === seat.member : s.added_by === myName);
       const [mineNow, mineNext] = [now && isMine(song), coming && isMine(next)];
       const playing = !song || state.playing ? "Playing now" : "Paused";
       $("now-label").textContent = mineNow ? "Your turn to sing" : now ? `${now}'s turn` : playing;
@@ -508,6 +506,44 @@
       const turn = mineNow ? `now ${song.video_id}` : mineNext ? `next ${next.video_id}` : "";
       if (turn && turn !== myTurn) toast(mineNow ? "Your turn to sing" : "You're up next");
       myTurn = turn;
+    }
+
+    // By name alone from a host too old to send the adder's id.
+    const isMine = (s) => (s.added_by_id ? s.added_by_id === seat.member : s.added_by === myName);
+
+    // The song of this guest's a search is to replace, and the swap sent last,
+    // until the host's state shows what came of it.
+    let swapping = null;
+    let swapped = null;
+
+    function setSwapping(song) {
+      swapping = song;
+      $("query").placeholder = song ? `Instead of ${song.title}` : "Search for a song to add";
+      showAdded();
+      show();
+    }
+
+    // As the core's party_swap.rs: a host too old to know a swap only adds the
+    // new song, so the old one is taken out here, and a song that plays or left
+    // the queue can't be swapped any more.
+    function checkSwap() {
+      const next = ((state && state.next) || []).slice(0, queuedCount());
+      const waits = (song) => next.find((s) => s.video_id === song.video_id && isMine(s));
+      if (swapped && (!waits(swapped.old) || next.some((s) => s.video_id === swapped.item.video_id))) {
+        if (waits(swapped.old) && waits(swapped.item)) send({ type: "take_out", item: swapped.old });
+        swapped = null;
+      }
+      if (swapping && !waits(swapping)) {
+        const playing = state && state.song && state.song.video_id === swapping.video_id;
+        toast(playing ? `${swapping.title} is playing already` : `${swapping.title} isn't in the queue any more`);
+        setSwapping(null);
+      }
+    }
+
+    // How many of the next songs somebody queued. An older host doesn't say.
+    function queuedCount() {
+      const next = (state && state.next) || [];
+      return state && Number.isInteger(state.queued) ? state.queued : next.length;
     }
 
     function setState(s, at) {
@@ -523,6 +559,7 @@
       }
       showAdded();
       showMembers();
+      checkSwap();
       show();
     }
 
@@ -593,8 +630,7 @@
         li.textContent = "Nothing queued. Search above to add a song.";
         list.append(li);
       }
-      // An older host doesn't say how many of them somebody queued.
-      const queued = state && Number.isInteger(state.queued) ? state.queued : next.length;
+      const queued = queuedCount();
       next.forEach((item, i) => {
         if (i > 0 && i === queued) {
           const li = document.createElement("li");
@@ -650,6 +686,19 @@
       what.append(title, line);
       li.append(art, what);
       if (!addable && state && state.mode === "voting") li.append(voteButton(item));
+      if (queued && isMine(item)) {
+        const on = swapping && swapping.video_id === item.video_id;
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "add";
+        button.textContent = on ? "Cancel" : "Swap";
+        button.setAttribute("aria-label", on ? `Keep ${item.title}` : `Swap ${item.title} for another song`);
+        button.addEventListener("click", () => {
+          setSwapping(on ? null : item);
+          if (!on) $("query").focus();
+        });
+        li.append(button);
+      }
       if (addable) {
         const button = document.createElement("button");
         button.type = "button";
@@ -658,6 +707,15 @@
         showAdd(button);
         button.addEventListener("click", () => {
           if (button.classList.contains("done")) return;
+          if (swapping) {
+            const old = swapping;
+            if (!send({ type: "add", item, next: false, instead: old })) return;
+            swapped = { old, item };
+            added.set(item.video_id, false);
+            setSwapping(null);
+            toast(`Swapped ${old.title} for ${item.title}`);
+            return;
+          }
           if (send({ type: "add", item, next: false })) {
             added.set(item.video_id, false);
             showAdd(button);
@@ -671,7 +729,7 @@
 
     function showAdd(button) {
       const already = added.has(button.dataset.id);
-      button.textContent = already ? "Added" : "Add";
+      button.textContent = already ? "Added" : swapping ? "Swap" : "Add";
       button.classList.toggle("done", already);
     }
 

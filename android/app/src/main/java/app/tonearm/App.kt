@@ -1094,6 +1094,22 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
                 ) { SaveTo.open = null }
             }
         }
+        // Swap song, for one of yours in a Party.
+        fun swapSong(old: Item, new: Item) {
+            SwapSong.open = null
+            scope.launch {
+                val swapped = withContext(Dispatchers.IO) { core.partySwap(old, new) }
+                if (swapped.done) toastAction = ToastAction(swapped.told, "Undo") { swapSong(new, old) }
+                toast = swapped.told
+            }
+        }
+        var swapShown by remember { mutableStateOf<uniffi.tonearm_android.PartySwapOffer?>(null) }
+        SwapSong.open?.let { swapShown = it }
+        Sheet(SwapSong.open != null, { SwapSong.open = null }) {
+            swapShown?.let { offer ->
+                SwapSongSheet(offer, core, onToast = { toast = it }, onPick = { swapSong(offer.old, it) }) { SwapSong.open = null }
+            }
+        }
         var lyricsShown by remember { mutableStateOf<LyricsToShare?>(null) }
         LyricsShare.open?.let { lyricsShown = it }
         Sheet(LyricsShare.open != null, { LyricsShare.open = null }) {

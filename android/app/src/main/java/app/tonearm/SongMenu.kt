@@ -152,6 +152,12 @@ fun ItemMenu(request: MenuRequest, core: Core, host: MenuHost, onClose: () -> Un
                             onClose()
                             host.run { core.removeFromQueue(at.toUInt()); null }
                         }
+                        if (remember(request) { core.partyCanSwap(at.toUInt()) }) {
+                            MenuEntry(Icons.swap, "Swap song") {
+                                onClose()
+                                host.run { SwapSong.open = core.partySwapOffer(at.toUInt()); null }
+                            }
+                        }
                     }
                 }
                 // A collaborative playlist's song: its vote, first.

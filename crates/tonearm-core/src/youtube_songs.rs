@@ -341,6 +341,12 @@ fn artists_named(client: &Client, name: &str) -> Result<Vec<(String, String)>, S
     Ok(found)
 }
 
+/// The songs a search finds, for picking one.
+pub fn songs(client: &Client, query: &str) -> Result<Vec<Item>, String> {
+    let page = search_in(client, query, 1)?;
+    Ok(page.shelves.into_iter().flat_map(|shelf| shelf.items).filter(|item| item.video_id.is_some()).collect())
+}
+
 /// One tab of search results, as `Client::search_in` gives it, with the
 /// songs YouTube's own search finds that YouTube Music's leaves out, on
 /// All and Songs. The two searches run at once; YouTube's failing leaves

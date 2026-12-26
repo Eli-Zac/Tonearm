@@ -76,6 +76,7 @@ pub enum Action {
     /// Takes the song at this place in the queue out of it, if it is
     /// still this song there: Remove from queue.
     OutOfQueue(usize, Item),
+    SwapInParty(usize),
     /// Saves an album or playlist to the library, or takes it out: its
     /// playlist id, true to save, and its title.
     Library(String, bool, String),
@@ -284,6 +285,10 @@ impl App {
                     if source == QUEUE_ITEM && !playing && (!self.party_guest() || self.party_own_song(id)) {
                         let trash = lines.icons.get_trash();
                         lines.glyph("Remove from queue", trash, Action::OutOfQueue(id, item.clone()));
+                    }
+                    if source == QUEUE_ITEM && self.party_can_swap(id) {
+                        let swap = lines.icons.get_swap();
+                        lines.glyph("Swap song", swap, Action::SwapInParty(id));
                     }
                     self.item_lines(&mut lines, &item, playing);
                 }
@@ -709,6 +714,7 @@ impl App {
                 self.save_to_open(item);
             }
             Action::OutOfQueue(at, item) => self.remove_from_queue(at, &item),
+            Action::SwapInParty(at) => self.party_swap_open(at),
             Action::OutOfPlaylist(playlist, item) => {
                 // A Spotify song's place is enough; it may not be matched yet.
                 let Some(set) = item.set_video_id.clone() else { return };

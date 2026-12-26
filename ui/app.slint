@@ -546,6 +546,8 @@ export struct PartyAdder {
     voting: bool,
     votes: int,
     voted: bool,
+    // Yours, in a Party that takes turns: it has a swap button.
+    swaps: bool,
 }
 
 // A friend in Friend activity (docs/friends.md): who, and what they play or
@@ -6950,6 +6952,19 @@ component SongPickRow inherits ArtRow {
     }
 }
 
+// `SongPickRow`s still loading.
+component SongPickBones inherits VerticalLayout {
+    for i in 6: Rectangle {
+        height: 60px;
+        RowBones {
+            x: 12px - Edge.row;
+            width: parent.width - self.x;
+            title-width: 180px - mod(i * 7, 5) * 14px;
+            line-width: 230px - mod(i * 3, 4) * 22px;
+        }
+    }
+}
+
 // A part of Tonearm Lab: what it is for, over what it holds.
 component LabSection inherits VerticalLayout {
     in property <string> title;
@@ -8581,13 +8596,15 @@ component QueueRow inherits ArtRow {
     in property <bool> still;
     callback activated;
     callback vote();
+    callback swap();
+    property <bool> swap-hot;
     is-now: root.current;
     song-source: 1;
     property <length> avatar-room: root.adder.letter != "" ? 42px : 12px;
-    property <length> adder-room: root.avatar-room + (root.adder.voting ? vote-button.width + 10px : 0px);
+    property <length> adder-room: root.avatar-room + (root.adder.voting ? vote-button.width + 10px : root.adder.swaps ? 36px + 6px : 0px);
     property <bool> has-sound: root.item.bpm != "" || root.item.camelot != "";
     end: root.adder-room + (root.has-sound ? sound.width + 10px : 0px);
-    hovered: (touch.has-hover || vote-button.has-hover || self.link-hovered) && !Scroll.active && !root.dragged;
+    hovered: (touch.has-hover || vote-button.has-hover || root.swap-hot || self.link-hovered) && !Scroll.active && !root.dragged;
     background: root.dragged ? Lift.held : root.hovered ? Theme.hover : transparent;
     animate background { duration: Fade.hover; }
     touch := TouchArea {
@@ -8628,6 +8645,15 @@ component QueueRow inherits ArtRow {
         votes: root.adder.votes;
         voted: root.adder.voted;
         clicked => { root.vote(); }
+    }
+    if root.adder.swaps: IconButton {
+        x: root.width - root.avatar-room - self.width;
+        y: (root.height - self.height) / 2;
+        icon: Icons.swap;
+        tone: IconTone.idle;
+        tip: "Swap song";
+        changed hovered => { root.swap-hot = self.hovered; }
+        clicked => { root.swap(); }
     }
     // Who added it, as Spotify's Jam marks a guest's song.
     if root.adder.letter != "": Rectangle {
@@ -13695,7 +13721,7 @@ export component AppWindow inherits Window {
         || root.new-open || root.nav-menu-open || root.save-menu-open || root.collab-open || root.people-open || root.collab-confirm-open || root.invite-open || Choice.open
         || root.np-open || root.ep-open || root.artist-mix-open || root.share-open || root.report-open || root.save-open
         || root.party-end-open || root.local-unmatched-shown || root.friend-lastfm-open || root.update-dialog-open
-        || root.onboarding-step >= 0 || root.video-menu-open || root.dj-open || root.studio-open || root.singing-open || root.context-open || root.button-menu-open;
+        || root.onboarding-step >= 0 || root.video-menu-open || root.dj-open || root.studio-open || root.swap-open || root.singing-open || root.context-open || root.button-menu-open;
     property <bool> on-opener: Opener.over();
     changed on-opener => { Opener.lit = self.on-opener; }
     // The fullscreen video's settings menu. It closes with the fullscreen.
@@ -13978,6 +14004,20 @@ export component AppWindow inherits Window {
     in property <bool> party-skip-voted;
     callback party-vote(int);
     callback party-vote-skip();
+    // Swap song: the overlay another song is picked in for one of yours.
+    // `swap-pick` opens it for the song at a place in the queue. Your other
+    // songs waiting are offered first, then those found, under a heading.
+    in-out property <bool> swap-open;
+    in property <string> swap-about;
+    in-out property <string> swap-query;
+    in property <bool> swap-loading;
+    in property <[ItemData]> swap-others;
+    in property <string> swap-heading;
+    in property <[ItemData]> swap-found;
+    in property <string> swap-note;
+    callback swap-pick(int);
+    callback swap-search(string);
+    callback swap-choose(int);
     property <bool> queue-fixed: root.party-locked || root.party-voting;
     // "In Eli's Party" under the song while a guest: the player bar is a
     // remote for the host. Empty otherwise.
@@ -19216,6 +19256,7 @@ export component AppWindow inherits Window {
                         adder: root.up-next-adders[index];
                         still: root.party-locked;
                         vote => { root.party-vote(root.up-next-at[index]); }
+                        swap => { root.swap-pick(root.up-next-at[index]); }
                         activated => {
                             if !root.party-locked {
                                 root.queue-activated(root.up-next-at[index]);
@@ -23454,6 +23495,48 @@ export component AppWindow inherits Window {
         }
     }
 
+    // A song to take the place of one of yours in a Party (src/party/swap.rs).
+    if root.swap-open: Overlay {
+        width: root.width;
+        height: root.height;
+        title: "Swap song";
+        about: root.swap-about;
+        card-width: 440px;
+        body-height: 360px;
+        lines: true;
+        search-placeholder: "Find a song";
+        search <=> root.swap-query;
+        search-edited(text) => { root.swap-search(text); }
+        secondary-text: "Cancel";
+        secondary => { root.swap-open = false; }
+        closed => { root.swap-open = false; }
+        // A gap under the line, as over the footer's.
+        Rectangle { height: 6px; }
+        if root.swap-loading: SongPickBones { }
+        if root.swap-others.length > 0: OverlayWords {
+            SectionLabel { text: "Your other picks"; }
+        }
+        for song in root.swap-others: SongPickRow {
+            item: song;
+            clicked => { root.swap-choose(song.id); }
+        }
+        if root.swap-heading != "": OverlayWords {
+            SectionLabel { text: root.swap-heading; }
+        }
+        if !root.swap-loading && root.swap-found.length + root.swap-others.length == 0: OverlayWords {
+            Text {
+                text: root.swap-note;
+                color: Theme.dim;
+                font-size: 14px;
+                wrap: word-wrap;
+            }
+        }
+        for song in root.swap-found: SongPickRow {
+            item: song;
+            clicked => { root.swap-choose(song.id); }
+        }
+    }
+
     // A song for the Mix studio (src/studio.rs).
     if root.studio-open: Overlay {
         width: root.width;
@@ -23470,17 +23553,7 @@ export component AppWindow inherits Window {
         closed => { root.studio-open = false; }
         // A gap under the line, as over the footer's.
         Rectangle { height: 6px; }
-        if root.studio-loading: VerticalLayout {
-            for i in 6: Rectangle {
-                height: 60px;
-                RowBones {
-                    x: 12px - Edge.row;
-                    width: parent.width - self.x;
-                    title-width: 180px - mod(i * 7, 5) * 14px;
-                    line-width: 230px - mod(i * 3, 4) * 22px;
-                }
-            }
-        }
+        if root.studio-loading: SongPickBones { }
         if !root.studio-loading && root.studio-found.length == 0: OverlayWords {
             Text {
                 text: root.studio-note;

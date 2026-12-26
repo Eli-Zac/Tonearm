@@ -385,6 +385,8 @@ enum Target {
     StudioSong { shown: u64, side: usize },
     /// A song offered for the Mix studio.
     StudioFound { generation: u64, id: usize },
+    /// A song offered for Swap song in a Party.
+    SwapFound { generation: u64, id: usize },
     /// A card under Played lately on the profile page.
     Profile { generation: u64, index: usize },
     /// An entry in Quick access, in the side menu.
@@ -900,6 +902,7 @@ struct App {
     listening: RefCell<listening_page::ListeningPage>,
     lab: RefCell<lab::LabPage>,
     studio: RefCell<studio::Studio>,
+    party_picker: RefCell<party::Picker>,
     song_drag: RefCell<song_drag::SongDrags>,
     /// The link to the signed in account's picture.
     account_photo: RefCell<String>,
@@ -1148,6 +1151,7 @@ struct App {
     friends_timer: Timer,
     lab_timer: Timer,
     studio_timer: Timer,
+    party_swap_timer: Timer,
     /// What the toast's button does, while it shows one.
     toast_action: RefCell<Option<Box<dyn Fn(&Rc<App>)>>>,
     release: RefCell<Option<update::Release>>,
@@ -1689,6 +1693,7 @@ impl App {
             Target::LabCover { generation, id } => self.lab_cover(generation, id, image),
             Target::StudioSong { shown, side } => self.studio_song_cover(shown, side, image),
             Target::StudioFound { generation, id } => self.studio_found_cover(generation, id, image),
+            Target::SwapFound { generation, id } => self.party_swap_cover(generation, id, image),
             Target::ProfilePhoto { picture } => {
                 if self.you_picture.get() == picture {
                     self.ui.set_profile_art(image);
@@ -10925,6 +10930,7 @@ fn main() -> Result<(), slint::PlatformError> {
         listening: RefCell::default(),
         lab: RefCell::default(),
         studio: RefCell::default(),
+        party_picker: RefCell::default(),
         song_drag: RefCell::default(),
         account_photo: RefCell::default(),
         you: RefCell::default(),
@@ -11035,6 +11041,7 @@ translate: Cell::new(load_translate()),
         friends_timer: Timer::default(),
         lab_timer: Timer::default(),
         studio_timer: Timer::default(),
+        party_swap_timer: Timer::default(),
         toast_action: RefCell::default(),
         release: RefCell::new(None),
         suggest: RefCell::default(),
@@ -11322,6 +11329,9 @@ translate: Cell::new(load_translate()),
             app.party_vote(id, false);
         }
     });
+    on!(on_swap_pick, |app, at| app.party_swap_open(at as usize));
+    on!(on_swap_search, |app, text| app.party_swap_search(&text));
+    on!(on_swap_choose, |app, id| app.party_swap_choose(id as usize));
     on!(on_party_vote_skip, |app| {
         let id = app.player.borrow().queue.current().and_then(|i| i.video_id.clone());
         if let Some(id) = id {

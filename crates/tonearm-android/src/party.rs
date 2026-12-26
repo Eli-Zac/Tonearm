@@ -15,6 +15,8 @@
 //! song itself, kept in step with the host's clock (`party_follow`), and the
 //! host's phone plays on as well. The buttons still go to the host.
 
+mod swap;
+
 use crate::{pages, song, Item, Song, Tonearm, TonearmError};
 use serde_json::{json, Value};
 use std::cell::Cell;
@@ -29,6 +31,7 @@ use tonearm_core::party_karaoke::Karaoke;
 use tonearm_core::party_list::{self, Asked, Pick};
 use tonearm_core::party_mode::Mode;
 use tonearm_core::party_people::People;
+use tonearm_core::party_swap::{self, Sent, Swap};
 use tonearm_core::party_sync::Governor;
 use tonearm_core::party_turns::Turns;
 use tonearm_core::party_votes::{self, Vote, Votes};
@@ -127,6 +130,8 @@ struct Here {
     /// A call or another app stopped this phone's sound. The Party goes on.
     muted: bool,
     skips: party::Skips,
+    /// A guest's swap the host hasn't answered yet.
+    swapped: Option<Sent>,
     /// The mix the host's song came in on, for the mix animation.
     came_in: Option<party::CameIn>,
 }
@@ -438,6 +443,10 @@ fn take_state(here: &mut Here, state: Value, stored: bool) {
     // guest's Now playing shows the mix animation too.
     if here.state["song"]["video_id"] != state["song"]["video_id"] {
         here.came_in = party::came_in(&here.state, &state);
+    }
+    let mine = |by: &Adder| party::is_by(&here.members, &here.ticket.member_id, Some(by));
+    if let Some(message) = Sent::settle(&mut here.swapped, &state, mine) {
+        here.live.send(message);
     }
     here.clock = state["song"].is_object().then(|| Clock::of_at(&state, stored, here.live.server_now()));
     here.songs = party::state_songs(&state)
@@ -1562,6 +1571,7 @@ impl Tonearm {
             local,
             muted: local,
             skips: Default::default(),
+            swapped: None,
             came_in: None,
         });
         if ticket.host {
@@ -1883,6 +1893,12 @@ impl Tonearm {
     fn party_add(&self, live: &Live, from: &str, from_name: &str, args: &Value, next: bool) {
         let songs: Vec<Song> = party_list::added(args).iter().filter_map(song).collect();
         let Some(who) = adder_of(from, from_name) else { return };
+        if let Some((old, new)) = party_swap::instead(args).zip(songs.first()) {
+            // Gone from the queue meanwhile, the new song is added as any other.
+            if !matches!(self.party_swap_in(Some(&who), old, new), None | Some(Swap::Gone { .. })) {
+                return;
+            }
+        }
         // Repeating one song would keep theirs from ever playing.
         self.with_own_queue(|queue| {
             if queue.repeat == Repeat::One {

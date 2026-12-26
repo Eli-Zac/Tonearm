@@ -563,6 +563,14 @@
       "note": "three bars: a list page's songs one line each, the top bar's menu"
     },
     {
+      "name": "swap",
+      "code": "e83c",
+      "weights": [
+        "regular"
+      ],
+      "note": "Swap song, for one of your own in a Party's queue"
+    },
+    {
       "name": "arrow-fat-up",
       "code": "e52e",
       "weights": [
