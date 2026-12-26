@@ -184,8 +184,16 @@ From the host: `state`:
 
 ```json
 { "song": {...}, "playing": true, "position_ms": 61000, "duration_ms": 197373,
-  "at": 1795850850313, "next": [{..., "added_by": "Sam"}, ...] }
+  "at": 1795850850313, "next": [{..., "added_by": "Sam"}, ...],
+  "people": { "<member id>": { "name": "Sam 2", "colour": 3 }, ... } }
 ```
+
+`people` is what everyone is shown as, in the member list and the queue
+alike: the members, and those gone whose songs are in the state. The device
+playing the Party gives each a name (the one they joined with, numbered when
+somebody has it) and one of six avatar colours, the least used, which stay
+theirs as others come and go (core `party_people`). From an older host, which
+doesn't send it, each device works them out itself.
 
 `at` is when the host measured `position_ms` (milliseconds since 1970).
 Each song carries `added_by` when a Party member added it, or the host's

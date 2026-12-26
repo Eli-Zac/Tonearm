@@ -28,6 +28,7 @@ use tonearm_core::party::{self, Adder, Clock, Event, Live, Member, Pacer, Ticket
 use tonearm_core::party_karaoke::Karaoke;
 use tonearm_core::party_list::{self, Asked, Pick, Played};
 use tonearm_core::party_mode::Mode;
+use tonearm_core::party_people::{self, People};
 use tonearm_core::party_sync::Governor;
 use tonearm_core::party_votes::{self, Vote, Votes};
 use tonearm_core::queue::{Queue, Repeat};
@@ -46,6 +47,11 @@ impl Here {
     /// Who in the Party added a song.
     fn adder(&self, item: &Item) -> Option<&Adder> {
         self.adders.get(item.video_id.as_ref()?)
+    }
+
+    fn set_members(&mut self, mut members: Vec<Member>) {
+        self.people.follow(&mut members, self.adders.values());
+        self.members = members;
     }
 
     /// Who queued a song, for the mode's turns: a guest, or None for the host.
@@ -89,7 +95,9 @@ impl Own {
 pub(crate) struct Here {
     ticket: Ticket,
     live: Live,
+    /// By the names `people` has them under.
     members: Vec<Member>,
+    people: People,
     /// When the host sends its state.
     pacer: Pacer,
     /// Who added each song put in by hand, by video id, for the avatars on
@@ -168,13 +176,7 @@ const REOPEN: Duration = Duration::from_secs(2);
 /// A seek takes a moment to land, in which the host plays on: aim a little past.
 const SEEK_LEAD_MS: u64 = 150;
 
-/// Avatar colours, picked by name, as the car's avatars are.
-const COLOURS: [u32; 6] = [0xE0565B, 0x4C8DF6, 0x3FB27F, 0xE39B3B, 0x9B6BE0, 0x2BB3C0];
-
-fn colour(name: &str) -> slint::Color {
-    // Java's String.hashCode, so a name has the same colour as on the phone.
-    let hash = name.encode_utf16().fold(0i32, |h, c| h.wrapping_mul(31).wrapping_add(c as i32));
-    let rgb = COLOURS[hash.rem_euclid(COLOURS.len() as i32) as usize];
+fn colour(rgb: u32) -> slint::Color {
     slint::Color::from_rgb_u8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
 }
 
@@ -297,7 +299,7 @@ impl App {
                     } else {
                         "".into()
                     },
-                    color: if host { colour(&summary.host) } else { slint::Color::from_rgb_u8(0x3A, 0x3A, 0x42) },
+                    color: if host { colour(party_people::name_colour(&summary.host)) } else { slint::Color::from_rgb_u8(0x3A, 0x3A, 0x42) },
                     ..Default::default()
                 }
             })
@@ -370,6 +372,7 @@ impl App {
             ticket,
             live,
             members: Vec::new(),
+            people: People::default(),
             pacer: Pacer::default(),
             adders: HashMap::new(),
             asked: None,
@@ -660,10 +663,22 @@ impl App {
 
     /// The host's vote from another of the account's devices.
     pub(crate) fn party_own_vote(self: &Rc<Self>, vote: &Vote) {
-        if let Some(here) = self.party.borrow_mut().as_mut().filter(|h| h.ticket.host && h.mode.by_votes()) {
-            here.votes.take(&party_votes::voter(&here.ticket.member_id), vote);
+        let me = self.party.borrow().as_ref().map(|h| party_votes::voter(&h.ticket.member_id));
+        if let Some(me) = me {
+            self.party_take_vote(&me, vote);
+        }
+    }
+
+    /// As the device playing the Party: `who`'s press, counted and shown. The
+    /// count alone redraws only what it moves, not a press that moves nothing.
+    fn party_take_vote(self: &Rc<Self>, who: &str, vote: &Vote) {
+        match self.party.borrow_mut().as_mut().filter(|h| h.ticket.host && h.mode.by_votes()) {
+            Some(here) => here.votes.take(who, vote),
+            None => return,
         }
         self.party_count_votes();
+        self.party_show_votes();
+        self.sync_up_next();
     }
 
     /// As the device playing the Party: someone (a guest's member id, or None
@@ -819,7 +834,7 @@ impl App {
             let mut party = self.party.borrow_mut();
             let Some(party) = party.as_mut() else { return };
             party.live.send(json!({ "type": "remove", "member": id }));
-            let Some(who) = party.members.iter().find(|m| m.id == id).map(|m| party::adder_for(&party.adders, &party.members, &id, &m.name)) else {
+            let Some(who) = party.members.iter().find(|m| m.id == id).map(Member::adder) else {
                 return;
             };
             let count = if here {
@@ -1073,16 +1088,17 @@ impl App {
     /// Who in the Party added the song at `at` in the queue, as its row's
     /// avatar, an empty letter when nobody in it did, and its votes.
     pub(crate) fn party_adder(&self, queue: &Queue<Item>, at: usize) -> crate::PartyAdder {
+        let party = self.party.borrow();
         // The list behind the queued songs is nobody's.
-        let mut shown = match self.party_adder_name(queue, at).filter(|_| at < queue.queued_end()) {
-            Some(name) => crate::PartyAdder {
-                letter: name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default().into(),
-                color: colour(&name),
+        let who = self.party_shown_adder(queue, at).filter(|_| at < queue.queued_end());
+        let mut shown = match party.as_ref().zip(who) {
+            Some((here, who)) => crate::PartyAdder {
+                letter: who.name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default().into(),
+                color: colour(here.people.colour(&who.id, &who.name)),
                 ..Default::default()
             },
             None => crate::PartyAdder::default(),
         };
-        let party = self.party.borrow();
         let song = queue.items().get(at).and_then(|i| i.video_id.as_deref()).filter(|_| at > queue.index());
         if let Some((here, id)) = party.as_ref().filter(|h| h.mode.by_votes()).zip(song) {
             shown.voting = true;
@@ -1121,15 +1137,18 @@ impl App {
         Some((here.ticket.name.clone(), here.ticket.code.clone(), members))
     }
 
-    fn party_show_members(&self, members: &[Member]) {
-        let rows: Vec<crate::PartyMember> = members
+    fn party_show_members(&self) {
+        let party = self.party.borrow();
+        let Some(here) = party.as_ref() else { return };
+        let rows: Vec<crate::PartyMember> = here
+            .members
             .iter()
             .map(|m| crate::PartyMember {
                 id: m.id.clone().into(),
                 name: m.name.clone().into(),
                 line: m.line().into(),
                 letter: m.name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default().into(),
-                color: colour(&m.name),
+                color: colour(here.people.colour(&m.id, &m.name)),
                 host: m.host,
             })
             .collect();
@@ -1189,8 +1208,11 @@ impl App {
             queued: queue.ahead(),
         }
         .to_json();
-        if let Some(here) = party.as_ref().filter(|h| h.mode.by_votes()) {
-            here.votes.put_in(&mut state);
+        if let Some(here) = party.as_ref() {
+            here.people.put_in(&mut state, &here.members);
+            if here.mode.by_votes() {
+                here.votes.put_in(&mut state);
+            }
         }
         state
     }
@@ -1205,12 +1227,11 @@ impl App {
                 Event::Welcome { name, others_control, members, state } => {
                     self.ui.set_party_note("".into());
                     self.ui.set_party_name(name.into());
-                    self.party_show_members(&members);
                     let mut reopened = false;
                     let mut others_control = others_control;
                     if let Some(here) = self.party.borrow_mut().as_mut() {
                         let first = here.members.is_empty();
-                        here.members = members;
+                        here.set_members(members);
                         if first && here.ticket.host && self.connect_holds_party() {
                             // With a state already, the app reopened during
                             // its own Party.
@@ -1218,6 +1239,7 @@ impl App {
                                 here.shared_pause = kept.shared_pause;
                                 here.mode = kept.mode;
                                 here.adders = kept.adders;
+                                here.people.hear(&state, &mut here.members);
                                 here.votes = Votes::of_state(&state);
                                 let voted = |item: &Item| item.video_id.as_deref().is_some_and(|id| here.votes.has(id));
                                 self.player.borrow_mut().queue.requeue(|item| here.owner(item).is_some() || voted(item));
@@ -1230,6 +1252,7 @@ impl App {
                         // Send the state again after a reconnect.
                         here.pacer.reset();
                     }
+                    self.party_show_members();
                     if reopened {
                         self.rebuild_queue_model();
                     } else {
@@ -1240,10 +1263,10 @@ impl App {
                     self.party_show_state(state, true);
                 }
                 Event::Members(members) => {
-                    self.party_show_members(&members);
                     if let Some(here) = self.party.borrow_mut().as_mut() {
-                        here.members = members;
+                        here.set_members(members);
                     }
+                    self.party_show_members();
                 }
                 Event::State(state) => self.party_show_state(state, false),
                 Event::Settings { others_control } => self.party_settings(others_control),
@@ -1327,18 +1350,23 @@ impl App {
         // The host's settings, from its state. The host's own stay its own:
         // an echo of an older state could turn them back.
         let holds = self.connect_holds_party();
-        let (shared, mode) = {
+        let (shared, mode, renamed) = {
             let mut party = self.party.borrow_mut();
             let Some(here) = party.as_mut() else { return };
+            let mut renamed = false;
             if !here.ticket.host || !holds {
+                renamed = here.people.hear(&state, &mut here.members);
                 here.shared_pause = party::shared_pause(&state);
                 if let Some(mode) = Mode::said_in(&state) {
                     here.mode = mode;
                     here.votes = Votes::of_state(&state);
                 }
             }
-            (here.shared_pause, here.mode)
+            (here.shared_pause, here.mode, renamed)
         };
+        if renamed {
+            self.party_show_members();
+        }
         self.ui.set_party_shared_pause(shared);
         self.ui.set_party_mode(mode.index() as i32);
         self.party_show_votes();
@@ -2084,8 +2112,8 @@ impl App {
             }
             return;
         }
-        let Some((who, reorder, next, now)) = self.party.borrow().as_ref().map(|h| {
-            (party::adder_for(&h.adders, &h.members, from, from_name), h.mode.guests_reorder(), h.may_reorder(), h.picks_now())
+        let Some((who, reorder, next, now)) = self.party.borrow_mut().as_mut().map(|h| {
+            (h.people.adder(&h.members, from, from_name), h.mode.guests_reorder(), h.may_reorder(), h.picks_now())
         }) else {
             return;
         };
@@ -2124,10 +2152,7 @@ impl App {
             }
             "vote" => {
                 let Some(vote) = Vote::from_args(args) else { return };
-                if let Some(here) = self.party.borrow_mut().as_mut().filter(|h| h.mode.by_votes()) {
-                    here.votes.take(&party_votes::voter(from), &vote);
-                }
-                self.party_count_votes();
+                self.party_take_vote(&party_votes::voter(from), &vote);
             }
             // A guest in a browser searching for something to add.
             "search" => {

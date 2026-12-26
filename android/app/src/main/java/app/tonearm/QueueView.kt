@@ -39,6 +39,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import uniffi.tonearm_android.PartyAdder
 import uniffi.tonearm_android.PartyAsk
 import uniffi.tonearm_android.PartySongVotes
 import uniffi.tonearm_android.QueuePart
@@ -433,7 +434,7 @@ internal fun QueueRow(
     lifted: Boolean = false,
     handle: Boolean = false,
     /** Who in the Party added it; null for the radio's and the phone's own. */
-    adder: String? = null,
+    adder: PartyAdder? = null,
     /** Its votes, in a Party that votes on what plays next. */
     votes: PartySongVotes? = null,
     onVote: () -> Unit = {},
@@ -473,7 +474,7 @@ internal fun QueueRow(
         if (votes != null) VoteButton(votes, onVote)
         // Who added it.
         if (adder != null) {
-            Box(Modifier.padding(end = if (handle) 0.dp else 8.dp)) { PartyAvatar(adder, 22.dp) }
+            Box(Modifier.padding(end = if (handle) 0.dp else 8.dp)) { PartyAvatar(adder.name, 22.dp, colour = Color(adder.colour.toInt())) }
         }
         if (handle) {
             // Six dots: hold and drag to move the song.

@@ -431,17 +431,30 @@ pub(crate) struct Search {
     titled: bool,
     /// Some result has everything typed in its title and artists.
     pub(crate) answered: bool,
+    /// The last word is taken as half typed with a slip in it, as nothing
+    /// answers the search otherwise and something does this way.
+    half_slip: bool,
 }
 
 impl Search {
     pub(crate) fn new<'a>(query: &str, items: impl IntoIterator<Item = &'a Item>) -> Search {
-        let mut search = Search { query: query.to_string(), typed: typed_words(query), titled: false, answered: false };
-        for item in items {
-            search.answered |= search.whole(item) || found(&search.typed, &names_of(item)).is_some();
+        let items: Vec<&Item> = items.into_iter().collect();
+        let mut search = Search { query: query.to_string(), typed: typed_words(query), titled: false, answered: false, half_slip: false };
+        for item in &items {
+            search.answered |= search.whole(item) || search.found(&names_of(item)).is_some();
             search.titled |= matches!(kind_label(item), "Song" | "Album" | "Single" | "EP" | "Artist")
                 && core_words(&item.title).concat() == search.typed.concat();
         }
+        if !search.answered {
+            search.half_slip = true;
+            search.answered = items.iter().any(|i| search.found(&names_of(i)).is_some());
+            search.half_slip = search.answered;
+        }
         search
+    }
+
+    fn found(&self, names: &[Vec<String>]) -> Option<usize> {
+        found(&self.typed, names, self.half_slip)
     }
 
     /// Whether `item` is called what was typed, no more and no less.
@@ -453,13 +466,13 @@ impl Search {
     }
 
     fn fit(&self, item: &Item) -> Fit {
-        let slips = found(&self.typed, &names_of(item))?;
+        let slips = self.found(&names_of(item))?;
         let title = core_words(&item.title);
         // Neither the title nor the artists alone are all that was typed.
         let named = !self.titled
             && self.has_title(&title)
-            && found(&self.typed, &[title]).is_none()
-            && found(&self.typed, &artists_of(item)).is_none();
+            && self.found(&[title]).is_none()
+            && self.found(&artists_of(item)).is_none();
         Some((Reverse(slips), named))
     }
 
@@ -508,8 +521,10 @@ const JOINERS: [&str; 7] = ["and", "x", "vs", "feat", "ft", "featuring", "by"];
 /// Whether all the searched words are in `names`, and if so how many only by
 /// a near spelling. A word counts when it starts one of a name: "levitat"
 /// matches Levitating, not Unstoppable. Words written together on one side
-/// match too: "after party" and AFTERPARTY.
-fn found(typed: &[String], names: &[Vec<String>]) -> Option<usize> {
+/// match too: "after party" and AFTERPARTY. With `half_slip` the last word
+/// also counts when it starts one by a near spelling: "levtat".
+fn found(typed: &[String], names: &[Vec<String>], half_slip: bool) -> Option<usize> {
+    let half = |at: usize, w: &str| half_slip && at + 1 == typed.len() && near_start(&typed[at], w);
     let starts = |text: &str| {
         names.iter().any(|name| {
             (0..name.len()).any(|n| name[n..].concat().starts_with(text))
@@ -523,7 +538,7 @@ fn found(typed: &[String], names: &[Vec<String>]) -> Option<usize> {
         let run = (at + 1..=typed.len()).take_while(|&end| starts(&typed[at..end].concat())).count();
         if run > 0 {
             any = true;
-        } else if names.iter().flatten().any(|w| near(&typed[at], w)) {
+        } else if names.iter().flatten().any(|w| near(&typed[at], w) || half(at, w)) {
             any = true;
             slips += 1;
         } else if !JOINERS.contains(&typed[at].as_str()) {
@@ -557,15 +572,31 @@ fn near(a: &str, b: &str) -> bool {
     }
 }
 
+/// Whether `typed`, of five letters or more, is `near` the start of the
+/// longer `word`. Their first and last letters must agree: "stars" is as
+/// likely another word as the start of "started" gone wrong.
+fn near_start(typed: &str, word: &str) -> bool {
+    let (typed_letters, letters): (Vec<char>, Vec<char>) = (typed.chars().collect(), word.chars().collect());
+    let count = typed_letters.len();
+    count >= 5
+        && typed_letters.first() == letters.first()
+        && (count - 1..=count + 1).any(|n| {
+            n < letters.len()
+                && typed_letters.last() == letters.get(n - 1)
+                && near(typed, &letters[..n].iter().collect::<String>())
+        })
+}
+
 /// Whether everything searched for is in the song's title and artists.
 pub fn answers(query: &str, item: &Item) -> bool {
-    item.video_id.is_some() && found(&typed_words(query), &names_of(item)).is_some()
+    item.video_id.is_some() && found(&typed_words(query), &names_of(item), false).is_some()
 }
 
 /// Whether the search asks for this very song: its whole title, and the rest
-/// of what was typed its artist. Spelling slips are let pass.
+/// of what was typed its artist. Spelling slips are let pass, though not in a
+/// word half typed: that is too little to go by for one song alone.
 pub(crate) fn asks_for(query: &str, item: &Item) -> bool {
-    item.video_id.is_some() && Search::new(query, [item]).fit(item).is_some_and(|(_, named)| named)
+    answers(query, item) && Search::new(query, [item]).fit(item).is_some_and(|(_, named)| named)
 }
 
 /// Words that name an edition of the same song after a dash: "Hotel
@@ -957,6 +988,41 @@ mod tests {
         assert!(!answers("yoi", &by("You", "", "Someone")));
         assert!(!answers("1988", &by("1989", "", "Taylor Swift")));
         assert!(!answers("beyonnnse", &by("Halo", "", "Beyoncé")));
+    }
+
+    #[test]
+    fn a_slip_in_a_half_typed_word_still_finds_the_song() {
+        let songs = [
+            by("Unstoppable", "Song • Sia • 900M plays", "Sia"),
+            by("Levitating", "Song • Dua Lipa • 800M plays", "Dua Lipa"),
+        ];
+        // A letter missed, added, changed and swapped with the next.
+        for typed in ["levtat", "levvita", "levotat", "leivtat", "dua lipa levtat"] {
+            assert_eq!(tab(&songs, typed)[0], "Levitating", "{typed}");
+            assert_eq!(top(&songs, typed), "Levitating", "{typed}");
+        }
+    }
+
+    #[test]
+    fn a_half_typed_slip_counts_only_where_nothing_else_answers() {
+        // "house" is spelt right: Horseman is no better an answer than before.
+        let songs = [
+            by("Something Else", "Song • A • 900M plays", "A"),
+            by("Horseman", "Song • B • 900M plays", "B"),
+            by("House", "Song • C • 900M plays", "C"),
+        ];
+        assert_eq!(tab(&songs, "house"), ["House", "Something Else", "Horseman"]);
+        // Too short, ending on another letter, two slips, or not the last
+        // word: YouTube Music's order stays.
+        for (typed, title) in [("lvit", "Levitating"), ("stars", "Started"), ("lvtat", "Levitating"), ("levtat b", "Levitating")] {
+            let songs = [by("Unstoppable", "Song • A • 1K plays", "A"), by(title, "Song • B • 900M plays", "B")];
+            assert_eq!(tab(&songs, typed), ["Unstoppable", title], "{typed}");
+            assert_eq!(top(&songs, typed), "Unstoppable", "{typed}");
+        }
+        // One song alone isn't taken for the one meant.
+        assert!(!answers("halo beyocn", &by("Halo", "", "Beyoncé")));
+        assert!(!asks_for("halo beyocn", &by("Halo", "", "Beyoncé")));
+        assert!(asks_for("halo beyonse", &by("Halo", "", "Beyoncé")));
     }
 
     #[test]

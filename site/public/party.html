@@ -370,8 +370,14 @@
         // Turned away before a welcome, again and again: the Party may be
         // over. No answer is only this network.
         if (!welcomed && failures >= 3) {
+          const asked = seat;
           fetch(`${API}/v1/party/${code}`)
-            .then((r) => { if (r.status === 404 && seat) out("This Party has ended."); })
+            .then((r) => { if (r.status === 404 && seat === asked) out("This Party has ended."); })
+            .catch(() => {});
+          // Or this seat is gone, removed while offline: 401, where a seat
+          // still there is told to come by WebSocket (426).
+          fetch(`${API}/v1/party/${code}/live?token=${encodeURIComponent(asked.token)}`)
+            .then((r) => { if (r.status === 401 && seat === asked) out("You're no longer in this Party."); })
             .catch(() => {});
         }
         $("status").textContent = "Reconnecting…";
@@ -400,7 +406,7 @@
           $("status").textContent = "";
           $("g-name").textContent = m.name;
           document.title = `${m.name} • Tonearm`;
-          showMembers(m.members || []);
+          members = m.members || [];
           setControl(m.others_control);
           setState(m.state, m.state_at);
           break;
@@ -408,7 +414,8 @@
           setState(m.state, m.state_at);
           break;
         case "members":
-          showMembers(m.members || []);
+          members = m.members || [];
+          showMembers();
           break;
         case "settings":
           setControl(m.others_control);
@@ -450,19 +457,22 @@
       $("name").textContent = "Thanks for listening";
     }
 
-    // The name this guest's songs go under, as the host's app numbers two
-    // guests of one name (`adder_name` in the core's party.rs).
+    // The name this guest is shown by, as the host's state has it. An older
+    // host's doesn't: it numbers two guests of one name (`adder_name` in the
+    // core's party.rs).
     let myName = "";
     let myTurn = "";
+    let members = [];
 
-    function showMembers(members) {
+    function showMembers() {
+      const known = state && state.people && state.people[seat.member];
       const at = members.findIndex((m) => m.id === seat.member);
       const same = members.slice(0, Math.max(at, 0)).filter((m) => m.name === seat.name).length;
-      myName = same ? `${seat.name} ${same + 1}` : seat.name;
+      myName = known ? known.name : same ? `${seat.name} ${same + 1}` : seat.name;
       showTurn();
       const host = members.find((m) => m.host);
       const here = members.filter((m) => m.online).length;
-      $("g-sub").textContent = `${host ? `Hosted by ${host.name} • ` : ""}${here} here • you're ${seat.name}`;
+      $("g-sub").textContent = `${host ? `Hosted by ${host.name} • ` : ""}${here} here • you're ${myName}`;
     }
 
     function setControl(on) {
@@ -512,6 +522,7 @@
         else if (seen) added.delete(id);
       }
       showAdded();
+      showMembers();
       show();
     }
 

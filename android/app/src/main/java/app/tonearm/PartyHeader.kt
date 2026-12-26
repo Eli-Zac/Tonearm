@@ -53,16 +53,17 @@ import uniffi.tonearm_android.Tonearm as Core
 // The Party (docs/party.md) at the top of the queue, as the desktop's party
 // box in ui/app.slint has it. Keep the two alike.
 
-/** Avatar colours, picked by name: the same on the desktop and in the car. */
+/** Avatar colours, picked by name for someone the core gave none: the core's
+ *  own, in its party_people.rs. */
 private val PARTY_COLOURS = longArrayOf(0xFFE0565B, 0xFF4C8DF6, 0xFF3FB27F, 0xFFE39B3B, 0xFF9B6BE0, 0xFF2BB3C0)
 
 fun partyColour(name: String) = Color(PARTY_COLOURS[Math.floorMod(name.hashCode(), PARTY_COLOURS.size)])
 
 /** A member's round letter avatar. */
 @Composable
-fun PartyAvatar(name: String, size: Dp, ring: Color? = null) {
+fun PartyAvatar(name: String, size: Dp, ring: Color? = null, colour: Color = partyColour(name)) {
     Box(
-        Modifier.size(size).clip(CircleShape).background(partyColour(name))
+        Modifier.size(size).clip(CircleShape).background(colour)
             .then(if (ring != null) Modifier.border(2.dp, ring, CircleShape) else Modifier),
         contentAlignment = Alignment.Center,
     ) {
@@ -251,7 +252,7 @@ private fun PartyFaces(p: PartyView, ring: Color) {
     val shown = p.members.take(4)
     Box(Modifier.width((shown.size.coerceAtLeast(1) * 18 + 14).dp), contentAlignment = Alignment.CenterStart) {
         shown.forEachIndexed { i, m ->
-            Box(Modifier.offset(x = (i * 18).dp)) { PartyAvatar(m.name, 32.dp, ring = ring) }
+            Box(Modifier.offset(x = (i * 18).dp)) { PartyAvatar(m.name, 32.dp, ring = ring, colour = Color(m.colour.toInt())) }
         }
     }
 }
@@ -337,7 +338,7 @@ fun PartySheet(core: Core, ui: PartyUi, onAsk: (PartyAsk?) -> Unit) {
                     }
                     Box(Modifier.offset(x = (-4).dp).width((shown.size * 26 + 10).dp).height(36.dp), contentAlignment = Alignment.CenterStart) {
                         shown.forEachIndexed { i, m ->
-                            Box(Modifier.offset(x = (i * 26).dp)) { PartyAvatar(m.name, 36.dp, ring = Tonearm.raised) }
+                            Box(Modifier.offset(x = (i * 26).dp)) { PartyAvatar(m.name, 36.dp, ring = Tonearm.raised, colour = Color(m.colour.toInt())) }
                         }
                     }
                 }
@@ -385,7 +386,7 @@ fun PartySheet(core: Core, ui: PartyUi, onAsk: (PartyAsk?) -> Unit) {
                     Modifier.fillMaxWidth().padding(horizontal = 8.dp).heightIn(min = 56.dp).padding(horizontal = 12.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    PartyAvatar(m.name, 36.dp)
+                    PartyAvatar(m.name, 36.dp, colour = Color(m.colour.toInt()))
                     Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                         Title(m.name, size = 14.sp)
                         if (m.line.isNotEmpty()) Dim(m.line, 12.sp)

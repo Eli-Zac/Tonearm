@@ -28,6 +28,7 @@ use tonearm_core::party::{self, Adder, Clock, Event, Live, Member, Pacer, Ticket
 use tonearm_core::party_karaoke::Karaoke;
 use tonearm_core::party_list::{self, Asked, Pick};
 use tonearm_core::party_mode::Mode;
+use tonearm_core::party_people::People;
 use tonearm_core::party_sync::Governor;
 use tonearm_core::party_votes::{self, Vote, Votes};
 use tonearm_core::queue::{Added, Queue, Repeat};
@@ -40,6 +41,16 @@ pub struct PartyPerson {
     /// "Host", "Host, away", "Added 3 songs", "Joined" or "Away".
     pub line: String,
     pub host: bool,
+    /// Their avatar's, as ARGB.
+    pub colour: u32,
+}
+
+/// Who in the Party added a song.
+#[derive(uniffi::Record, Clone)]
+pub struct PartyAdder {
+    pub name: String,
+    /// Their avatar's, as ARGB.
+    pub colour: u32,
 }
 
 /// A Party seen from outside, before joining it: what the join sheet shows.
@@ -87,7 +98,9 @@ pub struct PartyView {
 struct Here {
     ticket: Ticket,
     live: Arc<Live>,
+    /// By the names `people` has them under.
     members: Vec<Member>,
+    people: People,
     others_control: bool,
     /// The host's "Pause for everyone" switch: set here on the host, and
     /// from the host's state on a guest.
@@ -116,6 +129,18 @@ struct Here {
 }
 
 impl Here {
+    fn set_members(&mut self, mut members: Vec<Member>) {
+        let adders = ADDERS.lock().unwrap().clone().unwrap_or_default();
+        // A guest's are with the host's songs.
+        let added = self.songs.iter().filter_map(|(_, by)| by.as_ref()).chain(adders.values());
+        self.people.follow(&mut members, added);
+        self.members = members;
+    }
+
+    fn colour(&self, who: &Adder) -> u32 {
+        argb(self.people.colour(&who.id, &who.name))
+    }
+
     /// Whether a guest may play a song at once or reorder the queue.
     fn may_reorder(&self) -> bool {
         self.others_control && self.mode.guests_reorder()
@@ -333,8 +358,12 @@ fn bump() {
     VERSION.fetch_add(1, Ordering::SeqCst);
 }
 
-fn person(m: &Member) -> PartyPerson {
-    PartyPerson { id: m.id.clone(), name: m.name.clone(), line: m.line(), host: m.host }
+fn argb(rgb: u32) -> u32 {
+    0xFF00_0000 | rgb
+}
+
+fn person(here: &Here, m: &Member) -> PartyPerson {
+    PartyPerson { id: m.id.clone(), name: m.name.clone(), line: m.line(), host: m.host, colour: here.colour(&m.adder()) }
 }
 
 fn adder_set(video_id: &str, who: &Adder) {
@@ -374,8 +403,7 @@ pub(crate) fn owners() -> impl Fn(&Song) -> Option<String> {
 
 /// A member as who adds a song now. None outside a Party.
 fn adder_of(id: &str, name: &str) -> Option<Adder> {
-    let adders = ADDERS.lock().unwrap().clone().unwrap_or_default();
-    PARTY.lock().unwrap().as_ref().map(|h| party::adder_for(&adders, &h.members, id, name))
+    PARTY.lock().unwrap().as_mut().map(|h| h.people.adder(&h.members, id, name))
 }
 
 /// Who the song at a place in the host's queue shows as added by.
@@ -395,6 +423,7 @@ fn take_state(here: &mut Here, state: Value, stored: bool) {
     // turn it back. Another of the account's devices playing the Party
     // tells this one.
     if !here.ticket.host || !crate::connect::holds_party() {
+        here.people.hear(&state, &mut here.members);
         here.shared_pause = party::shared_pause(&state);
         if let Some(mode) = Mode::said_in(&state) {
             here.mode = mode;
@@ -474,7 +503,7 @@ impl Tonearm {
             name: here.ticket.name.clone(),
             link: party::link(&here.ticket.code),
             host: here.ticket.host,
-            members: here.members.iter().map(person).collect(),
+            members: here.members.iter().map(|m| person(here, m)).collect(),
             others_control: here.others_control,
             can_reorder: here.ticket.host || here.may_reorder(),
             can_drag: (here.ticket.host || here.may_reorder()) && !here.mode.by_votes(),
@@ -512,23 +541,25 @@ impl Tonearm {
 
     /// Who in a Party added each queued song, by its video id. The radio's
     /// and autoplay's have nobody.
-    pub fn party_adders(&self) -> HashMap<String, String> {
+    pub fn party_adders(&self) -> HashMap<String, PartyAdder> {
         // Another of the account's devices may play the Party, and says.
         let holds = crate::connect::holds_party();
-        match PARTY.lock().unwrap().as_ref() {
+        let people = match PARTY.lock().unwrap().as_ref() {
             None => return HashMap::new(),
             // A guest knows them from the host's state.
             Some(here) if !here.ticket.host || !holds => {
                 // The list behind the queued songs is nobody's.
                 let queued = here.songs.iter().take(1 + party::queued(&here.state));
-                return queued.filter_map(|(s, by)| Some((s.video_id.clone(), by.as_ref()?.name.clone()))).collect();
+                let adder = |by: &Adder| PartyAdder { name: by.name.clone(), colour: here.colour(by) };
+                return queued.filter_map(|(s, by)| Some((s.video_id.clone(), adder(by.as_ref()?)))).collect();
             }
-            Some(_) => {}
-        }
+            Some(here) => here.people.clone(),
+        };
         let shown = shown_adders();
         let queue = self.queue.lock().unwrap();
         let by_place = queue.items().iter().enumerate().take(queue.queued_end());
-        by_place.filter_map(|(at, s)| Some((s.video_id.clone(), shown(&queue, at)?.name))).collect()
+        let adder = |by: Adder| PartyAdder { colour: argb(people.colour(&by.id, &by.name)), name: by.name };
+        by_place.filter_map(|(at, s)| Some((s.video_id.clone(), adder(shown(&queue, at)?)))).collect()
     }
 
     /// The host ends the Party; a guest leaves it, and has their own queue
@@ -728,9 +759,8 @@ impl Tonearm {
         let mut party = PARTY.lock().unwrap();
         let party = party.as_mut()?;
         party.live.send(json!({ "type": "remove", "member": member_id }));
-        let member = party.members.iter().find(|m| m.id == member_id)?;
+        let who = party.members.iter().find(|m| m.id == member_id)?.adder();
         let adders = ADDERS.lock().unwrap().clone().unwrap_or_default();
-        let who = party::adder_for(&adders, &party.members, &member_id, &member.name);
         let count = if here {
             queued.iter().filter(|id| adders.get(*id).is_some_and(|a| a.same(&who))).count()
         } else {
@@ -1482,6 +1512,7 @@ impl Tonearm {
             ticket: ticket.clone(),
             live: live.clone(),
             members: Vec::new(),
+            people: People::default(),
             others_control: false,
             shared_pause: true,
             mode: party::first_mode(&ticket.code),
@@ -1567,7 +1598,7 @@ impl Tonearm {
                     here.ticket.name = name;
                     here.others_control = others_control;
                     let first = here.members.is_empty();
-                    here.members = members;
+                    here.set_members(members);
                     here.note.clear();
                     if ticket.host {
                         if first && crate::connect::holds_party() {
@@ -1577,6 +1608,7 @@ impl Tonearm {
                                 here.shared_pause = shared_pause;
                                 here.mode = mode;
                                 here.votes = Votes::of_state(&state);
+                                here.people.hear(&state, &mut here.members);
                                 reopened = Some((adders, here.votes.clone()));
                             } else {
                                 here.others_control = false;
@@ -1594,7 +1626,7 @@ impl Tonearm {
                         take_state(here, state, true);
                     }
                 }
-                Event::Members(members) => here.members = members,
+                Event::Members(members) => here.set_members(members),
                 Event::State(state) => {
                     if ticket.host {
                         host_state = Some(state.clone());
@@ -1713,8 +1745,11 @@ impl Tonearm {
             queued,
         }
         .to_json();
-        if let Some(here) = PARTY.lock().unwrap().as_ref().filter(|h| h.mode.by_votes()) {
-            here.votes.put_in(&mut state);
+        if let Some(here) = PARTY.lock().unwrap().as_ref() {
+            here.people.put_in(&mut state, &here.members);
+            if here.mode.by_votes() {
+                here.votes.put_in(&mut state);
+            }
         }
         state
     }
