@@ -7830,6 +7830,7 @@ impl App {
         }
         let client = self.client.clone();
         let video = innertube::wide_art(&item);
+        let downloaded = item.video_id.as_deref().is_some_and(offline::is_downloaded);
         let job = move || {
             let found = find_lyrics(&client, &item);
             on_ui(move |app| {
@@ -7839,9 +7840,10 @@ impl App {
         };
         // A video's lyrics can mean fetching it and its song whole to line
         // them up (`video_sync`): a thread of its own, not one of the few
-        // the rest of the app asks YouTube with.
-        if video {
-            let _ = std::thread::Builder::new().name("video-lyrics".into()).spawn(job);
+        // the rest of the app asks YouTube with. A download's are on the
+        // disk, so they don't wait for one of those either.
+        if video || downloaded {
+            let _ = std::thread::Builder::new().name("lyrics".into()).spawn(job);
         } else {
             self.api.run(job);
         }
@@ -11527,6 +11529,7 @@ translate: Cell::new(load_translate()),
     app.stealth_begin();
     app.assistants_begin();
     app.repair_downloads();
+    tonearm_core::lyrics_saved::begin(&app.client, music_video::metered);
     app.check_update(true, args.iter().any(|a| a == "--preview-update"));
     app.test_mix_editor();
     app.schedule_syncs();
