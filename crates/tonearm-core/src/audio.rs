@@ -1018,6 +1018,11 @@ fn run(rx: mpsc::Receiver<Command>, status: Arc<Status>) {
                 playing = None;
                 next = None;
                 wanted = 0;
+                // As in Pause: left open it plays silence for as long as
+                // nothing else is loaded (a guest on the host's speaker).
+                if CLOSE_WHEN_PAUSED && cast.is_none() {
+                    output = None;
+                }
                 status.state.store(IDLE, Ordering::SeqCst);
             }
             Err(RecvTimeoutError::Timeout) => {}
