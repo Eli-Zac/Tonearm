@@ -457,6 +457,13 @@ impl<T> Queue<T> {
         self.items = items;
     }
 
+    /// Takes the queue out whole, copying no songs. The empty one left has
+    /// shuffle and repeat as they were, for the list that comes in.
+    pub fn take(&mut self) -> Queue<T> {
+        let left = Queue { repeat: self.repeat, shuffle: self.shuffle, smart: self.smart, ..Queue::default() };
+        std::mem::replace(self, left)
+    }
+
     /// Tonearm DJ takes over from the song playing: what was still to come
     /// goes, other than the songs the user queued.
     pub fn start_dj(&mut self) {
