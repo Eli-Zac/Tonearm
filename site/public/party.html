@@ -370,8 +370,14 @@
         // Turned away before a welcome, again and again: the Party may be
         // over. No answer is only this network.
         if (!welcomed && failures >= 3) {
+          const asked = seat;
           fetch(`${API}/v1/party/${code}`)
-            .then((r) => { if (r.status === 404 && seat) out("This Party has ended."); })
+            .then((r) => { if (r.status === 404 && seat === asked) out("This Party has ended."); })
+            .catch(() => {});
+          // Or this seat is gone, removed while offline: 401, where a seat
+          // still there is told to come by WebSocket (426).
+          fetch(`${API}/v1/party/${code}/live?token=${encodeURIComponent(asked.token)}`)
+            .then((r) => { if (r.status === 401 && seat === asked) out("You're no longer in this Party."); })
             .catch(() => {});
         }
         $("status").textContent = "Reconnecting…";
