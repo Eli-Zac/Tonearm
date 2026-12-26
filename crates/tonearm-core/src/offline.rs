@@ -27,7 +27,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub use waiting::{begin, cancel, connection_changed, held, queue, queued, queued_title, set_wifi_only, wifi_only, Held, Why};
+pub use waiting::{begin, cancel, connection_changed, held, on_their_way, queue, queued, queued_title, set_wifi_only, wifi_only, Held, Why};
 
 /// What the download queue tells the app. Sent from worker threads.
 pub enum Event {

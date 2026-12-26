@@ -73,15 +73,6 @@ fn changed() {
     VERSION.fetch_add(1, Ordering::SeqCst);
 }
 
-/// What to tell the user once these are on their way.
-fn on_their_way(fresh: &[innertube::model::Item]) -> String {
-    match fresh {
-        [] => "Already downloaded".into(),
-        [one] => format!("Downloading {}", one.title),
-        all => format!("Downloading {} songs", all.len()),
-    }
-}
-
 #[uniffi::export]
 impl Tonearm {
     /// Moves whenever a download starts, gets further, finishes or is
@@ -119,7 +110,7 @@ impl Tonearm {
         let items: Vec<_> = items.iter().map(pages::core_item).collect();
         let fresh = offline::queue(items, Why::Song);
         changed();
-        on_their_way(&fresh)
+        offline::on_their_way(&fresh)
     }
 
     /// Downloads an album or playlist whole, kept up to date from then on.
@@ -128,7 +119,7 @@ impl Tonearm {
         let http = innertube::agent(Duration::from_secs(20));
         let fresh = lists::download(&self.client, &http, &pages::core_item(&item))?;
         changed();
-        Ok(on_their_way(&fresh))
+        Ok(offline::on_their_way(&fresh))
     }
 
     /// Lets go of the downloaded album or playlist with this page id, and

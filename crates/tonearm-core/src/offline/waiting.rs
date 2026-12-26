@@ -301,6 +301,25 @@ pub fn held() -> Option<Held> {
     holds(&line.songs, Terms::now(line.means.as_ref()?))
 }
 
+/// What to tell the user once these were asked for.
+pub fn on_their_way(fresh: &[Item]) -> String {
+    say(fresh, held())
+}
+
+fn say(fresh: &[Item], held: Option<Held>) -> String {
+    let what = match fresh {
+        [] => return "Already downloaded".into(),
+        [one] => one.title.clone(),
+        all => format!("{} songs", all.len()),
+    };
+    match held {
+        None => format!("Downloading {what}"),
+        Some(Held::Wifi) => format!("{what} will download on Wi-Fi"),
+        Some(Held::Connection) => format!("{what} will download once you're online"),
+        Some(Held::Space) => format!("Not enough space to download {what}"),
+    }
+}
+
 /// What the song next in turn waits for, when all of them wait.
 fn holds(songs: &[Waiting], terms: Terms) -> Option<Held> {
     if songs.iter().any(|song| terms.hold(song.why).is_none()) {
@@ -438,6 +457,15 @@ mod tests {
         assert_eq!(holds(&songs, MOBILE), None);
         assert_eq!(holds(&songs, Terms { wifi_only: true, ..MOBILE }), Some(Held::Wifi));
         assert_eq!(holds(&songs[..1], MOBILE), Some(Held::Wifi));
+    }
+
+    #[test]
+    fn asking_for_songs_says_when_they_will_come() {
+        let songs = [song("a", Why::Song).item, song("b", Why::Song).item];
+        assert_eq!(say(&[], Some(Held::Wifi)), "Already downloaded");
+        assert_eq!(say(&songs[..1], None), "Downloading A");
+        assert_eq!(say(&songs, Some(Held::Wifi)), "2 songs will download on Wi-Fi");
+        assert_eq!(say(&songs, Some(Held::Space)), "Not enough space to download 2 songs");
     }
 
     #[test]

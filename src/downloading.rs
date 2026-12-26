@@ -94,14 +94,12 @@ impl crate::App {
     }
 
     fn on_their_way(self: &Rc<Self>, fresh: &[Item]) {
-        match fresh {
-            [] => self.toast("Already downloaded"),
-            [one] => self.toast_icon(crate::ToastIcon::Download, format!("Downloading {}", one.title)),
-            all => self.toast_icon(crate::ToastIcon::Download, format!("Downloading {} songs", all.len())),
+        let said = offline::on_their_way(fresh);
+        if fresh.is_empty() {
+            return self.toast(said);
         }
-        if !fresh.is_empty() {
-            self.downloads_changed();
-        }
+        self.toast_icon(crate::ToastIcon::Download, said);
+        self.downloads_changed();
     }
 
     /// Fills in the artist of downloads saved without one, from their
