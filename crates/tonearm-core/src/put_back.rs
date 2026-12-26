@@ -281,7 +281,7 @@ mod tests {
 
         // Too old to go back to, so the queue replaced now is the one kept.
         back.replaced(left(queue(0..9, 0)), false, start);
-        assert!(back.replaced(left(queue(100..109, 0)), start + LASTS));
+        assert!(back.replaced(left(queue(100..109, 0)), false, start + LASTS));
         assert_eq!(first(&mut back, start + LASTS), Some(100));
     }
 
