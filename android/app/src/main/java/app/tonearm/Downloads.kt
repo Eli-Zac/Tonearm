@@ -169,17 +169,21 @@ fun DownloadsTile(size: Dp, shape: Shape = Tonearm.artShape(size)) {
     }
 }
 
-/** Over the downloads: whether smart downloads are on, or what is on its way,
- *  and the way to Downloads in Settings. */
+/** Over the downloads: smart downloads to turn on, or what is on its way, and
+ *  the way to Downloads in Settings. On, their songs are a row of their own
+ *  under this one, so it goes by another name. */
 @Composable
 fun SmartDownloadsRow(core: Core, onOpenSettings: (String) -> Unit) {
     val choices = remember { core.smartDownloadsChoices() }
-    val picks = if (choices.selected == 0u) "Off • Your music, ready without a connection"
-    else "On • Up to ${choices.names[choices.selected.toInt()]}, picked each day"
+    val off = choices.selected == 0u
+    val picks = if (off) "Off • Your music, ready without a connection"
+    else "Smart downloads on • Up to ${choices.names[choices.selected.toInt()]}"
     Box(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-        SubpageRow("Smart downloads", LocalDownloads.current.coming() ?: picks, icon = Icons.sparkle) {
-            onOpenSettings(SettingsPages.downloads)
-        }
+        SubpageRow(
+            if (off) "Smart downloads" else "Download settings",
+            LocalDownloads.current.coming() ?: picks,
+            icon = if (off) Icons.sparkle else Icons.download,
+        ) { onOpenSettings(SettingsPages.downloads) }
     }
 }
 
