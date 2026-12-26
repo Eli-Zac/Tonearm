@@ -608,11 +608,11 @@ fun DjMakingCard(@Suppress("UNUSED_PARAMETER") first: String, strip: Boolean = f
  *  midnight UTC, and when that is by the local clock. */
 @Composable
 private fun DjStrip(modifier: Modifier) {
-    var left by remember { mutableLongStateOf(0L) }
-    var words by remember { mutableStateOf("") }
+    // Both only read the clock, so the strip has them from its first frame.
+    val start = remember { runCatching { uniffi.tonearm_android.djSecondsToNext().toLong() }.getOrDefault(0L) }
+    val words = remember { runCatching { uniffi.tonearm_android.djNextInWords() }.getOrDefault("tomorrow") }
+    var left by remember { mutableLongStateOf(start) }
     LaunchedEffect(Unit) {
-        val start = withContext(Dispatchers.IO) { runCatching { uniffi.tonearm_android.djSecondsToNext().toLong() }.getOrDefault(0L) }
-        words = withContext(Dispatchers.IO) { runCatching { uniffi.tonearm_android.djNextInWords() }.getOrDefault("tomorrow") }
         val until = System.currentTimeMillis() + start * 1000
         while (true) {
             left = maxOf(0L, (until - System.currentTimeMillis()) / 1000)
