@@ -71,7 +71,9 @@ impl Tonearm {
 impl Tonearm {
     fn change_sleep(&self, change: impl FnOnce(&mut Timer)) {
         // A song armed to follow this one is called off by the next tick.
-        change(&mut *self.sleep.lock().unwrap());
+        let mut timer = self.sleep.lock().unwrap();
+        change(&mut timer);
+        self.audio.sleep_at(timer.stops_at());
     }
 
     /// Whether the music stops once the playing song ends.

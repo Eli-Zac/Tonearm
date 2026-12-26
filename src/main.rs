@@ -6313,6 +6313,7 @@ impl App {
 
     fn set_sleep_timer(self: &Rc<Self>, timer: sleep::Timer) {
         self.sleep.set(timer);
+        self.audio.sleep_at(timer.stops_at());
         self.ui.set_sleep_choice(timer.choice() as i32);
         // A song armed to follow this one is called off by the next tick.
         self.sleep_tick();
@@ -6348,6 +6349,7 @@ impl App {
     /// The sleep timer ran out. The music has stopped or is pausing.
     fn sleep_done(self: &Rc<Self>) {
         self.sleep.set(sleep::Timer::default());
+        self.audio.sleep_at(None);
         self.ui.set_sleep_choice(0);
         self.ui.set_sleep_text("".into());
         self.ui.set_playing(false);

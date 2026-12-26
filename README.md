@@ -29,7 +29,7 @@ open in a web view.
 * Automix, which lines up the tempo, key and bars of two songs, and a mix
   editor for making a transition yourself, taking a song's singing out of it if
   you like, and sharing it as a link
-* Crossfade, volume levelling, an equaliser and a sleep timer
+* Crossfade, volume levelling, an equaliser and a sleep timer that fades out
 * Vocals: turn a song's singing down, or off, as it plays
 * Tonearm DJ, which picks and mixes songs as it goes, and Tonearm Mixes, made
   for you each day
