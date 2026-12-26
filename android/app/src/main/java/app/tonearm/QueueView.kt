@@ -4,7 +4,6 @@ import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -23,7 +22,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -476,20 +474,6 @@ internal fun QueueRow(
         if (adder != null) {
             Box(Modifier.padding(end = if (handle) 0.dp else 8.dp)) { PartyAvatar(adder.name, 22.dp, colour = Color(adder.colour.toInt())) }
         }
-        if (handle) {
-            // Six dots: hold and drag to move the song.
-            Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
-                Canvas(Modifier.size(width = 12.dp, height = 18.dp)) {
-                    val r = 1.6.dp.toPx()
-                    for (col in 0 until 2) for (row in 0 until 3) {
-                        drawCircle(
-                            Tonearm.dim,
-                            radius = r,
-                            center = Offset(r + col * (size.width - 2 * r), r + row * (size.height - 2 * r) / 2),
-                        )
-                    }
-                }
-            }
-        }
+        if (handle) DragHandle()
     }
 }

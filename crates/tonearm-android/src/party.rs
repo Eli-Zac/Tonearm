@@ -30,6 +30,7 @@ use tonearm_core::party_list::{self, Asked, Pick};
 use tonearm_core::party_mode::Mode;
 use tonearm_core::party_people::People;
 use tonearm_core::party_sync::Governor;
+use tonearm_core::party_turns::Turns;
 use tonearm_core::party_votes::{self, Vote, Votes};
 use tonearm_core::queue::{Added, Queue, Repeat};
 
@@ -78,6 +79,9 @@ pub struct PartyView {
     pub can_reorder: bool,
     /// This phone may drag the queue: not while the votes order it.
     pub can_drag: bool,
+    /// This phone may drag the members, to set whose turn comes after whose:
+    /// the host's, while the mode takes turns.
+    pub can_order: bool,
     /// How the queue decides whose song is next: its place among
     /// `party_modes`.
     pub mode: u32,
@@ -105,6 +109,8 @@ struct Here {
     shared_pause: bool,
     /// The host's pick, as `shared_pause` is.
     mode: Mode,
+    /// The turn order the host dragged the members into, as `shared_pause` is.
+    turns: Turns,
     /// The votes while the mode is Voting: kept here by the phone playing the
     /// Party, from its state on every other device.
     votes: Votes,
@@ -421,6 +427,7 @@ fn take_state(here: &mut Here, state: Value, stored: bool) {
     // tells this one.
     if !here.ticket.host || !crate::connect::holds_party() {
         here.people.hear(&state, &mut here.members);
+        here.turns.hear(&state);
         here.shared_pause = party::shared_pause(&state);
         if let Some(mode) = Mode::said_in(&state) {
             here.mode = mode;
@@ -500,10 +507,11 @@ impl Tonearm {
             name: here.ticket.name.clone(),
             link: party::link(&here.ticket.code),
             host: here.ticket.host,
-            members: here.members.iter().map(|m| person(here, m)).collect(),
+            members: here.turns.shown(here.mode, &here.members).into_iter().map(|m| person(here, m)).collect(),
             others_control: here.others_control,
             can_reorder: here.ticket.host || here.may_reorder(),
             can_drag: (here.ticket.host || here.may_reorder()) && !here.mode.by_votes(),
+            can_order: here.ticket.host && here.mode.takes_turns(),
             mode: here.mode.index() as u32,
             mode_name: if here.mode == Mode::Normal { String::new() } else { here.mode.name().into() },
             turn: here.karaoke.line(),
@@ -748,6 +756,20 @@ impl Tonearm {
         true
     }
 
+    /// The host drags a member to the place `to` in the list, which sets whose
+    /// turn comes after whose. Shown at once, wherever the Party plays.
+    pub fn party_move_member(&self, member_id: String, to: u32) {
+        let turns = {
+            let mut party = PARTY.lock().unwrap();
+            let Some(here) = party.as_mut().filter(|h| h.ticket.host) else { return };
+            let Some(turns) = here.turns.dragged(here.mode, &here.members, &member_id, to as usize) else { return };
+            here.turns = turns.clone();
+            turns
+        };
+        self.party_set(PartySetting::Turns(turns));
+        bump();
+    }
+
     /// The host removes someone. What to ask about the songs they queued.
     pub fn party_remove(&self, member_id: String) -> Option<PartyAsk> {
         let here = hosts_here();
@@ -923,13 +945,14 @@ impl Tonearm {
     /// Changes one of the host's settings, on the account's device that
     /// plays the Party.
     fn party_set(&self, setting: PartySetting) {
-        if !crate::connect::set_party_setting(setting) {
+        if !crate::connect::set_party_setting(&setting) {
             self.party_setting(setting);
         }
     }
 
     /// Makes one of the host's settings so, as the device playing the Party.
     pub(crate) fn party_setting(&self, setting: PartySetting) {
+        let arranges = !matches!(setting, PartySetting::SharedPause(_));
         {
             let mut party = PARTY.lock().unwrap();
             let Some(here) = party.as_mut().filter(|h| h.ticket.host) else { return };
@@ -943,11 +966,17 @@ impl Tonearm {
                     here.mode = mode;
                     here.votes = Votes::default();
                 }
+                PartySetting::Turns(turns) => here.turns = turns,
             }
         }
-        if let PartySetting::Mode(mode) = setting {
+        if arranges {
             let owner = owners();
-            mode.arrange(&mut self.queue.lock().unwrap(), owner);
+            self.with_own_queue(|queue| {
+                // The queue first, as everywhere that holds both.
+                if let Some(here) = PARTY.lock().unwrap().as_ref() {
+                    here.turns.arrange(here.mode, &here.members, queue, owner);
+                }
+            });
             self.changed();
         }
         RESEND.store(true, Ordering::SeqCst);
@@ -1030,9 +1059,12 @@ impl Tonearm {
     /// the guest `by` or this phone's own user, `batch` as one of a whole
     /// list.
     pub(crate) fn queue_by_hand(&self, song: Song, by: Option<&Adder>, batch: bool) -> Added {
-        let mode = host_mode();
         let id = song.video_id.clone();
-        let place = mode.place(by.map(|a| a.id.as_str()), batch, owners());
+        let (who, owner) = (by.map(|a| a.id.as_str()), owners());
+        let place = match PARTY.lock().unwrap().as_ref().filter(|h| h.ticket.host) {
+            Some(h) => h.turns.place(h.mode, &h.members, who, batch, owner),
+            None => Turns::default().place(Mode::Normal, &[], who, batch, owner),
+        };
         let added = self.with_own_queue(|queue| queue.add_where(song, |s| s.video_id == id, place));
         if matches!(added, Added::Started | Added::Added) {
             match by {
@@ -1523,6 +1555,7 @@ impl Tonearm {
             others_control: false,
             shared_pause: true,
             mode: party::first_mode(&ticket.code),
+            turns: Turns::default(),
             votes: Votes::default(),
             karaoke: Karaoke::default(),
             note: String::new(),
@@ -1610,9 +1643,10 @@ impl Tonearm {
                         if first && crate::connect::holds_party() {
                             // With a state already, the app reopened during
                             // its own Party.
-                            if let Some(party::Kept { shared_pause, mode, adders }) = party::Kept::of(&state) {
+                            if let Some(party::Kept { shared_pause, mode, turns, adders }) = party::Kept::of(&state) {
                                 here.shared_pause = shared_pause;
                                 here.mode = mode;
+                                here.turns = turns;
                                 here.votes = Votes::of_state(&state);
                                 here.people.hear(&state, &mut here.members);
                                 reopened = Some((adders, here.votes.clone()));
@@ -1753,6 +1787,7 @@ impl Tonearm {
         .to_json();
         if let Some(here) = PARTY.lock().unwrap().as_ref() {
             here.people.put_in(&mut state, &here.members);
+            here.turns.put_in(&mut state);
             if here.mode.by_votes() {
                 here.votes.put_in(&mut state);
             }
