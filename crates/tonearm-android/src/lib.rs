@@ -173,6 +173,10 @@ pub struct Playback {
     /// A Tonearm Connect remote: shuffle and repeat reach the active device
     /// too (a Party guest's are out of reach).
     pub connect: bool,
+    /// Off for a Party guest where only the host skips and seeks.
+    pub can_move: bool,
+    /// Off for a Party guest with nothing of their own to pause.
+    pub can_pause: bool,
 }
 
 /// In Kotlin, a `TonearmException` whose message says what went wrong.
@@ -1486,6 +1490,8 @@ impl Tonearm {
                 smart: false,
                 party: remote.line,
                 connect: remote.connect,
+                can_move: remote.reach.moves,
+                can_pause: remote.reach.pauses,
             };
         }
         let status = &self.audio.status;
@@ -1502,7 +1508,9 @@ impl Tonearm {
                 shuffle: queue.shuffle(),
                 smart: queue.smart(),
                 party: String::new(),
-            connect: false,
+                connect: false,
+                can_move: true,
+                can_pause: true,
             };
         }
         let note = self.note.lock().unwrap().clone();
@@ -1561,6 +1569,8 @@ impl Tonearm {
             smart: queue.smart(),
             party: String::new(),
             connect: false,
+            can_move: true,
+            can_pause: true,
         }
     }
 }

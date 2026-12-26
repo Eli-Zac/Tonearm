@@ -115,7 +115,7 @@ class TonearmPlayer(private val context: Context, private val core: Tonearm) :
         if (jumped) jumpTo = now.positionMs.toLong()
         if (jumped || now.state != before.state || now.version != before.version ||
             now.durationMs != before.durationMs || now.repeat != before.repeat ||
-            now.error != before.error || now.party != before.party
+            now.error != before.error || now.party != before.party || now.canMove != before.canMove
         ) {
             toldMs = now.positionMs.toLong()
             toldAt = read
@@ -179,12 +179,17 @@ class TonearmPlayer(private val context: Context, private val core: Tonearm) :
         val commands = Player.Commands.Builder()
             .addAll(
                 COMMAND_PLAY_PAUSE, COMMAND_STOP,
-                COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM, COMMAND_SEEK_TO_MEDIA_ITEM,
-                COMMAND_SEEK_TO_NEXT, COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
-                COMMAND_SEEK_TO_PREVIOUS, COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
                 COMMAND_SET_MEDIA_ITEM, COMMAND_CHANGE_MEDIA_ITEMS,
                 COMMAND_GET_CURRENT_MEDIA_ITEM, COMMAND_GET_TIMELINE, COMMAND_GET_METADATA,
                 COMMAND_SET_REPEAT_MODE, COMMAND_RELEASE,
+            )
+            // Left out, the notification, the car and the watch drop their
+            // buttons for them.
+            .addAllIf(
+                p.canMove,
+                COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM, COMMAND_SEEK_TO_MEDIA_ITEM,
+                COMMAND_SEEK_TO_NEXT, COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+                COMMAND_SEEK_TO_PREVIOUS, COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
             )
             .let {
                 if (castOn) {

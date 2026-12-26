@@ -317,6 +317,7 @@ fun NowPlayingScreen(
                             onVideoFailed = { videoFailed = true },
                             onVideoShown = { videoShown = true },
                             onMixing = { mixing = it },
+                            canSkip = now.canMove,
                         )
                         // A few lines from where the song is, under the cover,
                         // as on the desktop. Tap them for the lyrics.
@@ -744,6 +745,7 @@ fun SeekBar(now: NowPlaying, controller: MediaController) {
     Column(Modifier.fillMaxWidth()) {
         SeekTrack(
             shown,
+            fixed = !now.canMove,
             loading = waiting && dragging == null,
             marks = { thick -> MixMarks(now.id, mark, thick) },
             onDrag = { dragging = it },
@@ -1128,14 +1130,14 @@ fun Controls(now: NowPlaying, controller: MediaController, core: Core) {
             core.cycleShuffle()
         }
         Spacer(Modifier.weight(1f))
-        IconButton(Icons.rewind, IconRole.Transport) { controller.seekToPrevious() }
+        IconButton(Icons.rewind, IconRole.Transport, enabled = now.canMove) { controller.seekToPrevious() }
         Spacer(Modifier.width(18.dp))
         // Plain white glyphs, no disc behind play, as on the desktop.
-        IconButton(if (now.playing) Icons.pause else Icons.play, IconRole.Play) {
+        IconButton(if (now.playing) Icons.pause else Icons.play, IconRole.Play, enabled = now.canPause) {
             if (now.playing) controller.pause() else controller.play()
         }
         Spacer(Modifier.width(18.dp))
-        IconButton(Icons.fastForward, IconRole.Transport, enabled = dj != DjState.PICKING) { controller.seekToNext() }
+        IconButton(Icons.fastForward, IconRole.Transport, enabled = dj != DjState.PICKING && now.canMove) { controller.seekToNext() }
         Spacer(Modifier.weight(1f))
         if (dj != DjState.OFF) {
             // Nor anything to repeat: its picker, for another style.

@@ -24,7 +24,7 @@ use tonearm_core::audio;
 use tonearm_core::connect_link::PartySetting;
 use tonearm_core::innertube::model::Item;
 use tonearm_core::offline;
-use tonearm_core::party::{self, Adder, Clock, Event, Live, Member, Pacer, Ticket};
+use tonearm_core::party::{self, Adder, Clock, Event, Live, Member, Pacer, Reach, Ticket};
 use tonearm_core::party_karaoke::Karaoke;
 use tonearm_core::party_list::{self, Asked, Pick, Played};
 use tonearm_core::party_mode::Mode;
@@ -454,6 +454,7 @@ impl App {
         self.ui.set_party_room_name("".into());
         self.ui.set_party_room_rest("".into());
         self.ui.set_party_locked(false);
+        self.party_show_reach(Reach::ALL);
         if let Some(own) = own {
             self.party_own_back(own);
         }
@@ -1921,12 +1922,20 @@ impl App {
     /// The guest's player from the host's clock, each tick. The time into
     /// the song in milliseconds, for the lyrics; None unless a guest.
     pub(crate) fn party_tick_clock(&self) -> Option<u64> {
-        let (clock, muted) = {
+        let (clock, muted, reach) = {
             let party = self.party.borrow();
             let here = party.as_ref().filter(|h| h.own.is_some())?;
-            (here.clock.clone()?, here.local && here.muted)
+            let clock = here.clock.clone()?;
+            let reach = Reach::of_guest(here.others_control, here.local, clock.playing);
+            (clock, here.local && here.muted, reach)
         };
+        self.party_show_reach(reach);
         Some(self.run_remote_clock(&clock, clock.playing && !muted))
+    }
+
+    fn party_show_reach(&self, reach: Reach) {
+        self.ui.set_can_move(reach.moves);
+        self.ui.set_can_pause(reach.pauses);
     }
 
     /// The player bar from another device's clock: play or pause, the
@@ -1969,7 +1978,7 @@ impl App {
     /// As a guest, asks the host for `command` instead of doing it here.
     /// What's asked shows at once when the host lets guests change what's
     /// playing. False unless the host's songs are showing.
-    pub(crate) fn party_remote(&self, command: &str, args: Value) -> bool {
+    pub(crate) fn party_remote(self: &Rc<Self>, command: &str, args: Value) -> bool {
         let mut party = self.party.borrow_mut();
         let Some(here) = party.as_mut().filter(|h| h.own.is_some()) else { return false };
         // A guest's pause is their own when the host turned "Pause for
@@ -1999,14 +2008,18 @@ impl App {
             // says why (`party_remote_toggle`).
             return true;
         }
-        if here.others_control {
-            if let Some(clock) = here.clock.as_mut() {
-                match command {
-                    "play" => clock.expect(None, Some(true)),
-                    "pause" => clock.expect(None, Some(false)),
-                    "seek" => clock.expect(args["ms"].as_u64(), None),
-                    _ => {}
-                }
+        if !here.others_control {
+            let note = party::out_of_reach(&here.members);
+            drop(party);
+            self.toast(note);
+            return true;
+        }
+        if let Some(clock) = here.clock.as_mut() {
+            match command {
+                "play" => clock.expect(None, Some(true)),
+                "pause" => clock.expect(None, Some(false)),
+                "seek" => clock.expect(args["ms"].as_u64(), None),
+                _ => {}
             }
         }
         here.live.send(here.skips.command(command, args, &here.state));
@@ -2027,7 +2040,7 @@ impl App {
             .borrow()
             .as_ref()
             .filter(|h| playing == Some(true) && !h.ticket.host && !h.local && h.others_control && !h.shared_pause)
-            .map(|h| h.members.iter().find(|m| m.host).map_or("the host".to_string(), |m| m.name.clone()));
+            .map(|h| party::host_name(&h.members).to_string());
         if let Some(host) = blocked {
             self.toast(format!("Only {host} can pause for everyone. Play on this computer to pause just for you"));
             return true;

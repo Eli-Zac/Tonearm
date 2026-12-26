@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tonearm_core::audio::{self, Input};
 use tonearm_core::connect_link::PartySetting;
-use tonearm_core::party::{self, Adder, Clock, Event, Live, Member, Pacer, Ticket};
+use tonearm_core::party::{self, Adder, Clock, Event, Live, Member, Pacer, Reach, Ticket};
 use tonearm_core::party_karaoke::Karaoke;
 use tonearm_core::party_list::{self, Asked, Pick};
 use tonearm_core::party_mode::Mode;
@@ -281,6 +281,7 @@ pub(crate) struct Remote {
     pub repeat: tonearm_core::session::Repeat,
     /// A Tonearm Connect remote, whose buttons all reach the active device.
     pub connect: bool,
+    pub reach: Reach,
 }
 
 static PARTY: Mutex<Option<Here>> = Mutex::new(None);
@@ -1955,6 +1956,7 @@ impl Tonearm {
         let clock = here.clock.clone().filter(|_| !here.songs.is_empty())?;
         Some(Remote {
             songs: here.songs.iter().map(|(s, _)| s.clone()).collect(),
+            reach: Reach::of_guest(here.others_control, here.local, clock.playing),
             clock,
             line: format!("In {}", here.ticket.name),
             muted: here.local && here.muted,
@@ -1998,20 +2000,25 @@ impl Tonearm {
         } else if command == "pause" && here.others_control && !here.shared_pause {
             // Listening on the host's speaker there is nothing of their own
             // to pause, and pausing it would pause everyone.
-            let host = here.members.iter().find(|m| m.host).map_or("the host".to_string(), |m| m.name.clone());
+            let host = party::host_name(&here.members).to_string();
             drop(party);
             note(format!("Only {host} can pause for everyone. Play on this phone to pause just for you"));
             bump();
             return true;
         }
-        if here.others_control {
-            if let Some(clock) = here.clock.as_mut() {
-                match command {
-                    "play" => clock.expect(None, Some(true)),
-                    "pause" => clock.expect(None, Some(false)),
-                    "seek" => clock.expect(args["ms"].as_u64(), None),
-                    _ => {}
-                }
+        if !here.others_control {
+            let line = party::out_of_reach(&here.members);
+            drop(party);
+            note(line);
+            bump();
+            return true;
+        }
+        if let Some(clock) = here.clock.as_mut() {
+            match command {
+                "play" => clock.expect(None, Some(true)),
+                "pause" => clock.expect(None, Some(false)),
+                "seek" => clock.expect(args["ms"].as_u64(), None),
+                _ => {}
             }
         }
         here.live.send(here.skips.command(command, args, &here.state));

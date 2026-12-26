@@ -11470,6 +11470,8 @@ component Bar inherits Rectangle {
     in property <float> zone-to: 1;
     // Off: greyed out, and takes no clicks.
     in property <bool> enabled: true;
+    // Only shows the place, for a Party guest who can't seek.
+    in property <bool> fixed;
     // The song's audio on its way. A band of light runs along the bar in
     // the fill's place, as on the phone's seek bar: only once it has taken
     // 200 ms, so a song found at once doesn't flash, and not while dragged.
@@ -11554,7 +11556,7 @@ component Bar inherits Rectangle {
     height: 16px;
     opacity: enabled ? 1 : 0.35;
     animate opacity { duration: Fade.hover; }
-    property <bool> hot: (touch.has-hover && !Scroll.active) || touch.pressed;
+    property <bool> hot: !root.fixed && ((touch.has-hover && !Scroll.active) || touch.pressed);
     // Twice as tall under the mouse, within the bar's own room, so nothing
     // round it moves: up quickly, down a little softer, on the curve of the
     // phone's spring, which sets off gently rather than with a jump.
@@ -11662,8 +11664,8 @@ component Bar inherits Rectangle {
         pressed: touch.pressed;
     }
     touch := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: root.enabled ? (Scroll.active ? default : pointer) : default;
+        enabled: root.enabled && !root.fixed;
+        mouse-cursor: self.enabled && !Scroll.active ? pointer : default;
         moved => {
             if (root.live && self.pressed) {
                 root.picked(clamp(self.mouse-x / self.width, 0, 1));
@@ -13659,6 +13661,10 @@ export component AppWindow inherits Window {
     in property <bool> dj-switching;
     // Its next song isn't in yet, so Next has nothing to go to.
     in property <bool> dj-picking;
+    // Off for a Party guest where only the host skips and seeks, or where
+    // there is nothing of their own to pause.
+    in property <bool> can-move: true;
+    in property <bool> can-pause: true;
     callback dj-switch();
     // Its picker: genres to keep to, and how much is new (0 Familiar, 1
     // Balanced, 2 Discover).
@@ -21709,7 +21715,7 @@ export component AppWindow inherits Window {
                     soft-pad: row.soft-pad;
                     soft-height: row.soft-height;
                 }
-                if (row.kind == 0 || row.kind == 4) && root.lyrics-synced: TouchArea {
+                if (row.kind == 0 || row.kind == 4) && root.lyrics-synced && root.can-move: TouchArea {
                     y: lyric-row.slip;
                     mouse-cursor: Scroll.active ? default : pointer;
                     clicked => { root.lyrics-seek(row.start); }
@@ -22178,6 +22184,7 @@ export component AppWindow inherits Window {
             fill: true;
             tone: IconTone.strong;
             tip: "Previous";
+            enabled: root.can-move;
             clicked => { root.previous(); }
         }
         IconButton {
@@ -22192,6 +22199,7 @@ export component AppWindow inherits Window {
             fill: true;
             tone: IconTone.strong;
             tip: root.playing ? "Pause" : "Play";
+            enabled: root.can-pause;
             clicked => { root.toggle-play(); }
         }
         IconButton {
@@ -22203,7 +22211,7 @@ export component AppWindow inherits Window {
             fill: true;
             tone: IconTone.strong;
             tip: "Next";
-            enabled: !root.dj-picking;
+            enabled: !root.dj-picking && root.can-move;
             clicked => { root.next(); }
         }
         IconButton {
@@ -22239,6 +22247,7 @@ export component AppWindow inherits Window {
             zone-to: root.fade-to;
             mix-tip: "The mix into the next song. Right-click to edit it";
             mix-menu(x, y) => { root.show-menu(6, 0, x, y); }
+            fixed: !root.can-move;
             picked(v) => { root.seek(v); }
         }
         Text {
@@ -25260,6 +25269,7 @@ export component AppWindow inherits Window {
                 role: IconRole.transport;
                 tone: IconTone.art;
                 tip: "Previous";
+                enabled: root.can-move;
                 clicked => { root.previous(); }
             }
             IconButton {
@@ -25269,6 +25279,7 @@ export component AppWindow inherits Window {
                 role: IconRole.transport;
                 tone: IconTone.art;
                 tip: root.playing ? "Pause" : "Play";
+                enabled: root.can-pause;
                 clicked => { root.toggle-play(); }
             }
             IconButton {
@@ -25278,7 +25289,7 @@ export component AppWindow inherits Window {
                 role: IconRole.transport;
                 tone: IconTone.art;
                 tip: "Next";
-                enabled: !root.dj-picking;
+                enabled: !root.dj-picking && root.can-move;
                 clicked => { root.next(); }
             }
             Text {
@@ -25298,6 +25309,7 @@ export component AppWindow inherits Window {
                     loading: root.buffering;
                     zone-from: root.fade-from;
                     zone-to: root.fade-to;
+                    fixed: !root.can-move;
                     picked(v) => { root.seek(v); }
                 }
             }
@@ -25500,6 +25512,10 @@ export component MiniWindow inherits Window {
     // The song's colours, as behind the player bar.
     in property <image> backdrop;
     in property <bool> dj-picking;
+    // Off for a Party guest where only the host skips and seeks, or where
+    // there is nothing of their own to pause.
+    in property <bool> can-move: true;
+    in property <bool> can-pause: true;
     callback toggle-play();
     callback previous();
     callback next();
@@ -25650,6 +25666,7 @@ export component MiniWindow inherits Window {
         icon: Icons.rewind;
         fill: true;
         tip: "Previous";
+        enabled: root.can-move;
         clicked => { root.previous(); }
     }
     IconButton {
@@ -25660,6 +25677,7 @@ export component MiniWindow inherits Window {
         icon: root.playing ? Icons.pause : Icons.play;
         fill: true;
         tip: root.playing ? "Pause" : "Play";
+        enabled: root.can-pause;
         clicked => { root.toggle-play(); }
     }
     IconButton {
@@ -25670,7 +25688,7 @@ export component MiniWindow inherits Window {
         icon: Icons.fast-forward;
         fill: true;
         tip: "Next";
-        enabled: !root.dj-picking;
+        enabled: !root.dj-picking && root.can-move;
         clicked => { root.next(); }
     }
     Bar {
@@ -25681,6 +25699,7 @@ export component MiniWindow inherits Window {
         loading: root.buffering;
         zone-from: root.fade-from;
         zone-to: root.fade-to;
+        fixed: !root.can-move;
         picked(to) => { root.seek(to); }
     }
 }

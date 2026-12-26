@@ -645,6 +645,7 @@ impl Tonearm {
             shuffle: remote.shuffle(),
             repeat: remote.repeat(),
             connect: true,
+            reach: tonearm_core::party::Reach::ALL,
         })
     }
 

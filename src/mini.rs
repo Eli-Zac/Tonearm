@@ -180,6 +180,8 @@ impl App {
         to.set_playing(from.get_playing());
         to.set_buffering(from.get_buffering());
         to.set_dj_picking(from.get_dj_picking());
+        to.set_can_move(from.get_can_move());
+        to.set_can_pause(from.get_can_pause());
         to.set_progress(from.get_progress());
         to.set_fade_from(from.get_fade_from());
         to.set_fade_to(from.get_fade_to());

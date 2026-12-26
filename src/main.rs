@@ -6043,7 +6043,7 @@ impl App {
 
     /// Seeks the playing song. A restored song that has not started yet
     /// moves its start point instead.
-    fn seek_to(&self, seconds: f32) {
+    fn seek_to(self: &Rc<Self>, seconds: f32) {
         let ms = serde_json::json!({ "ms": (seconds.max(0.0) * 1000.0) as u64 });
         if self.party_remote("seek", ms.clone()) || self.connect_remote("seek", ms) {
             return;

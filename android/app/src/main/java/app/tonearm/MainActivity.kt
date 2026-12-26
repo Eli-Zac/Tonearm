@@ -255,6 +255,10 @@ class NowPlaying(
      *  draw from the controller: here so a change shows. */
     val count: Int = 0,
     val repeat: Int = Player.REPEAT_MODE_OFF,
+    /** Off for a Party guest where only the host skips and seeks, or with
+     *  nothing of their own to pause. */
+    val canMove: Boolean = true,
+    val canPause: Boolean = true,
 ) {
     val position: Long get() = clock.longValue
 
@@ -263,7 +267,8 @@ class NowPlaying(
         id == other.id && meta == other.meta && playing == other.playing &&
         loading == other.loading && duration == other.duration && error == other.error &&
         index == other.index && queueVersion == other.queueVersion && party == other.party &&
-        connect == other.connect && count == other.count && repeat == other.repeat
+        connect == other.connect && count == other.count && repeat == other.repeat &&
+        canMove == other.canMove && canPause == other.canPause
 }
 
 @Composable
@@ -297,6 +302,8 @@ fun rememberNowPlaying(controller: MediaController?, core: uniffi.tonearm_androi
                 connect = playback.connect,
                 count = place - c.currentMediaItemIndex + c.mediaItemCount,
                 repeat = c.repeatMode,
+                canMove = playback.canMove,
+                canPause = playback.canPause,
             )
             // A new object only when something besides the position moved:
             // every tick otherwise recomposed the app from the top, which
@@ -371,6 +378,7 @@ fun MiniPlayer(
     // The songs either side, as the player's queue has them.
     val count = now.count
     val next = when {
+        !now.canMove -> null
         now.index + 1 < count -> now.index + 1
         now.repeat == Player.REPEAT_MODE_ALL && count > 1 -> 0
         else -> null
@@ -381,7 +389,7 @@ fun MiniPlayer(
     // (from the device that plays, for a remote).
     val core = LocalContext.current.tonearmCore
     val before = remember(now.id, now.queueVersion) { runCatching { core.songBefore() }.getOrNull() }
-    val previous = if (before != null) now.index - 1 else null
+    val previous = if (before != null && now.canMove) now.index - 1 else null
     fun songAt(index: Int?): uniffi.tonearm_android.Song? = when {
         index == null -> null
         index == previous -> before
@@ -535,7 +543,7 @@ fun MiniPlayer(
                 SaveCircle(saved)
             }
             // As tall as Spotify's play button.
-            IconButton(if (now.playing) Icons.pause else Icons.play) {
+            IconButton(if (now.playing) Icons.pause else Icons.play, enabled = now.canPause) {
                 if (now.playing) controller.pause() else controller.play()
             }
         }

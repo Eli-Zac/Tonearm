@@ -80,7 +80,10 @@ fun CoverCarousel(
     onVideoShown: () -> Unit = {},
     /** Told when a mix's pair animation starts and ends. */
     onMixing: (Boolean) -> Unit = {},
+    /** Off, a swipe only gives a little, as with no song that way. */
+    canSkip: Boolean = true,
 ) {
+    val skips by rememberUpdatedState(canSkip)
     val scope = rememberCoroutineScope()
     val (gap, margin) = with(LocalDensity.current) { 32.dp.toPx() to 8.dp.toPx() }
     var width by remember { mutableIntStateOf(0) }
@@ -271,7 +274,7 @@ fun CoverCarousel(
                         val fling = velocity.calculateVelocity().x
                         val far = width * 0.3f
                         when {
-                            pending != 0 -> settle(fling)
+                            pending != 0 || !skips -> settle(fling)
                             after != null && (x < -far || (fling < -900f && x < 0f)) -> {
                                 pending = 1
                                 // Next is the song beside it; a remote
@@ -304,7 +307,7 @@ fun CoverCarousel(
                     change.consume()
                     velocity.addPosition(change.uptimeMillis, change.position)
                     // Against the end of the queue it gives, but only a little.
-                    val stiff = (x + amount > 0 && before == null) || (x + amount < 0 && after == null)
+                    val stiff = !skips || (x + amount > 0 && before == null) || (x + amount < 0 && after == null)
                     x += if (stiff) amount * 0.25f else amount
                 }
             },

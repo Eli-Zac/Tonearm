@@ -505,6 +505,36 @@ pub fn others_control(on: bool) -> Value {
     json!({ "type": "settings", "others_control": on })
 }
 
+/// The player buttons that do something for a guest.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Reach {
+    /// Skipping and seeking.
+    pub moves: bool,
+    /// Playing and pausing.
+    pub pauses: bool,
+}
+
+impl Reach {
+    pub const ALL: Reach = Reach { moves: true, pauses: true };
+
+    /// A guest's, by the host's `others_control`. Without it, one who listens
+    /// on their own device (`local`) can still silence that while the host
+    /// plays.
+    pub fn of_guest(others_control: bool, local: bool, host_playing: bool) -> Self {
+        Reach { moves: others_control, pauses: others_control || (local && host_playing) }
+    }
+}
+
+/// The host's name, for a line about them.
+pub fn host_name(members: &[Member]) -> &str {
+    members.iter().find(|m| m.host).map_or("the host", |m| &m.name)
+}
+
+/// To a guest whose button is the host's alone.
+pub fn out_of_reach(members: &[Member]) -> String {
+    format!("Only {} can change what's playing", host_name(members))
+}
+
 /// Tells the room that `count` songs of a guest's are in the queue. A server
 /// too old for the count takes it as one.
 pub fn added(member: &str, count: usize) -> Value {
@@ -1384,6 +1414,14 @@ mod tests {
 
     fn by(id: &str, name: &str) -> Adder {
         Adder { id: id.into(), name: name.into() }
+    }
+
+    #[test]
+    fn a_guest_without_control_can_only_silence_their_own_device() {
+        assert_eq!(Reach::of_guest(true, false, false), Reach::ALL);
+        assert_eq!(Reach::of_guest(false, true, true), Reach { moves: false, pauses: true });
+        assert_eq!(Reach::of_guest(false, true, false), Reach { moves: false, pauses: false });
+        assert_eq!(Reach::of_guest(false, false, true), Reach { moves: false, pauses: false });
     }
 
     #[test]

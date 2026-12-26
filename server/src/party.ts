@@ -453,7 +453,7 @@ export class PartyRoom extends DurableObject {
     // answers with `results`; adding is always allowed, so searching is too.
     if (GUEST_ALWAYS.has(type) || GUEST_COMMANDS.has(type)) {
       if (!GUEST_ALWAYS.has(type) && !party.others_control) {
-        this.send(ws, { type: "error", error: "the host only lets others add songs" });
+        this.send(ws, { type: "error", error: "only the host can change what's playing" });
         return;
       }
       const host = this.hostId(members);

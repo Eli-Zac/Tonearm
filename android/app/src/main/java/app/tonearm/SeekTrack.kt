@@ -47,6 +47,8 @@ internal fun SeekTrack(
     modifier: Modifier = Modifier,
     rest: Color = Color(0x33FFFFFF),
     loading: Boolean = false,
+    /** Only shows the place, for a Party guest who can't seek. */
+    fixed: Boolean = false,
     marks: @Composable (() -> Dp) -> Unit = {},
     onDrag: (Float?) -> Unit,
     onSeek: (Float) -> Unit,
@@ -70,35 +72,38 @@ internal fun SeekTrack(
             .height(28.dp)
             .semantics {
                 progressBarRangeInfo = ProgressBarRangeInfo(shown, 0f..1f)
-                setProgress { seek(it.coerceIn(0f, 1f)); true }
+                if (!fixed) setProgress { seek(it.coerceIn(0f, 1f)); true }
             }
-            // Only watches: the tap and the drag below take the touch.
-            .pointerInput(Unit) {
-                awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false)
-                    held = true
-                    try {
-                        do { val event = awaitPointerEvent() } while (event.changes.any { it.pressed })
-                    } finally {
-                        held = false
+            .then(
+                if (fixed) Modifier else Modifier
+                    // Only watches: the tap and the drag below take the touch.
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false)
+                            held = true
+                            try {
+                                do { val event = awaitPointerEvent() } while (event.changes.any { it.pressed })
+                            } finally {
+                                held = false
+                            }
+                        }
                     }
-                }
-            }
-            .pointerInput(Unit) {
-                detectTapGestures { seek((it.x / size.width).coerceIn(0f, 1f)) }
-            }
-            .pointerInput(Unit) {
-                var at = 0f
-                fun move(x: Float) {
-                    at = (x / size.width).coerceIn(0f, 1f)
-                    drag(at)
-                }
-                detectHorizontalDragGestures(
-                    onDragStart = { move(it.x) },
-                    onDragEnd = { seek(at); drag(null) },
-                    onDragCancel = { drag(null) },
-                ) { change, _ -> move(change.position.x) }
-            },
+                    .pointerInput(Unit) {
+                        detectTapGestures { seek((it.x / size.width).coerceIn(0f, 1f)) }
+                    }
+                    .pointerInput(Unit) {
+                        var at = 0f
+                        fun move(x: Float) {
+                            at = (x / size.width).coerceIn(0f, 1f)
+                            drag(at)
+                        }
+                        detectHorizontalDragGestures(
+                            onDragStart = { move(it.x) },
+                            onDragEnd = { seek(at); drag(null) },
+                            onDragCancel = { drag(null) },
+                        ) { change, _ -> move(change.position.x) }
+                    },
+            ),
         contentAlignment = Alignment.CenterStart,
     ) {
         // Drawn, not laid out: a layout's height steps in whole pixels.

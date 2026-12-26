@@ -308,6 +308,9 @@ private fun FullscreenControls(
             val duration = (p?.durationMs ?: 0uL).toLong()
             val position = (p?.positionMs ?: 0uL).toLong()
             val playing = p?.state == uniffi.tonearm_android.PlayState.PLAYING
+            val canMove = p?.canMove ?: true
+            val canPause = p?.canPause ?: true
+            val canNext = canMove && !picking
             androidx.compose.foundation.layout.Row(
                 Modifier
                     .fillMaxWidth()
@@ -317,17 +320,17 @@ private fun FullscreenControls(
                 horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                OverButton(onClick = { shown.poke(); controller?.seekToPrevious() }) {
-                    Icon(Icons.prev, role = IconRole.Control, tone = IconTone.Art, filled = true)
+                OverButton(enabled = canMove, onClick = { shown.poke(); controller?.seekToPrevious() }) {
+                    Icon(Icons.prev, role = IconRole.Control, tone = if (canMove) IconTone.Art else IconTone.Off, filled = true)
                 }
-                OverButton(size = 48.dp, onClick = {
+                OverButton(size = 48.dp, enabled = canPause, onClick = {
                     shown.poke()
                     if (playing) controller?.pause() else controller?.play()
                 }) {
-                    Icon(if (playing) Icons.pause else Icons.play, role = IconRole.Nav, tone = IconTone.Art, filled = true)
+                    Icon(if (playing) Icons.pause else Icons.play, role = IconRole.Nav, tone = if (canPause) IconTone.Art else IconTone.Off, filled = true)
                 }
-                OverButton(enabled = !picking, onClick = { shown.poke(); controller?.seekToNext() }) {
-                    Icon(Icons.next, role = IconRole.Control, tone = if (picking) IconTone.Off else IconTone.Art, filled = true)
+                OverButton(enabled = canNext, onClick = { shown.poke(); controller?.seekToNext() }) {
+                    Icon(Icons.next, role = IconRole.Control, tone = if (canNext) IconTone.Art else IconTone.Off, filled = true)
                 }
                 val at = dragging?.let { (it * duration).toLong() } ?: position
                 Text(clock(at), color = Color.White, fontSize = 13.sp)
@@ -336,6 +339,7 @@ private fun FullscreenControls(
                     Modifier.weight(1f),
                     // Stronger, to read over a light picture.
                     rest = Color(0x55FFFFFF),
+                    fixed = !canMove,
                     onDrag = { shown.poke(); dragging = it },
                     onSeek = { shown.poke(); controller?.seekTo((it * duration).toLong()) },
                 )
