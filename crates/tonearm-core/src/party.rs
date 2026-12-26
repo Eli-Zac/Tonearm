@@ -9,6 +9,7 @@
 use crate::account::{self, Qr};
 use crate::innertube::agent;
 use crate::party_mode::Mode;
+use crate::party_turns::Turns;
 use crate::queue::Queue;
 use serde_json::{json, Value};
 use crate::live::{Incoming, Options, Socket};
@@ -537,6 +538,7 @@ pub fn added(member: &str, count: usize) -> Value {
 pub struct Kept {
     pub shared_pause: bool,
     pub mode: Mode,
+    pub turns: Turns,
     /// Who added each song, the one playing too, by video id.
     pub adders: HashMap<String, Adder>,
 }
@@ -547,6 +549,7 @@ impl Kept {
         state.is_object().then(|| Kept {
             shared_pause: shared_pause(state),
             mode: Mode::of_state(state),
+            turns: Turns::said_in(state).unwrap_or_default(),
             adders: state_songs(state).into_iter().filter_map(|(item, by)| Some((item.video_id?, by?))).collect(),
         })
     }
