@@ -2244,7 +2244,7 @@ impl App {
                 Route::Explore => tonearm_core::explore::fetch(&client),
                 Route::Library => tonearm_core::my_playlists::library_page(&client),
                 // With an artist's next release, and its own page.
-                Route::Browse { id, params } => tonearm_core::upcoming::browse(&client, id, params.as_deref()),
+                Route::Browse { id, params } => offline::lists::browse(&client, id, params.as_deref()),
                 // Playlists: yours that match lead the list.
                 Route::Search(query, 5) => std::thread::scope(|scope| {
                     let yours = scope.spawn(|| tonearm_core::my_playlists::cards(&client));
@@ -10267,7 +10267,7 @@ fn probe(args: &[String]) {
             };
             let http = innertube::agent(Duration::from_secs(15));
             let started = Instant::now();
-            match offline::download(resolver.as_deref(), &http, &item) {
+            match offline::download(resolver.as_deref(), &http, &item, offline::Why::Song, &Default::default()) {
                 Ok(()) => println!("downloaded in {:?}", started.elapsed()),
                 Err(message) => println!("error: {message}"),
             }
@@ -11381,6 +11381,8 @@ translate: Cell::new(load_translate()),
     on!(on_toast_clicked, |app| app.toast_clicked());
     on!(on_queue_put_back, |app| app.put_queue_back());
     on!(on_cache_choice_changed, |app, choice| app.set_cache_choice(choice));
+    on!(on_smart_choice_changed, |app, choice| app.set_smart_choice(choice));
+    on!(on_downloads_metered_changed, |_app, on| offline::set_wifi_only(!on));
     on!(on_clear_cache, |app| app.clear_cache());
     on!(on_local_folder_choose, |app| app.local_folder_choose());
     on!(on_local_folder_remove, |app| app.local_folder_remove());
@@ -11581,6 +11583,7 @@ translate: Cell::new(load_translate()),
     app.stealth_begin();
     app.assistants_begin();
     app.repair_downloads();
+    app.begin_downloads();
     tonearm_core::lyrics_saved::begin(&app.client, music_video::metered);
     app.check_update(true, args.iter().any(|a| a == "--preview-update"));
     app.test_mix_editor();

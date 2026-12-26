@@ -1653,7 +1653,7 @@ impl Drop for Cancel {
 
 /// Fetches a whole track into memory. Blocks, so run it on a worker.
 pub fn fetch_all(url: &str, headers: &[(String, String)]) -> Result<Vec<u8>, String> {
-    fetch_all_with(url, headers, None)
+    fetch_whole(url, headers, Shared::default())
 }
 
 /// `fetch_all`, given up (an error) once `stop` is set.
@@ -1677,13 +1677,14 @@ fn fetch_whole(url: &str, headers: &[(String, String)], mut shared: Shared) -> R
     Ok(buffer.data)
 }
 
-/// `fetch_all`, telling `progress` the bytes so far and the whole size.
+/// `fetch_all_until`, telling `progress` the bytes so far and the whole size.
 pub fn fetch_all_with(
     url: &str,
     headers: &[(String, String)],
-    progress: Option<Box<dyn Fn(u64, u64) + Send + Sync>>,
+    progress: Box<dyn Fn(u64, u64) + Send + Sync>,
+    stop: Arc<AtomicBool>,
 ) -> Result<Vec<u8>, String> {
-    fetch_whole(url, headers, Shared { progress, ..Shared::default() })
+    fetch_whole(url, headers, Shared { progress: Some(progress), stop: Some(stop), ..Shared::default() })
 }
 
 /// A `Read + Seek` view over a download that is still running. Reads block

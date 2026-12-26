@@ -79,6 +79,11 @@ pub fn read(client: &Client) -> Result<(), String> {
     Ok(())
 }
 
+/// The liked songs last read on YouTube Music, the newest like first.
+pub(crate) fn liked_songs() -> Vec<Item> {
+    kept().liked.as_ref().map(|liked| liked.youtube.clone()).unwrap_or_default()
+}
+
 /// Reads them in the background, unless that is fresh. What it returns hears
 /// when they are read.
 pub fn read_ahead(client: &Client) -> Option<Receiver<()>> {

@@ -3,7 +3,7 @@
 //! `offline`.
 
 use crate::innertube::model::Item;
-use crate::offline::{self, Event};
+use crate::offline::{self, lists, smart, Event, Why};
 use std::rc::Rc;
 
 impl crate::App {
@@ -15,13 +15,16 @@ impl crate::App {
     fn download_event(self: &Rc<Self>, event: Event) {
         match event {
             Event::Progress(id) => self.show_download_progress(&id),
+            Event::Changed => self.downloads_changed(),
             Event::Finished {
                 item,
                 result,
                 n,
                 total,
+                quiet,
             } => {
                 match result {
+                    _ if quiet => {}
                     Ok(()) if total == 1 => self.toast_icon(crate::ToastIcon::Download, format!("Downloaded {}", item.title)),
                     Ok(()) if n + 1 == total => self.toast_icon(crate::ToastIcon::Download, format!("Downloaded {total} songs")),
                     Ok(()) => {}
@@ -37,8 +40,61 @@ impl crate::App {
     /// Downloads songs in the background. Songs already saved or on their
     /// way are skipped.
     pub fn download_items(self: &Rc<Self>, items: Vec<Item>) {
-        let fresh = offline::queue(self.resolver.clone(), &self.http, items);
-        match fresh.as_slice() {
+        let fresh = offline::queue(items, Why::Song);
+        self.on_their_way(&fresh);
+    }
+
+    /// Downloads an album or playlist whole, kept up to date from then on.
+    pub fn download_list(self: &Rc<Self>, item: Item) {
+        let (client, http) = (self.client.clone(), self.http.clone());
+        self.api.run(move || {
+            let result = lists::download(&client, &http, &item);
+            crate::on_ui(move |app| match result {
+                Ok(fresh) => app.on_their_way(&fresh),
+                Err(message) => app.toast_problem(message),
+            });
+        });
+    }
+
+    /// Lets go of a downloaded album or playlist, and of its songs nothing
+    /// else keeps.
+    pub fn remove_download_list(self: &Rc<Self>, page_id: String) {
+        self.disk.run(move || {
+            let text = match lists::forget(&page_id) {
+                0 => "Removed from downloads".to_string(),
+                1 => "Removed 1 song from downloads".into(),
+                n => format!("Removed {n} songs from downloads"),
+            };
+            crate::on_ui(move |app| {
+                app.toast_icon(crate::ToastIcon::Removed, text);
+                app.show_smart_downloads();
+            });
+        });
+    }
+
+    /// Downloads go on from last time, and the lists among them are kept up
+    /// to date.
+    pub fn begin_downloads(&self) {
+        if let Some(resolver) = self.resolver.clone() {
+            offline::begin(resolver, self.http.clone(), crate::music_video::metered);
+            lists::begin(&self.client, crate::music_video::metered);
+        }
+        self.show_smart_downloads();
+        self.ui.set_downloads_metered(!offline::wifi_only());
+    }
+
+    fn show_smart_downloads(&self) {
+        self.ui.set_smart_choice(smart::choice() as i32);
+        self.ui.set_smart_last(smart::last_choice() as i32);
+    }
+
+    pub fn set_smart_choice(self: &Rc<Self>, choice: i32) {
+        let client = self.client.clone();
+        self.api.run(move || smart::set_choice(&client, choice.max(0) as usize));
+    }
+
+    fn on_their_way(self: &Rc<Self>, fresh: &[Item]) {
+        match fresh {
             [] => self.toast("Already downloaded"),
             [one] => self.toast_icon(crate::ToastIcon::Download, format!("Downloading {}", one.title)),
             all => self.toast_icon(crate::ToastIcon::Download, format!("Downloading {} songs", all.len())),

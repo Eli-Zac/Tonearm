@@ -7,12 +7,13 @@
 //! again when it moves, as it polls `playback`.
 
 use crate::pages::{self, Item, Page};
+use crate::settings::{choices, Choices};
 use crate::{Tonearm, TonearmError};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 use tonearm_core::innertube;
-use tonearm_core::offline::{self, Event};
+use tonearm_core::offline::{self, lists, smart, Event, Held, Why};
 
 /// Bumped by every download event, so the app knows to look again.
 static VERSION: AtomicU64 = AtomicU64::new(1);
@@ -26,6 +27,11 @@ pub struct DownloadMarks {
     pub saved: Vec<String>,
     /// Being downloaded or waiting their turn, with how far (0 to 1).
     pub busy: Vec<DownloadProgress>,
+    /// The page ids of the playlists and albums downloaded whole.
+    pub lists: Vec<String>,
+    /// What those on their way are waiting for, such as "Waiting for
+    /// Wi-Fi". Empty while they come.
+    pub waiting: String,
     /// As `downloads_version` was when these were read.
     pub version: u64,
 }
@@ -49,10 +55,10 @@ fn note(text: String) {
 pub fn listen() {
     offline::listen(|event| {
         match event {
-            Event::Progress(_) => {}
+            Event::Progress(_) | Event::Changed | Event::Finished { quiet: true, .. } => {}
             // As the desktop's toasts: one for a single song, one for a
             // whole batch once its last song is in, and every failure.
-            Event::Finished { item, result, n, total } => match result {
+            Event::Finished { item, result, n, total, .. } => match result {
                 Ok(()) if total == 1 => note(format!("Downloaded {}", item.title)),
                 Ok(()) if n + 1 == total => note(format!("Downloaded {total} songs")),
                 Ok(()) => {}
@@ -67,13 +73,13 @@ fn changed() {
     VERSION.fetch_add(1, Ordering::SeqCst);
 }
 
-/// A download's cover is a file on the phone: its path, which the image
-/// loader reads as it is.
-fn local_art(mut item: Item) -> Item {
-    if let Some(path) = item.thumb.strip_prefix("file:") {
-        item.thumb = path.to_string();
+/// What to tell the user once these are on their way.
+fn on_their_way(fresh: &[innertube::model::Item]) -> String {
+    match fresh {
+        [] => "Already downloaded".into(),
+        [one] => format!("Downloading {}", one.title),
+        all => format!("Downloading {} songs", all.len()),
     }
-    item
 }
 
 #[uniffi::export]
@@ -93,7 +99,12 @@ impl Tonearm {
             .filter(|id| !offline::is_downloaded(id))
             .map(|id| DownloadProgress { progress: offline::progress(&id), video_id: id })
             .collect();
-        DownloadMarks { saved, busy, version }
+        let waiting = match offline::held() {
+            Some(Held::Wifi) => "Waiting for Wi-Fi",
+            Some(Held::Connection) => "Waiting for a connection",
+            None => "",
+        };
+        DownloadMarks { saved, busy, lists: lists::ids(), waiting: waiting.into(), version }
     }
 
     /// What finished or failed since last asked, to show the user.
@@ -105,26 +116,62 @@ impl Tonearm {
     /// way. Gives what to tell the user.
     pub fn download(&self, items: Vec<Item>) -> String {
         let items: Vec<_> = items.iter().map(pages::core_item).collect();
+        let fresh = offline::queue(items, Why::Song);
+        changed();
+        on_their_way(&fresh)
+    }
+
+    /// Downloads an album or playlist whole, kept up to date from then on.
+    /// Blocks on the network.
+    pub fn download_collection(&self, item: Item) -> Result<String, TonearmError> {
         let http = innertube::agent(Duration::from_secs(20));
-        let fresh = offline::queue(Some(self.resolver.clone()), &http, items);
-        if !fresh.is_empty() {
-            changed();
-        }
-        match fresh.as_slice() {
-            [] => "Already downloaded".into(),
-            [one] => format!("Downloading {}", one.title),
-            all => format!("Downloading {} songs", all.len()),
+        let fresh = lists::download(&self.client, &http, &pages::core_item(&item))?;
+        changed();
+        Ok(on_their_way(&fresh))
+    }
+
+    /// Lets go of the downloaded album or playlist with this page id, and
+    /// of its songs nothing else keeps. Blocks on the disk.
+    pub fn remove_download_list(&self, page_id: String) -> String {
+        match lists::forget(&page_id) {
+            0 => "Removed from downloads".into(),
+            1 => "Removed 1 song from downloads".into(),
+            n => format!("Removed {n} songs from downloads"),
         }
     }
 
-    /// An album's or playlist's menu "Download all": fetches its songs,
-    /// then downloads them. Blocks on the network.
-    pub fn download_collection(&self, item: Item) -> Result<String, TonearmError> {
-        let songs = tonearm_core::menu::collection_songs(&self.client, &pages::core_item(&item))?;
-        if songs.is_empty() {
-            return Err("There are no songs in it".to_string().into());
-        }
-        Ok(self.download(songs.iter().map(pages::item).collect()))
+    /// Stops every download still to come.
+    pub fn cancel_downloads(&self) {
+        lists::cancel_all();
+    }
+
+    /// Smart downloads: off, or how many songs.
+    pub fn smart_downloads_choices(&self) -> Choices {
+        choices(&smart::NAMES, smart::choice())
+    }
+
+    /// The choice turning them on brings back.
+    pub fn smart_downloads_last(&self) -> u32 {
+        smart::last_choice() as u32
+    }
+
+    /// Blocks: turned on, the songs are picked at once.
+    pub fn set_smart_downloads(&self, choice: u32) {
+        smart::set_choice(&self.client, choice as usize);
+    }
+
+    pub fn downloads_wifi_only(&self) -> bool {
+        offline::wifi_only()
+    }
+
+    pub fn set_downloads_wifi_only(&self, on: bool) {
+        offline::set_wifi_only(on);
+    }
+
+    /// Brings the downloaded lists up to date with the app closed. Blocks on
+    /// the network; what is new downloads after.
+    pub fn update_downloads(&self) {
+        lists::update(&self.client);
     }
 
     /// The name a song's menu "Save to file…" suggests: "Artist - Title.m4a".
@@ -187,14 +234,11 @@ impl Tonearm {
         }
     }
 
-    /// The Downloads page: every saved song, newest first, read from the
-    /// phone alone, so it opens with no connection.
+    /// The Downloads page: the downloaded playlists and albums, then every
+    /// saved song, newest first, read from the phone alone, so it opens with
+    /// no connection.
     pub fn downloads_page(&self) -> Page {
-        let mut page = pages::page(&offline::downloads_page());
-        for shelf in &mut page.shelves {
-            shelf.items = std::mem::take(&mut shelf.items).into_iter().map(local_art).collect();
-        }
-        page
+        pages::page(&offline::downloads_page())
     }
 
     /// How many songs are saved, and the room they take, such as

@@ -75,8 +75,10 @@ class AutoLibrary(private val core: Core) {
         }
         return when (val node = nodes[id] ?: tabOf(id)) {
             is TabNode -> if (node.tab == "downloads") {
-                val songs = core.downloadsPage().shelves.flatMap { it.items }.filter { it.videoId != null }
-                songs.mapIndexed { i, item -> playable(item, How.List, songs, i, null, LIST) }
+                val page = core.downloadsPage()
+                val (lists, rows) = page.shelves.partition { it.layout != ShelfLayout.LIST }
+                val songs = rows.flatMap { it.items }
+                pageChildren(page.copy(shelves = lists)) + songs.mapIndexed { i, item -> playable(item, How.List, songs, i, null, LIST) }
             } else if (node.tab == "home") {
                 // A running Party sits at the top of Home. Android Auto
                 // reads its tabs once per connection and shows four at

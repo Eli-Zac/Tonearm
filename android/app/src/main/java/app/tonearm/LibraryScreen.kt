@@ -158,13 +158,20 @@ fun LibraryScreen(
     }
     val onSpotify = shown == Shown.Spotify
     val onDownloads = shown == Shown.Downloads
-    // The Downloads chip's songs, read again as songs land or go.
-    val saved = LocalDownloads.current.saved
+    // The Downloads chip's playlists, albums and songs, read again as songs
+    // land or go.
+    val downloads = LocalDownloads.current
     var downloaded by remember { mutableStateOf<List<Item>?>(null) }
-    LaunchedEffect(onDownloads, saved) {
+    LaunchedEffect(onDownloads, downloads.saved, downloads.lists) {
         if (!onDownloads) return@LaunchedEffect
         downloaded = withContext(Dispatchers.IO) { core.downloadsPage() }
-            .shelves.flatMap { it.items }.filter { it.videoId != null }
+            .shelves.flatMap { it.items }
+    }
+    // Plays from a song, the downloads after it next, as the Downloads page
+    // does; a playlist or album opens.
+    fun openDownload(rows: List<Item>, item: Item) {
+        val songs = rows.filter { it.videoId != null }
+        if (item.videoId == null) actions.tap(item) else actions.playList(songs, songs.indexOf(item))
     }
     var spotify by remember { mutableStateOf(LibraryStore.spotify) }
     var spotifyError by remember { mutableStateOf<String?>(null) }
@@ -300,7 +307,7 @@ fun LibraryScreen(
                             item, Modifier.weight(1f),
                             onClick = {
                                 when {
-                                    onDownloads -> actions.playList(rows, rows.indexOf(item))
+                                    onDownloads -> openDownload(rows, item)
                                     onSpotify -> actions.open(item.browseId!!, null, item.title)
                                     else -> actions.tap(item)
                                 }
@@ -313,10 +320,8 @@ fun LibraryScreen(
             }
             else -> items(rows, key = { it.browseId ?: it.videoId ?: it.title }, contentType = { "row" }) { item ->
                 if (onDownloads) {
-                    // Plays from it, the downloads after it next, as the
-                    // Downloads page does.
-                    SwipeRow(onQueue = { actions.addToQueue(item) }) {
-                        ItemRow(item, playing = false, onClick = { actions.playList(rows, rows.indexOf(item)) }, onPlay = { actions.menu(item) })
+                    SwipeRow(onQueue = if (item.videoId != null) ({ actions.addToQueue(item) }) else null) {
+                        ItemRow(item, playing = false, onClick = { openDownload(rows, item) }, onPlay = { actions.menu(item) })
                     }
                 } else if (onSpotify) {
                     // Only to open: Quick access and the menu would offer

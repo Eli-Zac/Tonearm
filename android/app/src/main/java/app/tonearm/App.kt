@@ -704,6 +704,7 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
         override fun download(items: List<Item>) = downloadCall { core.download(items) }
         override fun downloadCollection(item: Item) = downloadCall { core.downloadCollection(item) }
         override fun removeDownloads(videoIds: List<String>) = downloadCall { core.removeDownloads(videoIds) }
+        override fun removeDownloadList(pageId: String) = downloadCall { core.removeDownloadList(pageId) }
     }
 
     // What a song's menu does, through the app.
@@ -801,7 +802,7 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
                 } else if (top?.id == LISTENING_ROUTE) {
                     ListeningScreen(core, actions) { stack.removeAt(stack.lastIndex) }
                 } else if (top?.id == DOWNLOADS_ROUTE) {
-                    DownloadsScreen(core, actions) { stack.removeAt(stack.lastIndex) }
+                    DownloadsScreen(core, actions, onOpenSettings = { stack.add(Route(it, null, "")) }) { stack.removeAt(stack.lastIndex) }
                 } else if (top != null) {
                     // Pages run up under the status bar, so an artist's
                     // banner reaches the top edge.

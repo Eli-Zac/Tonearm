@@ -28,6 +28,7 @@ class DownloadService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == CANCEL) tonearmCore.cancelDownloads()
         val notification = notification(0, 0f, "Getting ready")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
@@ -48,7 +49,8 @@ class DownloadService : Service() {
             if (version != seen) {
                 seen = version
                 val marks = core.downloadMarks()
-                if (marks.busy.isEmpty()) {
+                // Those waiting for Wi-Fi go on by themselves once it is there.
+                if (marks.busy.isEmpty() || marks.waiting.isNotEmpty()) {
                     stopForeground(STOP_FOREGROUND_REMOVE)
                     stopSelf()
                     return
@@ -76,6 +78,9 @@ class DownloadService : Service() {
             Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
+        val cancel = PendingIntent.getService(
+            this, 2, Intent(this, DownloadService::class.java).setAction(CANCEL), PendingIntent.FLAG_IMMUTABLE,
+        )
         // The whole batch's progress, the song on its way counted in part.
         val whole = if (total > 0) ((done + progress) / total * 1000).toInt() else 0
         return Notification.Builder(this, CHANNEL)
@@ -86,6 +91,7 @@ class DownloadService : Service() {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(open)
+            .addAction(Notification.Action.Builder(null, "Cancel", cancel).build())
             .build()
     }
 
@@ -97,6 +103,7 @@ class DownloadService : Service() {
     companion object {
         private const val ID = 2
         private const val CHANNEL = "downloads"
+        private const val CANCEL = "app.tonearm.CANCEL_DOWNLOADS"
 
         /** Starts holding the app up while downloads run. Called with the
          *  app on screen, which Android requires for a foreground start. */

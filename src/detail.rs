@@ -478,7 +478,8 @@ impl App {
         }
     }
 
-    /// The hero's download button: saves every song on the page.
+    /// The hero's download button: saves every song on the page, a list with
+    /// a page of its own kept up to date from then on.
     pub fn download_page(self: &Rc<Self>) {
         let missing: Vec<Item> = self
             .page_songs()
@@ -490,7 +491,10 @@ impl App {
             self.toast("Every song here is downloaded");
             return;
         }
-        self.download_items(missing);
+        match self.page_as_list() {
+            Some(list) => self.download_list(list),
+            None => self.download_items(missing),
+        }
         self.show_download_header();
     }
 }

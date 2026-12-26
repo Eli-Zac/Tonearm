@@ -57,6 +57,8 @@ pub enum MenuAction {
     Play,
     Shuffle,
     DownloadAll,
+    /// Lets go of the downloaded album or playlist with this page id.
+    RemoveDownloads { id: String },
     Library { playlist: String, save: bool },
     Follow { channel: String, follow: bool },
     /// Pins the album, artist or playlist to Quick access, or unpins it.
@@ -126,6 +128,7 @@ fn action(action: core::Action) -> MenuAction {
         core::Action::Play => MenuAction::Play,
         core::Action::Shuffle => MenuAction::Shuffle,
         core::Action::DownloadAll => MenuAction::DownloadAll,
+        core::Action::RemoveDownloads(id) => MenuAction::RemoveDownloads { id },
         core::Action::Library { playlist, save } => MenuAction::Library { playlist, save },
         core::Action::Follow { channel, follow } => MenuAction::Follow { channel, follow },
         core::Action::ShareTransition => MenuAction::ShareTransition,

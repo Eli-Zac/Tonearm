@@ -6,9 +6,14 @@
 //!   the next track in the queue, fetched ahead. Playing a track again starts
 //!   at once and needs no stream lookup or network. The oldest played go first once
 //!   the cache passes its size limit.
-//! - `downloads` holds the songs you chose to keep. They are never evicted,
-//!   carry their details and cover in `index.json`, and play with no
+//! - `downloads` holds the songs you chose to keep, by themselves or as part
+//!   of a list (`lists`), and those picked for you (`smart`). They are never
+//!   evicted, carry their details and cover in `index.json`, and play with no
 //!   connection at all. Their lyrics are beside them (`lyrics_saved`).
+
+pub mod lists;
+pub mod smart;
+mod waiting;
 
 use crate::hook::Hook;
 use crate::innertube::model::{Item, Kind, Page, Shelf};
@@ -17,8 +22,11 @@ use crate::resolver::Resolver;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+pub use waiting::{begin, cancel, connection_changed, held, queue, queued, queued_title, set_wifi_only, wifi_only, Held, Why};
 
 /// What the download queue tells the app. Sent from worker threads.
 pub enum Event {
@@ -30,7 +38,11 @@ pub enum Event {
         result: Result<(), String>,
         n: usize,
         total: usize,
+        /// Nobody asked for it just now: nothing to say.
+        quiet: bool,
     },
+    /// What is here, or on its way, is not what it was.
+    Changed,
 }
 
 static EVENTS: Hook<Event> = Hook::new();
@@ -57,6 +69,8 @@ struct Saved {
     seconds: f32,
     /// When it was downloaded, in Unix seconds.
     at: u64,
+    /// Downloaded by itself, so it stays whichever lists have it.
+    own: bool,
 }
 
 #[derive(Default)]
@@ -65,15 +79,11 @@ struct State {
     downloads: HashMap<String, Saved>,
     /// Being downloaded right now, or fetched into the cache ahead.
     busy: HashSet<String>,
-    /// Queued to download, or downloading: the songs `queue` took. Songs
-    /// fetched ahead into the cache are not among them.
-    /// Each with its title, for a notice of what is downloading.
-    saving: Vec<(String, String)>,
     /// How far each running download has got, from 0 to 1.
     progress: HashMap<String, f32>,
     cache_mb: Option<u64>,
     /// Songs being fetched ahead, each with what stops it.
-    ahead: HashMap<String, std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    ahead: HashMap<String, Arc<AtomicBool>>,
     /// Songs the player is streaming whole, to keep (`streaming`), each
     /// with how many streams of it are running.
     streaming: HashMap<String, usize>,
@@ -229,7 +239,7 @@ pub fn progress(video_id: &str) -> f32 {
 }
 
 pub fn is_downloading(video_id: &str) -> bool {
-    state().busy.contains(video_id)
+    waiting::is_queued(video_id) || state().busy.contains(video_id)
 }
 
 /// Whether a song's audio is on its way here: downloading, fetched ahead,
@@ -310,20 +320,6 @@ pub fn web_thumb(video_id: &str) -> Option<String> {
     thumb.starts_with("http").then(|| thumb.clone())
 }
 
-/// Songs queued to download or downloading, in the order asked.
-pub fn queued() -> Vec<String> {
-    state().saving.iter().map(|(id, _)| id.clone()).collect()
-}
-
-/// The title of a song queued to download.
-pub fn queued_title(video_id: &str) -> Option<String> {
-    state()
-        .saving
-        .iter()
-        .find(|(id, _)| id == video_id)
-        .map(|(_, title)| title.clone())
-}
-
 /// Downloaded songs, newest first.
 pub fn downloads() -> Vec<Item> {
     let state = state();
@@ -350,6 +346,15 @@ pub fn downloads() -> Vec<Item> {
 pub fn downloads_page() -> Page {
     let items = downloads();
     let count = items.len();
+    let cards = lists::cards();
+    let mut shelves = Vec::new();
+    if !cards.is_empty() {
+        shelves.push(Shelf { title: "Playlists and albums".into(), carousel: true, items: cards, ..Default::default() });
+    }
+    if !items.is_empty() {
+        let title = if shelves.is_empty() { "" } else { "Songs" };
+        shelves.push(Shelf { title: title.into(), items, ..Default::default() });
+    }
     Page {
         title: "Downloads".into(),
         subtitle: match count {
@@ -358,17 +363,7 @@ pub fn downloads_page() -> Page {
             n => format!("{n} songs"),
         },
         thumb: String::new(),
-        shelves: if items.is_empty() {
-            Vec::new()
-        } else {
-            vec![Shelf {
-                title: String::new(),
-                carousel: false,
-                items,
-                more: None,
-                ..Default::default()
-            }]
-        },
+        shelves,
         continuation: None,
         header: None,
         ..Default::default()
@@ -604,6 +599,8 @@ fn load_index(state: &mut State) {
                 item,
                 seconds: e["seconds"].as_f64().unwrap_or(0.0) as f32,
                 at: e["at"].as_u64().unwrap_or(0),
+                // Those from before lists were kept were all asked for.
+                own: e["own"].as_bool().unwrap_or(true),
             },
         );
     }
@@ -631,6 +628,7 @@ fn save_index(state: &State) {
                 "explicit": i.explicit,
                 "seconds": s.seconds,
                 "at": s.at,
+                "own": s.own,
             })
         })
         .collect();
@@ -719,7 +717,7 @@ pub fn save_to_file(
         None => {
             let resolver = resolver.ok_or("Playback is not set up yet")?;
             let stream = resolver.resolve(video_id)?;
-            let bytes = crate::audio::fetch_all_with(&stream.url, &stream.headers, None)?;
+            let bytes = crate::audio::fetch_all(&stream.url, &stream.headers)?;
             store_cache(video_id, &bytes);
             bytes
         }
@@ -754,12 +752,14 @@ fn tag(path: &std::path::Path, item: &Item, cover: Option<Vec<u8>>) -> Result<()
     tag.write_to_path(path).map_err(|e| e.to_string())
 }
 
-/// Downloads one song. Blocks, so run it on a worker. A cached copy is
-/// moved over instead of fetched again.
+/// Downloads one song, given up (an error) once `stop` is set. Blocks, so
+/// run it on a worker. A cached copy is moved over instead of fetched again.
 pub fn download(
-    resolver: Option<&dyn crate::resolver::Resolver>,
+    resolver: Option<&dyn Resolver>,
     http: &ureq::Agent,
     item: &Item,
+    why: Why,
+    stop: &Arc<AtomicBool>,
 ) -> Result<(), String> {
     let video_id = item.video_id.as_deref().ok_or("That is not a song")?;
     let target = download_file(video_id).ok_or("No local data folder")?;
@@ -797,7 +797,7 @@ pub fn download(
             }
         };
         let bytes =
-            crate::audio::fetch_all_with(&stream.url, &stream.headers, Some(Box::new(report)))?;
+            crate::audio::fetch_all_with(&stream.url, &stream.headers, Box::new(report), stop.clone())?;
         write_atomic(&target, &bytes).map_err(|e| format!("Could not save the song: {e}"))?;
         crate::analysis::submit(video_id, &bytes);
     }
@@ -811,10 +811,31 @@ pub fn download(
             item,
             seconds,
             at: now(),
+            own: why == Why::Song,
         },
     );
     save_index(&state);
     Ok(())
+}
+
+/// Those of `items` that are downloaded already. Asked for by themselves,
+/// they are kept for that from now on.
+fn take_as(items: &[Item], why: Why) -> HashSet<String> {
+    let mut state = state();
+    let mut saved = HashSet::new();
+    let mut changed = false;
+    for id in items.iter().filter_map(|item| item.video_id.as_deref()) {
+        let Some(song) = state.downloads.get_mut(id) else { continue };
+        if why == Why::Song && !song.own {
+            song.own = true;
+            changed = true;
+        }
+        saved.insert(id.to_string());
+    }
+    if changed {
+        save_index(&state);
+    }
+    saved
 }
 
 /// Albums with downloads saved before album tracks named their artist.
@@ -859,17 +880,28 @@ pub fn title_of(video_id: &str) -> Option<String> {
     state().downloads.get(video_id).map(|s| s.item.title.clone())
 }
 
-/// Deletes a download, its cover and its lyrics. Blocks on the disk.
+/// Deletes the download of a song the user no longer wants here, whichever
+/// lists have it. Blocks on the disk.
 pub fn remove(video_id: &str) {
-    let mut state = state();
-    if state.downloads.remove(video_id).is_none() {
-        return;
-    }
-    save_index(&state);
-    drop(state);
-    crate::lyrics_saved::forget(video_id);
-    if let Some(folder) = downloads_dir().filter(|_| safe(video_id)) {
-        delete_files(&folder, video_id);
+    lists::skip(video_id);
+    delete(&[video_id.to_string()]);
+}
+
+/// Deletes downloads with their covers and lyrics. Blocks on the disk.
+fn delete(video_ids: &[String]) {
+    let gone: Vec<&String> = {
+        let mut state = state();
+        let gone: Vec<&String> = video_ids.iter().filter(|id| state.downloads.remove(*id).is_some()).collect();
+        if !gone.is_empty() {
+            save_index(&state);
+        }
+        gone
+    };
+    for id in gone {
+        crate::lyrics_saved::forget(id);
+        if let Some(folder) = downloads_dir().filter(|_| safe(id)) {
+            delete_files(&folder, id);
+        }
     }
 }
 
@@ -878,66 +910,6 @@ fn delete_files(folder: &std::path::Path, video_id: &str) {
     for extension in [AUDIO, COVER, LYRICS] {
         let _ = std::fs::remove_file(folder.join(format!("{video_id}.{extension}")));
     }
-}
-
-/// One download at a time, in the order asked, so a whole album does not
-/// start forty stream lookups and downloads at once.
-fn workers() -> &'static Mutex<crate::pool::Pool> {
-    static POOL: OnceLock<Mutex<crate::pool::Pool>> = OnceLock::new();
-    POOL.get_or_init(|| Mutex::new(crate::pool::Pool::new("save", 1)))
-}
-
-// ------------------------------------------------------------------- queue
-
-/// Queues songs to download in the background. Songs already saved or on
-/// their way are skipped. Returns the songs queued; each one's result
-/// comes back as `Event::Finished`.
-pub fn queue(
-    resolver: Option<Arc<dyn Resolver>>,
-    http: &ureq::Agent,
-    items: Vec<Item>,
-) -> Vec<Item> {
-    let fresh: Vec<Item> = {
-        let mut state = state();
-        items
-            .into_iter()
-            .filter(|i| {
-                i.video_id.as_deref().is_some_and(|id| {
-                    safe(id) && !state.downloads.contains_key(id) && state.busy.insert(id.into())
-                })
-            })
-            .collect()
-    };
-    state().saving.extend(
-        fresh
-            .iter()
-            .filter_map(|i| Some((i.video_id.clone()?, i.title.clone()))),
-    );
-    let total = fresh.len();
-    for (n, item) in fresh.iter().cloned().enumerate() {
-        let resolver = resolver.clone();
-        let http = http.clone();
-        workers().lock().unwrap().run(move || {
-            let result = download(resolver.as_deref(), &http, &item);
-            let video_id = item.video_id.clone().unwrap_or_default();
-            {
-                let mut state = state();
-                state.busy.remove(&video_id);
-                state.progress.remove(&video_id);
-                state.saving.retain(|(id, _)| *id != video_id);
-            }
-            if result.is_ok() {
-                crate::lyrics_saved::want(&video_id, false);
-            }
-            EVENTS.emit(Event::Finished {
-                item,
-                result,
-                n,
-                total,
-            });
-        });
-    }
-    fresh
 }
 
 /// Fills in the artist of downloads saved without one, from their album
@@ -961,7 +933,7 @@ pub fn fetch_ahead(resolver: &dyn Resolver, video_id: &str) {
     if cache_limit_mb() == 0 || has_local(video_id) {
         return;
     }
-    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop = Arc::new(AtomicBool::new(false));
     {
         let mut state = state();
         if !state.busy.insert(video_id.to_string()) {

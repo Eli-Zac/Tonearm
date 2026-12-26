@@ -29,12 +29,11 @@ pub(crate) fn forget_own() {
     OWN.with(|own| own.borrow_mut().clear());
 }
 
-/// What to do with the songs of an album or playlist once they are fetched.
+/// How to play the songs of an album or playlist once they are fetched.
 #[derive(Clone, Copy)]
 pub enum Then {
     Play,
     Shuffle,
-    Download,
 }
 
 #[derive(Clone)]
@@ -46,6 +45,8 @@ pub enum Action {
     /// A song's radio.
     Radio(Item),
     ToggleDownload(Item),
+    DownloadAll(Item),
+    RemoveDownloads(String),
     /// Asks where, then saves the song as an audio file there.
     SaveToFile(Item),
     /// Has the song's Enhanced vocals made next.
@@ -361,7 +362,8 @@ impl App {
                 core_menu::Action::AddToPlaylist => Action::AddToPlaylist(item.clone()),
                 core_menu::Action::Play => Action::Collection(item.clone(), Then::Play),
                 core_menu::Action::Shuffle => Action::Collection(item.clone(), Then::Shuffle),
-                core_menu::Action::DownloadAll => Action::Collection(item.clone(), Then::Download),
+                core_menu::Action::DownloadAll => Action::DownloadAll(item.clone()),
+                core_menu::Action::RemoveDownloads(id) => Action::RemoveDownloads(id),
                 core_menu::Action::Library { playlist, save } => Action::Library(playlist, save, item.title.clone()),
                 core_menu::Action::Follow { channel, follow } => Action::Follow(channel, follow, item.title.clone()),
             };
@@ -495,6 +497,13 @@ impl App {
             }
             _ => None,
         }
+    }
+
+    /// The album or playlist the page is of, to download whole. None for
+    /// any other page, and Spotify's, whose songs are matched as they show.
+    pub(crate) fn page_as_list(&self) -> Option<Item> {
+        let item = self.page_pin(self.page.borrow().header.as_ref()?)?;
+        core_menu::is_collection(&item).then_some(item)
     }
 
     /// The menu of the page itself, from its hero.
@@ -675,6 +684,11 @@ impl App {
                 self.open_item(song);
             }
             Action::ToggleDownload(item) => self.toggle_download(item),
+            Action::DownloadAll(item) => {
+                self.toast(format!("Getting the songs of {}", item.title));
+                self.download_list(item);
+            }
+            Action::RemoveDownloads(id) => self.remove_download_list(id),
             Action::SaveToFile(item) => self.save_to_file(item),
             Action::Enhance(item) => self.enhance_picked(item),
             Action::Like(item) => {
@@ -898,11 +912,8 @@ impl App {
         }
     }
 
-    /// Fetches an album or playlist, then plays, shuffles or downloads it.
+    /// Fetches an album or playlist, then plays or shuffles it.
     fn collection(self: &Rc<Self>, item: Item, then: Then) {
-        if let Then::Download = then {
-            self.toast(format!("Getting the songs of {}", item.title));
-        }
         let from = PlayingFrom::item(&item);
         let client = self.client.clone();
         self.api.run(move || {
@@ -911,7 +922,6 @@ impl App {
                 Ok(songs) if !songs.is_empty() => match then {
                     Then::Play => app.set_queue_from(songs, 0, from),
                     Then::Shuffle => app.set_queue_from(shuffled(songs), 0, from),
-                    Then::Download => app.download_items(songs),
                 },
                 Ok(_) => app.toast("There are no songs in it"),
                 Err(message) => app.toast_problem(message),

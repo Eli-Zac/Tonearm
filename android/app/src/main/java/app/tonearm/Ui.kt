@@ -202,6 +202,8 @@ interface Actions {
     fun downloadCollection(item: Item) {}
     /** Deletes these songs' downloads. */
     fun removeDownloads(videoIds: List<String>) {}
+    /** Lets go of an album or playlist downloaded whole, by its page id. */
+    fun removeDownloadList(pageId: String) {}
     /** An album, artist or playlist page was opened from a card or row:
      *  the history remembers it for the profile. */
     fun opened(item: Item) {}
@@ -906,7 +908,7 @@ object DjFresh {
 
 /** A row of cards across, as a Home shelf of cards. */
 @Composable
-private fun CardRow(items: List<Item>, actions: Actions) {
+internal fun CardRow(items: List<Item>, actions: Actions) {
     LazyRow(
         contentPadding = PaddingValues(horizontal = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -1637,7 +1639,6 @@ fun PageHeader(
     header: Header,
     songs: List<Item>,
     actions: Actions,
-    complete: Boolean = true,
     canMix: Boolean = false,
     mixing: Boolean? = false,
     onMixToggle: (Boolean) -> Unit = {},
@@ -1758,17 +1759,16 @@ fun PageHeader(
                 }
             }
             // Download, after save, as Spotify has it: an album's or
-            // playlist's songs. A playlist still loading its rest is
-            // fetched whole first.
-            // Once every song is saved, a tap offers to delete them again.
+            // playlist's songs, kept up to date from then on.
+            // Once it is, a tap offers to delete them again.
             if (!header.banner && spotify == null) {
                 val downloads = LocalDownloads.current
                 var removing by remember { mutableStateOf(false) }
+                val kept = pageId?.takeIf { it in downloads.lists }
                 HeaderDownload(songs) {
-                    val ids = songs.mapNotNull { it.videoId }
                     when {
-                        ids.all { it in downloads.saved } -> removing = true
-                        !complete && header.playlistId != null -> actions.downloadCollection(header.asItem(saved))
+                        kept != null || songs.all { it.videoId == null || downloads.isSaved(it.videoId) } -> removing = true
+                        pageId != null -> actions.downloadCollection(header.asItem(saved, pageId, pageParams))
                         else -> actions.download(songs)
                     }
                 }
@@ -1776,12 +1776,13 @@ fun PageHeader(
                     val count = songs.count { downloads.isSaved(it.videoId) }
                     ConfirmDialog(
                         title = "Remove downloads?",
-                        text = "${if (count == 1) "1 song" else "$count songs"} from ${header.title} will be deleted from this phone.",
+                        text = if (kept != null) "${header.title} will no longer be saved on this phone. Songs you downloaded by themselves stay."
+                        else "${if (count == 1) "1 song" else "$count songs"} from ${header.title} will be deleted from this phone.",
                         confirm = "Remove",
                         onDismiss = { removing = false },
                     ) {
                         removing = false
-                        actions.removeDownloads(songs.mapNotNull { it.videoId })
+                        if (kept != null) actions.removeDownloadList(kept) else actions.removeDownloads(songs.mapNotNull { it.videoId })
                     }
                 }
             }
@@ -3392,7 +3393,6 @@ private fun PageViewBody(
                             h,
                             shown.songs(),
                             actions,
-                            complete = shown.continuation == null,
                             canMix = canMix,
                             mixing = mixing,
                             onMixToggle = { on ->

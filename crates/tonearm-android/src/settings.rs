@@ -40,7 +40,7 @@ pub fn mesh_backdrop() -> bool {
     mesh
 }
 
-fn choices(names: &[&str], selected: usize) -> Choices {
+pub(crate) fn choices(names: &[&str], selected: usize) -> Choices {
     Choices {
         names: names.iter().map(|n| n.to_string()).collect(),
         selected: selected.min(names.len().saturating_sub(1)) as u32,
@@ -230,9 +230,13 @@ impl Tonearm {
     /// music video that wouldn't show plays as its song.
     pub fn set_metered(&self, metered: bool) {
         tonearm_core::song_version::set_metered(metered);
-        // Only once the connection is known, so older downloads' lyrics
-        // never come over mobile data.
-        tonearm_core::lyrics_saved::begin(&self.client, tonearm_core::song_version::metered);
+        offline::connection_changed();
+        // Only once the connection is known, so nothing that waits for Wi-Fi
+        // ever comes over mobile data.
+        let metered = tonearm_core::song_version::metered;
+        offline::begin(self.resolver.clone(), innertube::agent(std::time::Duration::from_secs(20)), metered);
+        offline::lists::begin(&self.client, metered);
+        tonearm_core::lyrics_saved::begin(&self.client, metered);
     }
 
     /// A music video's picture alone (no sound), to show in step with the

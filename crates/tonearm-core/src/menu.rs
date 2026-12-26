@@ -94,6 +94,8 @@ pub enum Action {
     Play,
     Shuffle,
     DownloadAll,
+    /// Lets go of the downloaded list with this page id (`offline::lists`).
+    RemoveDownloads(String),
     /// Saves an album or playlist to the library, or takes it out.
     Library { playlist: String, save: bool },
     /// Follows an artist's channel, or stops.
@@ -226,8 +228,12 @@ pub fn lines(item: &Item, context: &Context) -> Vec<Line> {
     } else if is_collection(item) {
         line("Play", Icon::Play, Action::Play);
         line("Shuffle", Icon::Shuffle, Action::Shuffle);
-        if context.downloads {
-            line("Download all", Icon::Download, Action::DownloadAll);
+        let kept = offline::lists::id_of(item).filter(|id| offline::lists::is_kept(id));
+        match kept.filter(|_| context.downloads) {
+            Some(id) if id == offline::smart::ID => line("Turn off smart downloads", Icon::Trash, Action::RemoveDownloads(id)),
+            Some(id) => line("Remove downloads", Icon::Trash, Action::RemoveDownloads(id)),
+            None if context.downloads => line("Download all", Icon::Download, Action::DownloadAll),
+            None => {}
         }
         // An album's artists. A playlist's "artist" is only whoever made
         // it, so it offers none.
@@ -323,7 +329,7 @@ pub fn songs_of(page: &Page) -> Vec<Item> {
 pub fn card_songs(client: &Client, item: &Item) -> Result<Vec<Item>, String> {
     // Through `upcoming`, which knows the pages of releases not out yet:
     // YouTube Music answers 400 to their ids.
-    let page_songs = |browse: &str| crate::upcoming::browse(client, browse, item.params.as_deref()).map(|page| songs_of(&page));
+    let page_songs = |browse: &str| offline::lists::browse(client, browse, item.params.as_deref()).map(|page| songs_of(&page));
     match (&item.playlist_id, &item.browse_id) {
         (Some(playlist), browse) => match client.queue(None, Some(playlist)) {
             Ok((items, _)) if !items.is_empty() => Ok(items),
@@ -368,27 +374,26 @@ mod card_tests {
 /// Shuffle. Blocks.
 pub fn collection_songs(client: &Client, item: &Item) -> Result<Vec<Item>, String> {
     if let Some(id) = &item.browse_id {
-        // An upcoming release has a page of its own here, not on YouTube Music.
-        let page = if id.starts_with(crate::upcoming::PREFIX) {
-            crate::upcoming::page(client, id)?
-        } else {
-            client.browse(id, item.params.as_deref())?
-        };
-        let mut songs = songs_of(&page);
-        // A long playlist comes in pages. Fetch them all, within reason.
-        let mut token = page.continuation;
-        for _ in 0..40 {
-            let Some(t) = token.take() else { break };
-            let more = client.more(&t)?;
-            songs.extend(songs_of(&more));
-            token = more.continuation;
-        }
-        Ok(songs)
+        every_song(client, &offline::lists::browse(client, id, item.params.as_deref())?)
     } else if let Some(list) = &item.playlist_id {
         Ok(client.queue(None, Some(list))?.0)
     } else {
         Err("Nothing to play".into())
     }
+}
+
+/// The songs of a page and of those it runs on into, as a long playlist
+/// comes in several: all of them, within reason. Blocks.
+pub fn every_song(client: &Client, page: &Page) -> Result<Vec<Item>, String> {
+    let mut songs = songs_of(page);
+    let mut token = page.continuation.clone();
+    for _ in 0..40 {
+        let Some(t) = token.take() else { break };
+        let more = client.more(&t)?;
+        songs.extend(songs_of(&more));
+        token = more.continuation;
+    }
+    Ok(songs)
 }
 
 /// An artist's shuffle or radio, as their page offers it, or the songs on

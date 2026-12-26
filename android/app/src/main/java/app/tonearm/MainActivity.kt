@@ -69,6 +69,7 @@ class MainActivity : ComponentActivity() {
         // Only a screen the user opened picks up what played elsewhere.
         if (savedInstanceState == null) core.checkPlayedElsewhere()
         Connection.start(applicationContext)
+        DownloadsJob.schedule(applicationContext)
         // Light status bar icons on the dark background.
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),

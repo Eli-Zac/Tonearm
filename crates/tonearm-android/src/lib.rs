@@ -628,7 +628,7 @@ impl Tonearm {
         let is_artist = id.starts_with("UC") && params.is_none() && self.client.signed_in();
         let reading_liked = is_artist.then(|| liked_by::read_ahead(&self.client)).flatten();
         // With an artist's next release, and its own page.
-        let page = tonearm_core::upcoming::browse(&self.client, &id, params.as_deref())?;
+        let page = tonearm_core::offline::lists::browse(&self.client, &id, params.as_deref())?;
         // What Quick access and the history kept of this page takes its
         // name, cover and song count as they are now. Home reads Quick
         // access again when it is shown.

@@ -37,6 +37,10 @@ const val DOWNLOADS_ROUTE = "tonearm:downloads"
 data class DownloadState(
     val saved: Set<String> = emptySet(),
     val busy: Map<String, Float> = emptyMap(),
+    /** The page ids of the playlists and albums downloaded whole. */
+    val lists: Set<String> = emptySet(),
+    /** What those on their way wait for, "Waiting for Wi-Fi" say, or empty. */
+    val waiting: String = "",
     /** The core's download version these were read at. */
     val version: ULong = 0u,
 ) {
@@ -58,7 +62,7 @@ fun rememberDownloads(core: Core, onNote: (String) -> Unit): DownloadState {
     val note by rememberUpdatedState(onNote)
     val context = androidx.compose.ui.platform.LocalContext.current
     // Downloads under way hold the app up, so they finish with it closed.
-    val downloading = state.busy.isNotEmpty()
+    val downloading = state.busy.isNotEmpty() && state.waiting.isEmpty()
     LaunchedEffect(downloading) { if (downloading) DownloadService.start(context) }
     LaunchedEffect(core) {
         var seen = 0uL
@@ -66,7 +70,10 @@ fun rememberDownloads(core: Core, onNote: (String) -> Unit): DownloadState {
             if (core.downloadsVersion() != seen) {
                 val (marks, notes) = withContext(Dispatchers.IO) { core.downloadMarks() to core.takeDownloadNotes() }
                 seen = marks.version
-                state = DownloadState(marks.saved.toSet(), marks.busy.associate { it.videoId to it.progress }, marks.version)
+                state = DownloadState(
+                    marks.saved.toSet(), marks.busy.associate { it.videoId to it.progress },
+                    marks.lists.toSet(), marks.waiting, marks.version,
+                )
                 // A batch says one thing when it ends; the latest is enough.
                 notes.lastOrNull()?.let { note(it) }
             }
@@ -156,23 +163,35 @@ fun DownloadsTile(size: Dp, shape: Shape = Tonearm.artShape(size)) {
 }
 
 /**
- * The Downloads page, as the desktop's: every song saved on the phone,
- * newest first, as a playlist. Read from the phone alone, so it opens and
- * plays with no connection. Shuffle and the round play button as on any
- * page; a long press offers "Remove download".
+ * The Downloads page, as the desktop's: the playlists and albums downloaded
+ * whole, then every song saved on the phone, newest first, as a playlist.
+ * Read from the phone alone, so it opens and plays with no connection.
+ * Shuffle and the round play button as on any page; a long press offers
+ * "Remove download".
  */
 @Composable
-fun DownloadsScreen(core: Core, actions: Actions, onBack: () -> Unit) {
+fun DownloadsScreen(core: Core, actions: Actions, onOpenSettings: (String) -> Unit, onBack: () -> Unit) {
     val downloads = LocalDownloads.current
     // Read again as songs land or go; the list keeps its place meanwhile.
     var songs by remember { mutableStateOf<List<Item>?>(null) }
+    var lists by remember { mutableStateOf<List<Item>>(emptyList()) }
     var summary by remember { mutableStateOf("") }
+    val smart = remember { core.smartDownloadsChoices() }
     // A row swiped left: its download, asked about first.
     var removing by remember { mutableStateOf<Item?>(null) }
-    LaunchedEffect(downloads.saved) {
+    LaunchedEffect(downloads.saved, downloads.lists) {
         val (page, line) = withContext(Dispatchers.IO) { core.downloadsPage() to core.downloadsSummary() }
-        songs = page.shelves.flatMap { it.items }.filter { it.videoId != null }
+        val (single, whole) = page.shelves.flatMap { it.items }.partition { it.videoId != null }
+        songs = single
+        lists = whole
         summary = line
+    }
+    // Under the title: what is on its way, else what is here.
+    val coming = downloads.busy.size
+    val line = when {
+        coming == 0 -> summary
+        downloads.waiting.isNotEmpty() -> "${downloads.waiting} • $coming to go"
+        else -> "Downloading • $coming to go"
     }
     Box(Modifier.fillMaxSize()) {
         val list = songs
@@ -187,7 +206,7 @@ fun DownloadsScreen(core: Core, actions: Actions, onBack: () -> Unit) {
                         DownloadsTile(112.dp)
                         Column(Modifier.weight(1f).padding(start = 16.dp)) {
                             Title("Downloads", size = 30.sp, weight = FontWeight.ExtraBold)
-                            Dim(summary.ifEmpty { " " }, 14.sp, modifier = Modifier.padding(top = 4.dp))
+                            Dim(line.ifEmpty { " " }, 14.sp, modifier = Modifier.padding(top = 4.dp))
                         }
                     }
                     // As every page's row: shuffle and the round play button
@@ -204,7 +223,20 @@ fun DownloadsScreen(core: Core, actions: Actions, onBack: () -> Unit) {
                             RoundButton(Icons.play, accent = true, size = 56.dp) { actions.playList(list, 0, all = true) }
                         }
                     }
+                    Box(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp)) {
+                        SubpageRow(
+                            "Smart downloads",
+                            if (smart.selected == 0u) "Off • Your music, ready without a connection"
+                            else "On • Up to ${smart.names[smart.selected.toInt()]}, picked each day",
+                            icon = Icons.sparkle,
+                        ) { onOpenSettings(SettingsPages.downloads) }
+                    }
                 }
+            }
+            if (lists.isNotEmpty()) item(contentType = "lists") {
+                SectionHeader("Playlists and albums", onShowAll = null)
+                CardRow(lists, actions)
+                SectionHeader("Songs", onShowAll = null)
             }
             when {
                 list == null -> items(6) { RowSkeleton(it) }

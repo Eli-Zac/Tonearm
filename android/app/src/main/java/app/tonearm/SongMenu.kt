@@ -327,6 +327,7 @@ private fun Entries(
             is MenuAction.Enhance -> host.run { core.enhanceVocals(item) }
             // Its songs are fetched first, which takes a moment.
             is MenuAction.DownloadAll -> host.run { core.downloadCollection(item) }
+            is MenuAction.RemoveDownloads -> host.run { core.removeDownloadList(action.id) }
             is MenuAction.AddToPlaylist -> {}
             // The clip is made and sent first, which takes a few seconds.
             is MenuAction.ShareTransition -> host.run {

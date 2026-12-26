@@ -122,6 +122,7 @@ object SettingsPages {
     const val soundSync = "tonearm:settings/sound-sync"
     const val equaliser = "tonearm:settings/equaliser"
     const val customization = "tonearm:settings/customization"
+    const val downloads = "tonearm:settings/downloads"
     const val storage = "tonearm:settings/storage"
     const val waiting = "tonearm:settings/waiting"
     const val stealth = "tonearm:settings/stealth"
@@ -173,6 +174,7 @@ fun SettingsScreen(
                 SettingsPages.soundSync -> "Sound sync"
                 SettingsPages.equaliser -> "Equaliser"
                 SettingsPages.customization -> "Customization"
+                SettingsPages.downloads -> "Downloads"
                 SettingsPages.storage -> "Storage and history"
                 SettingsPages.waiting -> "Waiting to send"
                 SettingsPages.stealth -> "Stealth mode"
@@ -194,6 +196,7 @@ fun SettingsScreen(
                 SettingsPages.soundSync -> SoundSyncPage()
                 SettingsPages.equaliser -> EqualiserPage()
                 SettingsPages.customization -> CustomizationPage(core)
+                SettingsPages.downloads -> DownloadsPage(core)
                 SettingsPages.storage -> StoragePage(core, onOpen, onToast)
                 SettingsPages.waiting -> WaitingPage(core, onToast)
                 SettingsPages.stealth -> StealthPage(core, onToast)
@@ -417,7 +420,10 @@ private fun RootPage(core: Core, onOpen: (String) -> Unit) {
     SettingsPageRow(title = "Customization", icon = Icons.sparkle) {
         onOpen(SettingsPages.customization)
     }
-    SettingsPageRow(title = "Storage and history", icon = Icons.download) {
+    SettingsPageRow(title = "Downloads", icon = Icons.download) {
+        onOpen(SettingsPages.downloads)
+    }
+    SettingsPageRow(title = "Storage and history", icon = Icons.clock) {
         onOpen(SettingsPages.storage)
     }
     SettingsPageRow(title = "Stealth mode", logo = R.drawable.ic_stealth) {
@@ -710,16 +716,6 @@ private fun PlaybackPageRest(core: Core) {
     }
     Card {
         ChoiceSetting(
-            "Download quality",
-            "The quality songs download at, on any connection. A song already in the cache at that quality or better is kept rather than fetched again.",
-            remember(Prefs.version) { core.downloadQualityChoices() },
-            Modifier.padding(20.dp),
-        ) {
-            core.setDownloadQuality(it.toUInt())
-        }
-    }
-    Card {
-        ChoiceSetting(
             "Volume levelling",
             "Plays every song at about the same loudness, using YouTube's own measure of each one. Loud also lifts quiet songs a little.",
             remember(Prefs.version) { core.levellingChoices() },
@@ -882,6 +878,45 @@ private fun SettingsHeading(title: String, about: String? = null) {
 @Composable
 internal fun SettingsDivider() {
     Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp).height(1.dp).background(Color(0x0FFFFFFF)))
+}
+
+/** Which songs download by themselves, over what, and how good. */
+@Composable
+private fun DownloadsPage(core: Core) {
+    Card {
+        SwitchedSlider(
+            "Smart downloads",
+            remember { core.smartDownloadsChoices() },
+            remembered = remember { core.smartDownloadsLast().toInt() },
+            Modifier.padding(20.dp),
+            subtitle = "Keeps the songs you play most and like on this phone, picked again each day over Wi-Fi. They never take the place of songs you downloaded yourself.",
+        ) {
+            // On past leaving the page: the songs are picked over the network.
+            Prefs.scope.launch { core.setSmartDownloads(it.toUInt()) }
+        }
+    }
+    Card {
+        var metered by remember { mutableStateOf(!core.downloadsWifiOnly()) }
+        SwitchSetting(
+            "Download on mobile data",
+            metered,
+            Modifier.padding(20.dp),
+            subtitle = "Off, downloads wait for Wi-Fi. Smart downloads, and new songs in playlists you have downloaded, always do.",
+        ) {
+            metered = it
+            core.setDownloadsWifiOnly(!it)
+        }
+    }
+    Card {
+        ChoiceSetting(
+            "Download quality",
+            "The quality songs download at, on any connection. A song already in the cache at that quality or better is kept rather than fetched again.",
+            remember(Prefs.version) { core.downloadQualityChoices() },
+            Modifier.padding(20.dp),
+        ) {
+            core.setDownloadQuality(it.toUInt())
+        }
+    }
 }
 
 @Composable
@@ -1559,6 +1594,7 @@ private fun SwitchedSlider(
     choices: Choices,
     remembered: Int,
     modifier: Modifier = Modifier,
+    subtitle: String? = null,
     onPick: (Int) -> Unit,
 ) {
     var selected by remember(choices) { mutableIntStateOf(choices.selected.toInt()) }
@@ -1571,7 +1607,7 @@ private fun SwitchedSlider(
         onPick(i)
     }
     Column(modifier) {
-        SwitchSetting(title, selected > 0) { pick(if (it) last else 0) }
+        SwitchSetting(title, selected > 0, subtitle = subtitle) { pick(if (it) last else 0) }
         AnimatedVisibility(selected > 0) {
             StepSlider(choices.names.drop(1), (if (selected > 0) selected else last) - 1, Modifier.padding(top = 4.dp)) {
                 pick(it + 1)
