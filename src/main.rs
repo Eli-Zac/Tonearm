@@ -88,7 +88,7 @@ use tonearm_core::settings::{
 };
 use tonearm_core::{
     analysis, animated_art, audio, cast, decode, history, home, innertube, library, lyrics, mix, next_song,
-    offline, pool, quick_access, releases, resolver, search_results, season, services, session, spotify,
+    offline, pool, quick_access, releases, resolver, search_results, season, services, session, spotify, spotify_token,
     store, suggest, syncing, transition,
 };
 

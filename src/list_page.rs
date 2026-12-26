@@ -3,12 +3,13 @@
 //! sorts and views. Also the header's chips on a playlist of the user's own,
 //! and an artist page's column of the listener's own.
 
-use crate::innertube::model::PageKind;
+use crate::innertube::model::{Item, PageKind};
 use tonearm_core::liked_by;
 use crate::{on_ui, App, ArtistAside, PageState, Place};
 use slint::{ComponentHandle, Model};
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::rc::Rc;
+use std::time::Duration;
 
 thread_local! {
     /// Spotify likes of the artist on the page are being looked for on
