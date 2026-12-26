@@ -101,7 +101,10 @@ impl Tonearm {
         }
         self.track_listening(generation, playing, duration);
         self.cast_now_playing();
-        if playing && !self.loading.load(Ordering::SeqCst) {
+        // Loading, the last song still plays, not the queue's.
+        let playing = playing && !self.loading.load(Ordering::SeqCst);
+        self.put_back.lock().unwrap().tick(playing, std::time::Instant::now());
+        if playing {
             self.crossfade_check(generation, duration);
         }
     }

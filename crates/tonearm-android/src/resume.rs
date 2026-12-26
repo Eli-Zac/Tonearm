@@ -16,6 +16,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 use tonearm_core::innertube::model::{Item, Kind};
+use tonearm_core::queue::Queue;
 use tonearm_core::session::Session;
 use tonearm_core::{audio, store};
 
@@ -65,23 +66,28 @@ impl Tonearm {
         let ms = (saved.position.max(0.0) * 1000.0) as u64;
         let length = (crate::lyrics::seconds_of(&current.duration) * 1000.0) as u64;
         let ms = if length > 0 && ms + NEAR_END_MS > length { 0 } else { ms };
+        let mut queue = Queue::default();
+        queue.restore(songs, start, saved.shuffle);
+        queue.count_queued(saved.queued);
+        queue.repeat = saved.repeat;
+        if saved.from == tonearm_core::dj::live::ID {
+            queue.resume_dj();
+        }
+        self.apply_queue(queue, ms, Some(saved.from).filter(|f| !f.is_empty()), saved.mix);
+    }
+
+    /// Puts `queue` in the player, paused `ms` into its song, in place of
+    /// what was there. `from` is its playlist, `mix` whether it mixed.
+    pub(crate) fn apply_queue(&self, queue: Queue<Song>, ms: u64, from: Option<String>, mix: bool) {
+        let Some(current) = queue.current().map(|s| s.video_id.clone()) else { return };
         self.stop_spotify_filling();
         self.drop_playing_from(false);
-        {
-            let mut queue = self.queue.lock().unwrap();
-            queue.restore(songs, start, saved.shuffle);
-            queue.count_queued(saved.queued);
-            queue.repeat = saved.repeat;
-            if saved.from == tonearm_core::dj::live::ID {
-                queue.resume_dj();
-            }
-        }
+        *self.queue.lock().unwrap() = queue;
         self.desk.lock().unwrap().start();
-        *self.resume_at.lock().unwrap() = Some((current.video_id, ms));
+        *self.resume_at.lock().unwrap() = Some((current, ms));
         // Still a mix if it was one, after a restart or a move from another
         // device: mixing as the playlist says now, else as saved.
-        let from = Some(saved.from.clone()).filter(|f| !f.is_empty());
-        let mixed = from.as_ref().is_some_and(|id| tonearm_core::dj::mixed_playlists().contains(id)) || saved.mix;
+        let mixed = from.as_ref().is_some_and(|id| tonearm_core::dj::mixed_playlists().contains(id)) || mix;
         *self.playlist_origin.lock().unwrap() = from;
         self.mix_mode.store(mixed, Ordering::SeqCst);
         self.preview_mix.lock().unwrap().take();
@@ -121,15 +127,10 @@ impl Tonearm {
         }
     }
 
-    /// The queue, the song and the place in it now, as saved or handed to
-    /// another device. `state` is the engine's. None with nothing queued.
-    pub(crate) fn session_now(&self, state: u32) -> Option<Session> {
-        // While an editor preview plays its pair alone, the queue set aside
-        // is the one to save or hand over, not the pair.
-        if let Some(held) = self.held.lock().unwrap().as_ref() {
-            return Some(held.session.clone());
-        }
-        let position_ms = match self.waiting() {
+    /// Where in its song the queue here is, in milliseconds. `state` is the
+    /// engine's.
+    pub(crate) fn place_ms(&self, state: u32) -> u64 {
+        match self.waiting() {
             Some((_, ms)) => ms,
             None if !self.loading.load(Ordering::SeqCst)
                 && matches!(state, audio::PLAYING | audio::PAUSED)
@@ -138,7 +139,18 @@ impl Tonearm {
                 self.audio.status.position_ms.load(Ordering::SeqCst)
             }
             None => 0,
-        };
+        }
+    }
+
+    /// The queue, the song and the place in it now, as saved or handed to
+    /// another device. `state` is the engine's. None with nothing queued.
+    pub(crate) fn session_now(&self, state: u32) -> Option<Session> {
+        // While an editor preview plays its pair alone, the queue set aside
+        // is the one to save or hand over, not the pair.
+        if let Some(held) = self.held.lock().unwrap().as_ref() {
+            return Some(held.session.clone());
+        }
+        let position_ms = self.place_ms(state);
         let status = &self.audio.status;
         let measured = (status.generation.load(Ordering::SeqCst) == self.generation.load(Ordering::SeqCst))
             .then(|| status.duration_ms.load(Ordering::SeqCst))

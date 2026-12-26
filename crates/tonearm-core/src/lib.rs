@@ -78,6 +78,7 @@ pub mod now_panel;
 pub mod play_status;
 pub mod playing_from;
 pub mod pool;
+pub mod put_back;
 pub mod queue;
 pub mod queue_log;
 pub mod quick_access;

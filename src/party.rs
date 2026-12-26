@@ -70,10 +70,10 @@ impl Here {
 pub(crate) struct Own {
     /// The whole queue as it was: songs, place, shuffle's old order and
     /// the songs queued by hand.
-    queue: tonearm_core::queue::Queue<Item>,
+    pub(crate) queue: tonearm_core::queue::Queue<Item>,
     /// Where in its song, in seconds.
-    position: f32,
-    playing_from: crate::PlayingFrom,
+    pub(crate) position: f32,
+    pub(crate) playing_from: crate::PlayingFrom,
 }
 
 impl Own {

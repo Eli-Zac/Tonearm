@@ -8,7 +8,7 @@ use tonearm_core::transition::{self, Settings};
 /// its two songs alone, and whether it was playing.
 pub(crate) struct Held {
     pub(crate) session: tonearm_core::session::Session,
-    playing: bool,
+    pub(crate) playing: bool,
 }
 
 /// Tempo, key and transition label shown under a song in mix mode.
@@ -852,14 +852,7 @@ impl Tonearm {
         if self.held.lock().unwrap().is_none() {
             return None;
         }
-        {
-            // A song of the pair still being found must not start after.
-            let _turn = self.turn.lock().unwrap();
-            self.new_request();
-            self.seek_hold.clear();
-            self.audio.stop();
-            self.loading.store(false, Ordering::SeqCst);
-        }
+        self.silence();
         // Locked until the queue is back: till then the player has the
         // preview's pair, which the Party's votes must not go by, and a song
         // added now waits to go in the queue itself (see `with_own_queue`).
@@ -867,6 +860,16 @@ impl Tonearm {
         let Held { session, playing } = held.take()?;
         self.apply_session(session);
         Some(playing)
+    }
+
+    /// Stops the sound for another queue to come in. A song still being found
+    /// doesn't start after.
+    pub(crate) fn silence(&self) {
+        let _turn = self.turn.lock().unwrap();
+        self.new_request();
+        self.seek_hold.clear();
+        self.audio.stop();
+        self.loading.store(false, Ordering::SeqCst);
     }
 
     /// Sets the queue aside for a preview of the pair alone.
