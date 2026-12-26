@@ -38,6 +38,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.relocation.bringIntoViewRequester
@@ -1472,8 +1474,9 @@ private fun AccountRow(
     }
 }
 
+/** `focus` has it ready to type in as it comes up. */
 @Composable
-internal fun Field(value: String, onChange: (String) -> Unit, placeholder: String, secret: Boolean = false) {
+internal fun Field(value: String, onChange: (String) -> Unit, placeholder: String, secret: Boolean = false, focus: Boolean = false) {
     var focused by remember { mutableStateOf(false) }
     // While focused, the whole pill (and a little room round it) is kept
     // in view, asked again as the keyboard slides up, so it ends clear of
@@ -1503,7 +1506,9 @@ internal fun Field(value: String, onChange: (String) -> Unit, placeholder: Strin
         if (value.isEmpty()) Dim(placeholder, 14.sp)
         val state = rememberFieldText(value, onChange)
         val style = TextStyle(color = Tonearm.text, fontFamily = Tonearm.font, fontSize = 14.sp)
-        val field = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused }
+        val typing = remember { FocusRequester() }
+        if (focus) LaunchedEffect(Unit) { typing.requestFocus() }
+        val field = Modifier.fillMaxWidth().focusRequester(typing).onFocusChanged { focused = it.isFocused }
         if (secret) {
             androidx.compose.foundation.text.BasicSecureTextField(
                 state, field, textStyle = style, cursorBrush = SolidColor(Tonearm.accent),

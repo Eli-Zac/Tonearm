@@ -38,7 +38,7 @@ fun SleepLengthSheet(hint: String, onCancel: () -> Unit, onStart: (String) -> Un
     SheetFrame {
         Column(Modifier.padding(horizontal = 20.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Title("Custom length", size = 20.sp, weight = FontWeight.Bold)
-            Field(typed, { typed = it }, hint)
+            Field(typed, { typed = it }, hint, focus = true)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
                 PillButton("Cancel", onClick = onCancel)
                 PillButton("Start", primary = true) { onStart(typed) }
