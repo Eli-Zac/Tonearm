@@ -13,7 +13,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -43,15 +42,10 @@ fun SleepLengthSheet(onCancel: () -> Unit, onStart: (Int) -> Unit) {
     SheetFrame {
         Column(Modifier.padding(horizontal = 20.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Title("Custom length", size = 20.sp, weight = FontWeight.Bold)
-            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Box(Modifier.fillMaxWidth().height(WheelRow).clip(Tonearm.fieldShape).background(Color(0x10FFFFFF)))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    NumberWheel("Hours", 12, hours, { hours = it }, Modifier.width(72.dp))
-                    Dim("h", 16.sp)
-                    Spacer(Modifier.width(24.dp))
-                    NumberWheel("Minutes", 60, minutes, { minutes = it }, Modifier.width(72.dp))
-                    Dim("min", 16.sp)
-                }
+            Row(Modifier.fillMaxWidth(), Arrangement.Center, Alignment.Bottom) {
+                NumberWheel("Hours", 12, hours, { hours = it }, Modifier.width(112.dp))
+                Box(Modifier.height(WheelHeight), contentAlignment = Alignment.Center) { Title(":", size = 44.sp, weight = FontWeight.SemiBold) }
+                NumberWheel("Minutes", 60, minutes, { minutes = it }, Modifier.width(112.dp))
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
                 PillButton("Cancel", onClick = onCancel)

@@ -4,6 +4,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -18,6 +19,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -31,20 +33,24 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /** How tall one number of a [NumberWheel] is. */
-val WheelRow = 44.dp
+private val WheelRow = 64.dp
 /** How many numbers it shows, the picked one in the middle. */
-private const val WHEEL_ROWS = 5
+private const val WHEEL_ROWS = 3
+/** How tall the numbers of a [NumberWheel] are, without its label. */
+val WheelHeight = WheelRow * WHEEL_ROWS
 /** How many times the numbers repeat: too many to reach an end by hand. */
 private const val WHEEL_TURNS = 1000
 
 /**
  * A number from 0 up to `count`, picked by scrolling it to the middle or
- * tapping it. The numbers go round, so the last is next to 0, and the phone
- * ticks as each one passes. `label` names it for a screen reader, which moves
- * it as a slider.
+ * tapping it, the ones beside it smaller and fainter the further they are. The
+ * numbers go round, so the last is next to 0, and the phone ticks as each one
+ * passes. `label` is over it, and names it for a screen reader, which moves it
+ * as a slider.
  */
 @Composable
 fun NumberWheel(label: String, count: Int, value: Int, onPick: (Int) -> Unit, modifier: Modifier = Modifier) {
@@ -57,37 +63,44 @@ fun NumberWheel(label: String, count: Int, value: Int, onPick: (Int) -> Unit, mo
         snapshotFlow { list.firstVisibleItemIndex + (list.firstVisibleItemScrollOffset / row).roundToInt() }
             .drop(1)
             .collect {
-                haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
                 pick(it % count)
             }
     }
-    LazyColumn(
-        modifier
-            .height(WheelRow * WHEEL_ROWS)
-            .fadeEdges(top = 0.4f, bottom = 0.6f)
-            .clearAndSetSemantics {
-                contentDescription = label
-                progressBarRangeInfo = ProgressBarRangeInfo(value.toFloat(), 0f..(count - 1).toFloat())
-                setProgress { to ->
-                    val by = to.roundToInt().coerceIn(0, count - 1) - value
-                    scope.launch { list.scrollToItem(list.firstVisibleItemIndex + by) }
-                    true
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        Dim(label, 13.sp, modifier = Modifier.clearAndSetSemantics {})
+        LazyColumn(
+            Modifier
+                .height(WheelHeight)
+                .clearAndSetSemantics {
+                    contentDescription = label
+                    progressBarRangeInfo = ProgressBarRangeInfo(value.toFloat(), 0f..(count - 1).toFloat())
+                    setProgress { to ->
+                        val by = to.roundToInt().coerceIn(0, count - 1) - value
+                        scope.launch { list.scrollToItem(list.firstVisibleItemIndex + by) }
+                        true
+                    }
+                },
+            state = list,
+            contentPadding = PaddingValues(vertical = WheelRow * (WHEEL_ROWS / 2)),
+            flingBehavior = rememberSnapFlingBehavior(list),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            items(WHEEL_TURNS * count) { at ->
+                Box(
+                    Modifier.fillMaxWidth().height(WheelRow).graphicsLayer {
+                        val away = abs(at - list.firstVisibleItemIndex - list.firstVisibleItemScrollOffset / row).coerceAtMost(1.5f)
+                        alpha = 1f - 0.65f * away
+                        scaleX = 1f - 0.3f * away
+                        scaleY = scaleX
+                    }.clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) { scope.launch { list.animateScrollToItem(at) } },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Title("${at % count}".padStart(2, '0'), size = 44.sp, weight = FontWeight.SemiBold)
                 }
-            },
-        state = list,
-        contentPadding = PaddingValues(vertical = WheelRow * (WHEEL_ROWS / 2)),
-        flingBehavior = rememberSnapFlingBehavior(list),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        items(WHEEL_TURNS * count) { at ->
-            Box(
-                Modifier.fillMaxWidth().height(WheelRow).clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                ) { scope.launch { list.animateScrollToItem(at) } },
-                contentAlignment = Alignment.Center,
-            ) {
-                Title("${at % count}", size = 22.sp, weight = FontWeight.SemiBold)
             }
         }
     }
