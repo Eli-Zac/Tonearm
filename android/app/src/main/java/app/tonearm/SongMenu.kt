@@ -152,10 +152,11 @@ fun ItemMenu(request: MenuRequest, core: Core, host: MenuHost, onClose: () -> Un
                             onClose()
                             host.run { core.removeFromQueue(at.toUInt()); null }
                         }
-                        if (remember(request) { core.partyCanSwap(at.toUInt()) }) {
+                        val swaps = remember(request) { item.videoId?.takeIf { core.partyCanSwap(it) } }
+                        if (swaps != null) {
                             MenuEntry(Icons.swap, "Swap song") {
                                 onClose()
-                                host.run { SwapSong.open = core.partySwapOffer(at.toUInt()); null }
+                                host.run { SwapSong.open = core.partySwapOffer(swaps); null }
                             }
                         }
                     }

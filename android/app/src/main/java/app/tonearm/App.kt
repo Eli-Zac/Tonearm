@@ -1107,7 +1107,7 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
         SwapSong.open?.let { swapShown = it }
         Sheet(SwapSong.open != null, { SwapSong.open = null }) {
             swapShown?.let { offer ->
-                SwapSongSheet(offer, core, onToast = { toast = it }, onPick = { swapSong(offer.old, it) }) { SwapSong.open = null }
+                SwapSongSheet(offer, core, onToast = { toast = it }, onPick = { if (SwapSong.open != null) swapSong(offer.old, it) }) { SwapSong.open = null }
             }
         }
         var lyricsShown by remember { mutableStateOf<LyricsToShare?>(null) }

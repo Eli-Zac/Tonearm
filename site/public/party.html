@@ -429,7 +429,8 @@
             state = JSON.parse(heard);
             show();
           }
-          // Nor was a song the host doesn't have yet.
+          // Nor was a song the host doesn't have yet, or a swap.
+          swapped = null;
           for (const [id, seen] of added) if (!seen) added.delete(id);
           showAdded();
           if (m.error === "unknown message vote") m.error = "voting isn't ready on the Tonearm server yet";
@@ -518,10 +519,22 @@
 
     function setSwapping(song) {
       swapping = song;
+      if (song) $("query").value = "";
       $("query").placeholder = song ? `Instead of ${song.title}` : "Search for a song to add";
       showAdded();
       show();
     }
+
+    // How long a swap waits for the host's state to show it.
+    const SWAP_SHOWS_IN = 20000;
+
+    // The song as it plays or waits already, somebody's own.
+    const already = (item) => [state && state.song, ...((state && state.next) || []).slice(0, queuedCount())].find((s) => s && s.video_id === item.video_id);
+    // One of this guest's own waiting, which can trade places with the one swapped.
+    const trades = (item) => {
+      const there = already(item);
+      return Boolean(there && there !== state.song && isMine(there) && state.mode !== "voting" && item.video_id !== swapping.video_id);
+    };
 
     // As the core's party_swap.rs: a host too old to know a swap only adds the
     // new song, so the old one is taken out here, and a song that plays or left
@@ -532,6 +545,12 @@
       if (swapped && (!waits(swapped.old) || next.some((s) => s.video_id === swapped.item.video_id))) {
         if (waits(swapped.old) && waits(swapped.item)) send({ type: "take_out", item: swapped.old });
         swapped = null;
+      }
+      // It never got there: both can be picked again.
+      if (swapped && Date.now() - swapped.at > SWAP_SHOWS_IN) {
+        added.delete(swapped.item.video_id);
+        swapped = null;
+        showAdded();
       }
       if (swapping && !waits(swapping)) {
         const playing = state && state.song && state.song.video_id === swapping.video_id;
@@ -686,7 +705,7 @@
       what.append(title, line);
       li.append(art, what);
       if (!addable && state && state.mode === "voting") li.append(voteButton(item));
-      if (queued && isMine(item)) {
+      if (queued && isMine(item) && !swapped) {
         const on = swapping && swapping.video_id === item.video_id;
         const button = document.createElement("button");
         button.type = "button";
@@ -709,11 +728,16 @@
           if (button.classList.contains("done")) return;
           if (swapping) {
             const old = swapping;
+            const trade = trades(item);
+            if (already(item) && !trade) {
+              toast(already(item) === state.song ? "That is playing now" : "Already in the queue");
+              return;
+            }
             if (!send({ type: "add", item, next: false, instead: old })) return;
-            swapped = { old, item };
-            added.set(item.video_id, false);
+            if (!trade) swapped = { old, item, at: Date.now() };
+            added.set(item.video_id, trade);
             setSwapping(null);
-            toast(`Swapped ${old.title} for ${item.title}`);
+            toast(trade ? `${old.title} and ${item.title} changed places` : `Swapped ${old.title} for ${item.title}`);
             return;
           }
           if (send({ type: "add", item, next: false })) {
@@ -728,9 +752,10 @@
     }
 
     function showAdd(button) {
-      const already = added.has(button.dataset.id);
-      button.textContent = already ? "Added" : swapping ? "Swap" : "Add";
-      button.classList.toggle("done", already);
+      const id = button.dataset.id;
+      const done = added.has(id) && !(swapping && trades({ video_id: id }));
+      button.textContent = done ? "Added" : swapping ? "Swap" : "Add";
+      button.classList.toggle("done", done);
     }
 
     function showAdded() {

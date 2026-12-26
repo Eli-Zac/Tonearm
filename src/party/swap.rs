@@ -188,16 +188,23 @@ impl App {
     }
 
     /// As a guest: asks the host, and says what comes of it by the host's
-    /// queue as it shows here. None while the host is away.
-    fn party_swap_ask(&self, old: &Item, new: &Item) -> Option<Swap> {
+    /// queue as it shows here, where it shows at once. None while the host is
+    /// away.
+    fn party_swap_ask(self: &Rc<Self>, old: &Item, new: &Item) -> Option<Swap> {
         let mut party = self.party.borrow_mut();
         let here = party.as_mut().filter(|h| !party::host_away(&h.members))?;
         let mut queue = self.player.borrow().queue.clone();
         let done = party_swap::swap(&mut queue, here.mode, id(old).unwrap_or_default(), new.clone(), id, |song| here.is_mine(song));
         if done.done() {
+            if let Some((by, new)) = here.adder(old).cloned().zip(new.video_id.clone()) {
+                here.adders.insert(new, by);
+            }
             let (old, new) = (party::song_json(old), party::song_json(new));
             here.live.send(party_swap::message(&old, &new));
             here.swapped = (done == Swap::Placed).then(|| Sent::new(&old, &new));
+            drop(party);
+            self.player.borrow_mut().queue = queue;
+            self.rebuild_queue_model();
         }
         Some(done)
     }

@@ -665,10 +665,13 @@ const ASK_AGAIN: [Duration; 4] = [Duration::from_secs(8), Duration::from_secs(20
 const HOST_SETTLES: Duration = Duration::from_secs(3);
 
 /// A guest's songs the host's queue hasn't shown yet. Sending them again is
-/// safe: the host leaves a song that is waiting already where it is.
+/// safe: the host leaves a song that is waiting already where it is. Two that
+/// trade places would trade back, so they are asked for once.
 #[derive(Default)]
 struct Unheard {
     adds: Vec<Add>,
+    /// The songs the host's queue shows.
+    waiting: HashSet<String>,
     host_away: bool,
 }
 
@@ -681,6 +684,14 @@ struct Add {
 impl Unheard {
     fn sent(&mut self, message: &Value, now: Instant) {
         if message["type"] == "add" {
+            let id = |song: &Value| song["video_id"].as_str().map(str::to_string);
+            if let Some(old) = crate::party_swap::instead(message) {
+                // Undone, or swapped once more.
+                self.adds.retain(|add| id(&add.message["item"]).as_deref() != Some(old));
+                if id(&message["item"]).is_some_and(|new| self.waiting.contains(&new)) {
+                    return;
+                }
+            }
             self.adds.push(Add { message: message.clone(), due: now + ASK_AGAIN[0], tries: 0 });
         }
     }
@@ -710,8 +721,8 @@ impl Unheard {
     /// down is the list's own, not the guest's.
     fn shown(&mut self, state: &Value) {
         let next = state["next"].as_array().into_iter().flatten().take(queued(state));
-        let ids: HashSet<&str> = std::iter::once(&state["song"]).chain(next).filter_map(|s| s["video_id"].as_str()).collect();
-        self.adds.retain(|add| add.message["item"]["video_id"].as_str().is_some_and(|id| !ids.contains(id)));
+        self.waiting = std::iter::once(&state["song"]).chain(next).filter_map(|s| Some(s["video_id"].as_str()?.to_string())).collect();
+        self.adds.retain(|add| add.message["item"]["video_id"].as_str().is_some_and(|id| !self.waiting.contains(id)));
     }
 
     /// The messages to send again now. Kept as they are while the host is away.
@@ -1391,6 +1402,14 @@ mod tests {
         unheard.seen(&state(&["b"]), at(605));
         assert!(unheard.due(at(700)).is_empty());
         // Far down a long queue the state never shows it: not sent for ever.
+        // Two that trade places would trade back, and a swap undone stays so.
+        let swap = |new: &str, old: &str| json!({ "type": "add", "item": { "video_id": new }, "instead": { "video_id": old } });
+        unheard.seen(&state(&["b", "d"]), at(700));
+        unheard.sent(&swap("d", "b"), at(700));
+        unheard.sent(&swap("x", "b"), at(700));
+        unheard.sent(&swap("b", "x"), at(701));
+        assert!(unheard.due(at(700 + 60)).is_empty());
+
         unheard.sent(&add("c"), at(700));
         let times = (700..1000).filter(|s| !unheard.due(at(*s)).is_empty()).count();
         assert_eq!(times, ASK_AGAIN.len());

@@ -83,9 +83,9 @@ pub fn swap<T: Clone>(
         let place = if playing { 0 } else { waiting.map_or(0, |other| other + 1) };
         return Swap::Taken(waiting_already(Some(place), queue.queued()).unwrap_or_default());
     }
-    // Further on in the list, it moves up rather than showing twice.
-    if let Some(later) = (queue.queued_end()..queue.items().len()).find(|&later| is_new(&queue.items()[later])) {
-        queue.remove(later, |a, b| id(a) == id(b));
+    // Elsewhere in the list, it moves here rather than showing twice.
+    if let Some(other) = queue.items().iter().position(is_new) {
+        queue.remove(other, |a, b| id(a) == id(b));
     }
     let at = queue.queued_end() - queue.queued() + at;
     queue.swap_at(at, |song| id(song) == Some(old), new);
@@ -194,6 +194,15 @@ mod tests {
         assert_eq!(ann(&mut queue, Mode::Turns, "a2", "l1"), Swap::Placed);
         assert_eq!(ids(&queue), ["now", "a1", "b1", "l1", "b2", "l2"]);
         assert_eq!(queue.queued(), 4);
+    }
+
+    #[test]
+    fn a_song_played_earlier_shows_once() {
+        let mut queue = queue();
+        queue.go(1);
+        assert_eq!(ann(&mut queue, Mode::Turns, "a2", "now"), Swap::Placed);
+        assert_eq!(ids(&queue), ["a1", "b1", "now", "b2", "l1", "l2"]);
+        assert_eq!((queue.current().and_then(id), queue.queued()), (Some("a1"), 3));
     }
 
     #[test]

@@ -371,7 +371,7 @@ private fun QueuePane(core: Core, party: PartyUi, onAsk: (PartyAsk?) -> Unit, on
                             adder = adders[song.videoId],
                             votes = votes?.let { it.songs[song.videoId] ?: PartySongVotes(0u, false) },
                             onVote = { vote(song.videoId, false) },
-                            onSwap = if (place.toUInt() !in swaps) null else ({ scope.launch { SwapSong.offer(core, place) } }),
+                            onSwap = if (place.toUInt() !in swaps) null else ({ scope.launch { SwapSong.offer(core, song.videoId) } }),
                             // The row picked up leaves a gap; its raised copy
                             // is drawn over the list.
                             modifier = Modifier.rowShift(drag, i, rowPx).padding(horizontal = SIDE),

@@ -20,6 +20,13 @@ pub struct PartySwapOffer {
     pub lately: Vec<Item>,
 }
 
+/// The song can't be swapped any more.
+#[derive(uniffi::Record, Clone)]
+pub struct PartySwapOver {
+    /// Why, unless the Party went with it.
+    pub told: Option<String>,
+}
+
 /// What came of a swap.
 #[derive(uniffi::Record, Clone)]
 pub struct PartySwapped {
@@ -56,9 +63,9 @@ fn mine(here: &Here) -> impl Fn(&Song) -> bool {
 
 #[uniffi::export]
 impl Tonearm {
-    /// Whether Swap song is offered for the song at `index` in the queue.
-    pub fn party_can_swap(&self, index: u32) -> bool {
-        self.swap_view().is_some_and(|(queue, _, mine)| own_places(&queue, mine).contains(&index))
+    /// Whether Swap song is offered for a song in the queue.
+    pub fn party_can_swap(&self, video_id: String) -> bool {
+        self.swap_view().is_some_and(|(queue, _, mine)| party_swap::over(&queue, &video_id, id, mine).is_none())
     }
 
     /// The places in the queue whose rows have a button for it: this user's
@@ -68,10 +75,10 @@ impl Tonearm {
         turns.map(|(queue, _, mine)| own_places(&queue, mine)).unwrap_or_default()
     }
 
-    /// What to offer for the song at `index`. None once it can't be swapped.
-    pub fn party_swap_offer(&self, index: u32) -> Option<PartySwapOffer> {
+    /// What to offer for a song in the queue. None once it can't be swapped.
+    pub fn party_swap_offer(&self, video_id: String) -> Option<PartySwapOffer> {
         let (queue, mode, mine) = self.swap_view()?;
-        let old = own_places(&queue, &mine).contains(&index).then(|| queue.items()[index as usize].clone())?;
+        let old = queue.queued_items().iter().find(|song| song.video_id == video_id && mine(song))?.clone();
         let others: Vec<_> = party_swap::others(&queue, mode, &old.video_id, id, mine).iter().map(song_item).collect();
         let recent = self.taste.lock().unwrap().recent(true, party_swap::RECENT);
         let lately = party_swap::lately(recent, &queue, id);
@@ -83,11 +90,11 @@ impl Tonearm {
         Ok(items(&youtube_songs::songs(&self.client, &query)?))
     }
 
-    /// What to say once `old` can't be swapped any more: it plays, or left
-    /// the queue. None while it can.
-    pub fn party_swap_over(&self, old: Item) -> Option<String> {
-        let (queue, _, mine) = self.swap_view()?;
-        Some(party_swap::over(&queue, old.video_id.as_deref()?, id, mine)?.told(&old.title, ""))
+    /// Set once `old` can't be swapped any more: it plays, or left the queue.
+    pub fn party_swap_over(&self, old: Item) -> Option<PartySwapOver> {
+        let Some((queue, _, mine)) = self.swap_view() else { return Some(PartySwapOver { told: None }) };
+        let over = party_swap::over(&queue, old.video_id.as_deref()?, id, mine)?;
+        Some(PartySwapOver { told: Some(over.told(&old.title, "")) })
     }
 
     /// Puts `new` in the exact place of `old`.
@@ -125,16 +132,24 @@ impl Tonearm {
     }
 
     /// As a guest: asks the host, and says what comes of it by the host's
-    /// queue as it shows here. None while the host is away.
+    /// queue as it shows here, where it shows at once. None while the host is
+    /// away.
     fn swap_ask(&self, old: &Song, new: &Song) -> Option<Swap> {
         let (mut queue, mode, mine) = self.swap_view()?;
         let done = party_swap::swap(&mut queue, mode, &old.video_id, new.clone(), id, mine);
         let mut party = PARTY.lock().unwrap();
         let here = party.as_mut().filter(|here| !party::host_away(&here.members))?;
         if done.done() {
+            let by = |song: &Song| {
+                let whose = if song.video_id == new.video_id { old } else { song };
+                here.songs.iter().find(|(s, _)| s.video_id == whose.video_id).and_then(|(_, by)| by.clone())
+            };
+            here.songs = queue.items().iter().map(|song| (song.clone(), by(song))).collect();
             let (old, new) = (party_song(old), party_song(new));
             here.live.send(party_swap::message(&old, &new));
             here.swapped = (done == Swap::Placed).then(|| Sent::new(&old, &new));
+            drop(party);
+            self.changed();
         }
         Some(done)
     }

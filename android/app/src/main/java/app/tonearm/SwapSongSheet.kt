@@ -24,8 +24,8 @@ import uniffi.tonearm_android.Tonearm as Core
 object SwapSong {
     var open by mutableStateOf<PartySwapOffer?>(null)
 
-    suspend fun offer(core: Core, place: Int) {
-        open = withContext(Dispatchers.IO) { core.partySwapOffer(place.toUInt()) }
+    suspend fun offer(core: Core, videoId: String) {
+        open = withContext(Dispatchers.IO) { core.partySwapOffer(videoId) }
     }
 }
 
@@ -50,13 +50,14 @@ fun SwapSongSheet(offer: PartySwapOffer, core: Core, onToast: (String) -> Unit, 
         failure = answer.exceptionOrNull()?.let { "Couldn't search: ${it.message}" }
         found = answer.getOrDefault(emptyList()).filter { it.videoId != offer.old.videoId }
     }
-    // Its turn came, or it was taken out.
+    // Its turn came, or it was taken out. Not once a pick closed the sheet,
+    // which is still here while it slides away.
     LaunchedEffect(offer) {
-        while (true) {
-            withContext(Dispatchers.IO) { core.partySwapOver(offer.old) }?.let {
+        while (SwapSong.open != null) {
+            val over = withContext(Dispatchers.IO) { core.partySwapOver(offer.old) }
+            if (over != null && SwapSong.open != null) {
                 onClose()
-                onToast(it)
-                return@LaunchedEffect
+                over.told?.let(onToast)
             }
             delay(400)
         }
