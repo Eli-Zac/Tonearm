@@ -188,15 +188,6 @@ pub fn playing_song(state: &Value) -> Option<String> {
     Some(if by.is_empty() { song.title } else { format!("{} • {by}", song.title) })
 }
 
-/// A guest's line under the Party's name: what the host plays.
-pub fn playing_line(state: &Value) -> String {
-    match playing_song(state) {
-        None => String::new(),
-        Some(song) if state["playing"].as_bool().unwrap_or(false) => format!("Playing {song}"),
-        Some(song) => format!("Paused on {song}"),
-    }
-}
-
 /// Milliseconds since 1970, as a host stamps when it measured its place in
 /// the song.
 pub fn now_ms() -> u64 {
@@ -1304,12 +1295,12 @@ mod tests {
     #[test]
     fn a_line_names_the_song_and_its_artists_alone() {
         let subtitle = "Calvin Harris & Ellie Goulding • 1.3B plays • Motion";
-        let mut state = json!({ "song": { "video_id": "v", "title": "Outside", "subtitle": subtitle }, "playing": true });
-        assert_eq!(playing_line(&state), "Playing Outside • Calvin Harris & Ellie Goulding");
+        let mut state = json!({ "song": { "video_id": "v", "title": "Outside", "subtitle": subtitle } });
+        let line = Some("Outside • Calvin Harris & Ellie Goulding");
+        assert_eq!(playing_song(&state).as_deref(), line);
         state["song"]["artists"] = json!(["Calvin Harris", "Ellie Goulding"]);
-        state["playing"] = json!(false);
-        assert_eq!(playing_line(&state), "Paused on Outside • Calvin Harris & Ellie Goulding");
-        assert_eq!(playing_line(&json!({})), "");
+        assert_eq!(playing_song(&state).as_deref(), line);
+        assert_eq!(playing_song(&json!({})), None);
     }
 
     #[test]

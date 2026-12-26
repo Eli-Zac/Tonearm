@@ -478,13 +478,9 @@ private fun PlusMark() {
     }
 }
 
-/** Under the Party's name: for a guest what the host plays, for the host
- *  how many are in it. */
-private fun partyLine(p: PartyView): String = when {
-    !p.host && p.playing.isNotEmpty() -> p.playing
-    p.members.size <= 1 -> "Just you so far"
-    else -> "${p.members.size} people"
-}
+/** Under the Party's name: how many are in it. */
+private fun partyLine(p: PartyView): String =
+    if (p.members.size <= 1) "Just you so far" else "${p.members.size} members"
 
 /** "Invite friends to your Party": Copy link and the code on the left,
  *  the QR code on the right, as Spotify's Jam card has them. */

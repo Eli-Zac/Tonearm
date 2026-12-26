@@ -352,7 +352,6 @@ impl App {
         self.ui.set_party_host(ticket.host);
         self.ui.set_party_name(ticket.name.clone().into());
         self.ui.set_party_code(ticket.code.clone().into());
-        self.ui.set_party_playing("".into());
         self.ui.set_party_others(true);
         // The host sees the invite at once, as Spotify shows it; not when
         // the Party was started on another device.
@@ -1350,10 +1349,9 @@ impl App {
         }
     }
 
-    /// A guest's view of the host's state: the line under the Party's name,
-    /// and the host's songs in the player and queue in place of their own.
+    /// A guest's view of the host's state: the host's songs in the player and
+    /// queue in place of their own.
     fn party_show_state(self: &Rc<Self>, state: Value, stored: bool) {
-        self.party_show_line(&state);
         // The host's settings, from its state. The host's own stay its own:
         // an echo of an older state could turn them back.
         let holds = self.connect_holds_party();
@@ -2114,11 +2112,6 @@ impl App {
         }
         let on = matches!(self.audio.status.state.load(Ordering::SeqCst), audio::PLAYING | audio::LOADING | audio::PAUSED);
         self.connect_holds_party() && mode.pick_waits(on, self.party_owner(&current))
-    }
-
-    /// A guest's line under the Party's name: what the host plays.
-    fn party_show_line(&self, state: &Value) {
-        self.ui.set_party_playing(party::playing_line(state).into());
     }
 
     /// Carries out a guest's request, as host. Only on the account's device

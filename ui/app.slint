@@ -13950,8 +13950,6 @@ export component AppWindow inherits Window {
     in property <string> party-code;
     // Why starting or joining failed, or "Reconnecting…".
     in property <string> party-note;
-    // A guest's line: what the host is playing.
-    in property <string> party-playing;
     in property <image> party-qr;
     in property <[PartyMember]> party-members;
     // Guests may play, pause and skip, not only add songs.
@@ -19071,8 +19069,7 @@ export component AppWindow inherits Window {
                     text: root.party-note != "" ? root.party-note
                         : (root.party-mode > 0 ? root.party-modes[root.party-mode] + " • " : "")
                             + (root.party-turn != "" ? root.party-turn
-                                : !root.party-host && root.party-playing != "" ? root.party-playing
-                                : root.party-members.length <= 1 ? "Just you so far" : root.party-members.length + " people");
+                                : root.party-members.length <= 1 ? "Just you so far" : root.party-members.length + " members");
                     color: Theme.dim;
                     font-size: 13px;
                     overflow: elide;

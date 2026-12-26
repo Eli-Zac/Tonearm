@@ -89,8 +89,6 @@ pub struct PartyView {
     /// "Pause for everyone": a guest's pause pauses the whole Party. Off,
     /// a guest's pause is only their own.
     pub shared_pause: bool,
-    /// A guest's line: what the host is playing. Empty for the host.
-    pub playing: String,
     /// "Reconnecting…" while the connection is being made again.
     pub note: String,
 }
@@ -111,7 +109,6 @@ struct Here {
     /// Party, from its state on every other device.
     votes: Votes,
     karaoke: Karaoke,
-    playing: String,
     note: String,
     asked: Option<Asked<Song>>,
     /// A guest's view of the host: the last state, the clock run from it,
@@ -419,7 +416,6 @@ pub(crate) fn shown_adders() -> impl Fn(&Queue<Song>, usize) -> Option<Adder> {
 
 /// A guest's view of the host's state: its songs, and a clock for its place.
 fn take_state(here: &mut Here, state: Value, stored: bool) {
-    here.playing = party::playing_line(&state);
     // The host's own switch is its own; an echo of an older state could
     // turn it back. Another of the account's devices playing the Party
     // tells this one.
@@ -512,7 +508,6 @@ impl Tonearm {
             mode_name: if here.mode == Mode::Normal { String::new() } else { here.mode.name().into() },
             turn: here.karaoke.line(),
             shared_pause: here.shared_pause,
-            playing: here.playing.clone(),
             note: here.note.clone(),
         })
     }
@@ -1530,7 +1525,6 @@ impl Tonearm {
             mode: party::first_mode(&ticket.code),
             votes: Votes::default(),
             karaoke: Karaoke::default(),
-            playing: String::new(),
             note: String::new(),
             asked: None,
             state: Value::Null,
