@@ -171,7 +171,10 @@ impl Tonearm {
     /// Plays the restored song from where it was left, off the caller's
     /// thread (it finds a stream). False when no song is waiting.
     pub(crate) fn play_waiting(self: &Arc<Self>) -> bool {
-        if self.waiting().is_none() {
+        // A song that ended with nothing after it (the sleep timer, say)
+        // plays again: the engine has let go of it.
+        let ended = self.audio.status.state.load(Ordering::SeqCst) == audio::ENDED;
+        if !ended && self.waiting().is_none() {
             return false;
         }
         self.play_hold.set(true);
