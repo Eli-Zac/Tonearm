@@ -106,6 +106,11 @@ impl Member {
             (false, true, n) => format!("Added {n} songs"),
         }
     }
+
+    /// As who adds a song.
+    pub fn adder(&self) -> Adder {
+        Adder { id: self.id.clone(), name: self.name.clone() }
+    }
 }
 
 /// The song's cover as another device can fetch it: a web link. A download's
@@ -232,22 +237,6 @@ impl Adder {
         let name = song["added_by"].as_str().filter(|name| !name.is_empty())?;
         Some(Adder { id: text(song, "added_by_id"), name: name.to_string() })
     }
-}
-
-/// The member `id`, called `name`, as who adds a song now. Two of one name are
-/// told apart by a number: they keep the one their songs in `adders` have, and
-/// nobody else is given it.
-pub fn adder_for(adders: &HashMap<String, Adder>, members: &[Member], id: &str, name: &str) -> Adder {
-    let adder = |name: String| Adder { id: id.to_string(), name };
-    if let Some(known) = adders.values().find(|a| a.id == id) {
-        return adder(known.name.clone());
-    }
-    let taken = |wanted: &str| adders.values().any(|a| !a.id.is_empty() && a.name == wanted);
-    let first = adder_name(members, id, name);
-    if !taken(&first) {
-        return adder(first);
-    }
-    adder((2..=adders.len() + 2).map(|n| format!("{name} {n}")).find(|n| !taken(n)).unwrap_or(first))
 }
 
 /// Which guest queued a song, for the mode's turns: None for the host's.
@@ -475,7 +464,7 @@ pub fn host_away(members: &[Member]) -> bool {
 
 /// The host, whom their own songs go under.
 pub fn host_adder(members: &[Member]) -> Option<Adder> {
-    members.iter().find(|m| m.host).map(|m| Adder { id: m.id.clone(), name: m.name.clone() })
+    members.iter().find(|m| m.host).map(Member::adder)
 }
 
 /// Whether `adder` is the member `id`, who is still here.
@@ -900,6 +889,11 @@ pub fn state_songs(state: &Value) -> Vec<(crate::innertube::model::Item, Option<
         songs.extend(next.iter().filter_map(|v| Some((song_from(v)?, Adder::of(v)))));
     }
     songs
+}
+
+/// Who added each song in a host's state, where somebody did.
+pub fn state_adders(state: &Value) -> impl Iterator<Item = Adder> + '_ {
+    std::iter::once(&state["song"]).chain(state["next"].as_array().into_iter().flatten()).filter_map(Adder::of)
 }
 
 /// A request to the server with no account sign-in: a Party's own token, or none.
@@ -1387,30 +1381,6 @@ mod tests {
 
     fn by(id: &str, name: &str) -> Adder {
         Adder { id: id.into(), name: name.into() }
-    }
-
-    #[test]
-    fn songs_stay_with_who_added_them_when_a_namesake_leaves() {
-        let member = |id: &str, name: &str, host| Member { id: id.into(), name: name.into(), host, added: 0, online: true };
-        let mut members = vec![member("h", "Eli", true), member("1", "Sam", false), member("2", "Sam", false)];
-        let mut adders = HashMap::new();
-        for (song, id) in [("a", "1"), ("b", "2")] {
-            let who = adder_for(&adders, &members, id, "Sam");
-            adders.insert(song.to_string(), who);
-        }
-        assert_eq!((adders["a"].name.as_str(), adders["b"].name.as_str()), ("Sam", "Sam 2"));
-        members.remove(1);
-        // The one still here keeps their name, and has only their own song.
-        assert_eq!(adder_for(&adders, &members, "2", "Sam"), by("2", "Sam 2"));
-        assert!(is_by(&members, "2", adders.get("b")) && !is_by(&members, "2", adders.get("a")));
-        assert!(!is_by(&members, "1", adders.get("a")));
-        assert!(adders["b"].same(&by("2", "Sam")) && !adders["a"].same(&by("2", "Sam")));
-        // A third gets a name of their own.
-        members.push(member("3", "Sam", false));
-        assert_eq!(adder_for(&adders, &members, "3", "Sam").name, "Sam 3");
-        assert_eq!(owner(&members, adders.get("a")).as_deref(), Some("1"));
-        assert_eq!(owner(&members, host_adder(&members).as_ref()), None);
-        assert_eq!(owner(&members, None), None);
     }
 
     #[test]

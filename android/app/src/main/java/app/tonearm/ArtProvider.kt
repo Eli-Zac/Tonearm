@@ -108,8 +108,10 @@ class ArtProvider : ContentProvider() {
         /** A Party's QR code, for the car's join tile. */
         fun partyQr(code: String): Uri = party("party-qr", "c", code)
 
-        /** A round picture with a name's first letter, for a member. */
-        fun avatar(name: String): Uri = party("avatar", "n", name)
+        /** A round picture with a name's first letter, for a member, in their
+         *  colour (ARGB). */
+        fun avatar(name: String, colour: UInt): Uri =
+            party("avatar", "n", name).buildUpon().appendQueryParameter("c", colour.toString()).build()
 
         /** One of the app's icons on a tile, for the car: "members" or "end". */
         fun tile(icon: String): Uri = party("tile", "i", icon)

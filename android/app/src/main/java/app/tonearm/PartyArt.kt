@@ -8,6 +8,7 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.net.Uri
+import androidx.compose.ui.graphics.toArgb
 import androidx.core.content.ContextCompat
 import java.io.File
 import java.io.FileNotFoundException
@@ -27,7 +28,10 @@ object PartyArt {
         if (file.isFile) return file
         val bitmap = when (uri.path) {
             "/party-qr" -> qr(context, uri.getQueryParameter("c") ?: throw FileNotFoundException("no code"))
-            "/avatar" -> avatar(uri.getQueryParameter("n") ?: "?")
+            "/avatar" -> {
+                val name = uri.getQueryParameter("n") ?: "?"
+                avatar(name, uri.getQueryParameter("c")?.toUIntOrNull()?.toInt() ?: partyColour(name).toArgb())
+            }
             "/tile" -> tile(context, uri.getQueryParameter("i") ?: throw FileNotFoundException("no icon"))
             else -> throw FileNotFoundException("not party art")
         }
@@ -60,13 +64,11 @@ object PartyArt {
         return bitmap
     }
 
-    private val COLOURS = intArrayOf(0xFFE0565B.toInt(), 0xFF4C8DF6.toInt(), 0xFF3FB27F.toInt(), 0xFFE39B3B.toInt(), 0xFF9B6BE0.toInt(), 0xFF2BB3C0.toInt())
-
-    private fun avatar(name: String): Bitmap {
+    private fun avatar(name: String, colour: Int): Bitmap {
         val side = 256
         val bitmap = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
-        val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = COLOURS[Math.floorMod(name.hashCode(), COLOURS.size)] }
+        val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = colour }
         canvas.drawCircle(side / 2f, side / 2f, side / 2f, fill)
         val letter = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE

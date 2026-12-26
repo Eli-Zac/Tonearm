@@ -70,6 +70,7 @@ pub mod party;
 pub mod party_karaoke;
 pub mod party_list;
 pub mod party_mode;
+pub mod party_people;
 pub mod party_sync;
 pub mod party_votes;
 pub mod now_panel;

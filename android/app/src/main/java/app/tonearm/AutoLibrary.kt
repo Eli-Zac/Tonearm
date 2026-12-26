@@ -110,8 +110,8 @@ class AutoLibrary(private val core: Core) {
             )
             id == PARTY_MEMBERS -> members.map { m ->
                 // Only the host can remove someone: a guest opens Remove.
-                if (m.host || !party.host) info(m.name, m.line, ArtProvider.avatar(m.name))
-                else folder(PARTY_MEMBER + m.id, m.name, m.line, null, hint = LIST, artUri = ArtProvider.avatar(m.name))
+                if (m.host || !party.host) info(m.name, m.line, ArtProvider.avatar(m.name, m.colour))
+                else folder(PARTY_MEMBER + m.id, m.name, m.line, null, hint = LIST, artUri = ArtProvider.avatar(m.name, m.colour))
             }
             id.startsWith(PARTY_MEMBER) -> {
                 val member = members.firstOrNull { it.id == id.removePrefix(PARTY_MEMBER) }
