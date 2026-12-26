@@ -147,7 +147,7 @@ fun SidebarContent(
         }
         val lines = friends?.friends.orEmpty()
         when {
-            account is AccountState.SignedOut -> SidebarNote("Sign in to see what your friends are playing.")
+            friends?.state == 0u -> SidebarNote("Sign in to Tonearm to see what your friends are playing.")
             // Not fetched yet: rows shaped like the friends to come.
             lines.isEmpty() && (friends == null || friends.state == 1u) -> repeat(4) { FriendSkeleton(it) }
             lines.isEmpty() -> SidebarNote("Add friends to see what they're playing.")
