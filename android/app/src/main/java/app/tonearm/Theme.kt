@@ -55,6 +55,10 @@ object Tonearm {
     /** A row tapped in a list or menu (a setting, a search line, a device):
      *  the shape its press shows in. */
     val rowShape = androidx.compose.foundation.shape.RoundedCornerShape(8.dp)
+    /** What a swiped row uncovers: rounded where it meets the row, square at
+     *  the screen's edge. */
+    val swipedRight = androidx.compose.foundation.shape.RoundedCornerShape(topEnd = 8.dp, bottomEnd = 8.dp)
+    val swipedLeft = androidx.compose.foundation.shape.RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp)
     /** Text boxes and the pickers beside them. */
     val fieldShape = androidx.compose.foundation.shape.RoundedCornerShape(button)
     /** Chips, and the shortcut tiles built like them. */

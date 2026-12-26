@@ -25,6 +25,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
@@ -69,8 +70,8 @@ class RowDrag {
 /**
  * The list's side of a [RowDrag]: caught here, ahead of the list, so the
  * list doesn't scroll instead, and so the drag lives on when the row
- * scrolls away. Only a press within [handle] of the right edge picks a row
- * up. [place] gives a visible item's place among the [count] rows that
+ * scrolls away. Only a press on the handle picks a row up, the rows ending
+ * [inset] short of the list's right edge. [place] gives a visible item's place among the [count] rows that
  * move, or -1 for anything else in the list; [onMove] is told a drop that
  * moved one, from place to place.
  */
@@ -81,11 +82,12 @@ fun Modifier.rowDrag(
     rowPx: Float,
     count: Int,
     enabled: Boolean = true,
+    inset: Dp = 0.dp,
     place: (LazyListItemInfo) -> Int,
     onMove: (Int, Int) -> Unit,
 ): Modifier {
     val density = LocalDensity.current
-    val handlePx = with(density) { 56.dp.toPx() }
+    val handlePx = with(density) { (56.dp + inset).toPx() }
     val edgePx = with(density) { 72.dp.toPx() }
     val latestPlace by rememberUpdatedState(place)
     val latestMove by rememberUpdatedState(onMove)

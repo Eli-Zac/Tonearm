@@ -44,10 +44,11 @@ private val RemoveRed = Color(0xFFFF4F5E)
  * A song row that swipes, as Spotify's lists do. From left to right it adds
  * the song to the queue; where the list lets songs be taken out, from right
  * to left it asks to take it out (`onRemove` shows the question). The row
- * follows the finger over a coloured panel with the action's icon, which
+ * follows the finger and uncovers a coloured panel with the action's icon, which
  * grows and the phone ticks once the swipe has gone far enough. Let go
  * there and the row springs back and the action happens; let go short of
  * it and nothing does. Either can be null, and then that way doesn't move.
+ * Rows in it keep their own side padding, so the panel starts at the screen's edge.
  */
 @Composable
 fun SwipeRow(
@@ -136,7 +137,7 @@ fun SwipeRow(
                         .align(if (right) Alignment.CenterStart else Alignment.CenterEnd)
                         .width(shown)
                         .fillMaxHeight()
-                        .background(if (right) QueueGreen else RemoveRed),
+                        .background(if (right) QueueGreen else RemoveRed, if (right) Tonearm.swipedRight else Tonearm.swipedLeft),
                     contentAlignment = Alignment.Center,
                 ) {
                     // The icon grows as the swipe reaches the mark.
@@ -156,12 +157,6 @@ fun SwipeRow(
                 }
             }
         }
-        Box(
-            Modifier
-                .offset { IntOffset(pulled.roundToInt(), 0) }
-                .then(if (pulled != 0f) Modifier.background(Tonearm.bg) else Modifier),
-        ) {
-            content()
-        }
+        Box(Modifier.offset { IntOffset(pulled.roundToInt(), 0) }) { content() }
     }
 }

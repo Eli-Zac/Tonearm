@@ -109,7 +109,7 @@ private fun QueueSheetBody(
         // In a Party: the Party as one button, held above the list, opening
         // its sheet.
         PartyBar(party, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp))
-        QueuePane(core, party, onAsk, onMenu, Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp))
+        QueuePane(core, party, onAsk, onMenu, Modifier.weight(1f).fillMaxWidth())
         PlayerStrip(now, controller, onClose)
     }
 }
@@ -139,6 +139,10 @@ private fun PlayerStrip(now: NowPlaying, controller: MediaController, onOpen: ()
 /** Items in the list before what is up next: "Now playing" and the song
  *  playing. */
 private const val LEAD = 2
+
+/** Each row's own side padding, the list running the screen's width for
+ *  [SwipeRow]. */
+private val SIDE = 16.dp
 
 /** A row of what is up next: a part's heading, a song at its [place] in
  *  the queue, or the one standing for Tonearm DJ's picks. */
@@ -275,6 +279,7 @@ private fun QueuePane(core: Core, party: PartyUi, onAsk: (PartyAsk?) -> Unit, on
                         rowPx,
                         upNext.size,
                         enabled = !fixed,
+                        inset = SIDE,
                         // Headings stay put: only songs are picked up.
                         place = { info -> (info.index - LEAD).takeIf { upNext.getOrNull(it) is UpNext.Track } ?: -1 },
                     ) { a, b ->
@@ -295,7 +300,7 @@ private fun QueuePane(core: Core, party: PartyUi, onAsk: (PartyAsk?) -> Unit, on
             ) {
                 // LEAD counts these two.
                 item(key = "now-label") {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = SIDE), verticalAlignment = Alignment.CenterVertically) {
                         SectionLabel("Now playing")
                         Spacer(Modifier.weight(1f))
                         votes?.takeIf { it.skip.isNotEmpty() }?.let { v ->
@@ -307,11 +312,11 @@ private fun QueuePane(core: Core, party: PartyUi, onAsk: (PartyAsk?) -> Unit, on
                     }
                 }
                 item(key = "now") {
-                    QueueRow(core, songs[index], tempos[songs[index].videoId], current = true, adder = adders[songs[index].videoId], onLongClick = { onMenu(songs[index], null) })
+                    QueueRow(core, songs[index], tempos[songs[index].videoId], current = true, adder = adders[songs[index].videoId], modifier = Modifier.padding(horizontal = SIDE), onLongClick = { onMenu(songs[index], null) })
                 }
                 itemsIndexed(upNext) { i, row ->
                     if (row is UpNext.Heading) {
-                        Row(Modifier.rowShift(drag, i, rowPx).fillMaxWidth().height(QUEUE_ROW), verticalAlignment = Alignment.Bottom) {
+                        Row(Modifier.rowShift(drag, i, rowPx).fillMaxWidth().padding(horizontal = SIDE).height(QUEUE_ROW), verticalAlignment = Alignment.Bottom) {
                             SectionLabel(row.text)
                             if (i == 0 && clears) {
                                 Spacer(Modifier.weight(1f))
@@ -323,7 +328,7 @@ private fun QueuePane(core: Core, party: PartyUi, onAsk: (PartyAsk?) -> Unit, on
                         return@itemsIndexed
                     }
                     if (row is UpNext.Dj) {
-                        DjQueueRow(core, Modifier.rowShift(drag, i, rowPx))
+                        DjQueueRow(core, Modifier.rowShift(drag, i, rowPx).padding(horizontal = SIDE))
                         return@itemsIndexed
                     }
                     val (place, song) = row as UpNext.Track
@@ -352,7 +357,7 @@ private fun QueuePane(core: Core, party: PartyUi, onAsk: (PartyAsk?) -> Unit, on
                             onVote = { vote(song.videoId, false) },
                             // The row picked up leaves a gap; its raised copy
                             // is drawn over the list.
-                            modifier = Modifier.rowShift(drag, i, rowPx),
+                            modifier = Modifier.rowShift(drag, i, rowPx).padding(horizontal = SIDE),
                             onClick = if (locked) null else {
                                 { scope.launch(Dispatchers.IO) { runCatching { core.skipTo(place.toUInt()) } } }
                             },
@@ -371,7 +376,7 @@ private fun QueuePane(core: Core, party: PartyUi, onAsk: (PartyAsk?) -> Unit, on
                     lifted = true,
                     handle = true,
                     adder = adders[song.videoId],
-                    modifier = Modifier.liftedAt(drag, rowPx),
+                    modifier = Modifier.liftedAt(drag, rowPx).padding(horizontal = SIDE),
                 )
             }
     }
