@@ -13999,6 +13999,9 @@ export component AppWindow inherits Window {
     callback party-clear();
     // This computer plays the Party it hosts, so can clear its queue.
     in property <bool> party-clears;
+    // The queue the last play replaced can be put back.
+    in property <bool> queue-back;
+    callback queue-put-back();
     callback party-picked(int);
     public function party-choose(title: string, options: [string]) {
         Choice.owner = "party";
@@ -19147,6 +19150,14 @@ export component AppWindow inherits Window {
                 primary: root.party-skip-voted;
                 text: "Vote to skip • " + root.party-skip;
                 clicked => { root.party-vote-skip(); }
+            }
+            // Never in a Party, so never beside the vote.
+            if root.queue-back: PillButton {
+                x: parent.width - self.width - Edge.thumb - Edge.row;
+                y: -4px;
+                small: true;
+                text: "Put my queue back";
+                clicked => { root.queue-put-back(); }
             }
             QueueRow {
                 x: Edge.panel;

@@ -33,8 +33,8 @@ const REALIGN_FOR: std::time::Duration = std::time::Duration::from_secs(20);
 /// its two songs alone, and whether it was playing.
 pub struct Held {
     pub session: tonearm_core::session::Session,
-    playing_from: PlayingFrom,
-    playing: bool,
+    pub(crate) playing_from: PlayingFrom,
+    pub(crate) playing: bool,
 }
 
 /// A preview under way: how to find its place on the editor's picture.

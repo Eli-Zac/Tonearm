@@ -36,6 +36,7 @@ mod mini;
 mod mixing;
 mod party;
 mod play_status;
+mod put_back;
 mod recommend;
 mod reorder;
 mod save_file;
@@ -1049,6 +1050,8 @@ struct App {
     /// The queue and place set aside while the editor's preview plays its
     /// two songs alone, to put back when the editor closes.
     held: RefCell<Option<mixing::Held>>,
+    /// The queue the last play replaced, to put back.
+    put_back: RefCell<put_back::PutBack>,
     /// The next `start_queue` is the editor's preview (see `held`).
     preview_start: Cell<bool>,
     /// The editor's preview plays on the device this one controls.
@@ -4974,6 +4977,8 @@ impl App {
         }
         if preview {
             self.hold_queue();
+        } else {
+            self.queue_replaced(set_aside.as_ref());
         }
         let dj = from.key == live::ID;
         self.keep_playing_from(from);
@@ -8202,6 +8207,7 @@ impl App {
         self.sleep_tick();
         self.stealth_tick();
         self.tick_play_status();
+        self.put_back_tick();
         self.show_editor_loading();
         let playing = self.player.borrow().queue.current().and_then(|item| item.video_id.clone()).unwrap_or_default();
         let rate = tonearm_core::mix_lessons::asking(&playing).map(|(a, b)| format!("{a} into {b}")).unwrap_or_default();
@@ -10950,6 +10956,7 @@ fn main() -> Result<(), slint::PlatformError> {
         previewing: RefCell::new(None),
         preview_track: RefCell::new(None),
         held: RefCell::new(None),
+        put_back: RefCell::default(),
         preview_start: Cell::new(false),
         preview_on_remote: Cell::new(false),
         playhead_clock: Cell::new(None),
@@ -11326,6 +11333,7 @@ translate: Cell::new(load_translate()),
     });
     on!(on_install_update, |app| app.install_update());
     on!(on_toast_clicked, |app| app.toast_clicked());
+    on!(on_queue_put_back, |app| app.put_queue_back());
     on!(on_cache_choice_changed, |app, choice| app.set_cache_choice(choice));
     on!(on_clear_cache, |app| app.clear_cache());
     on!(on_local_folder_choose, |app| app.local_folder_choose());

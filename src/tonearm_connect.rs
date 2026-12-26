@@ -618,6 +618,7 @@ impl App {
         session.position = start_ms as f32 / 1000.0;
         session.volume = volume;
         let index = session.index;
+        self.put_back.borrow_mut().forget();
         self.apply_session(session, crate::PlayingFrom::default());
         if let Some(linked) = self.connect.borrow_mut().as_mut() {
             linked.link.took_over(hand.playing);
