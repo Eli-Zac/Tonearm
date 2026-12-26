@@ -183,22 +183,21 @@ class TonearmPlayer(private val context: Context, private val core: Tonearm) :
                 COMMAND_GET_CURRENT_MEDIA_ITEM, COMMAND_GET_TIMELINE, COMMAND_GET_METADATA,
                 COMMAND_SET_REPEAT_MODE, COMMAND_RELEASE,
             )
-            // Left out, the notification, the car and the watch drop their
-            // buttons for them.
-            .addAllIf(
-                p.canMove,
-                COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM, COMMAND_SEEK_TO_MEDIA_ITEM,
-                COMMAND_SEEK_TO_NEXT, COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
-                COMMAND_SEEK_TO_PREVIOUS, COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
-            )
-            .let {
+            .apply {
+                // Left out, the notification, the car and the watch drop their
+                // buttons for them.
+                if (p.canMove) {
+                    addAll(
+                        COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM, COMMAND_SEEK_TO_MEDIA_ITEM,
+                        COMMAND_SEEK_TO_NEXT, COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+                        COMMAND_SEEK_TO_PREVIOUS, COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+                    )
+                }
                 if (castOn) {
-                    it.addAll(
+                    addAll(
                         COMMAND_GET_DEVICE_VOLUME, COMMAND_SET_DEVICE_VOLUME_WITH_FLAGS,
                         COMMAND_ADJUST_DEVICE_VOLUME_WITH_FLAGS,
                     )
-                } else {
-                    it
                 }
             }
             .build()
