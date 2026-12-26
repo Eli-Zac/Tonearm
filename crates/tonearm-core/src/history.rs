@@ -628,7 +628,7 @@ pub fn rerank(history: &History, items: &mut Vec<Item>) {
 fn rerank_ties(history: &History, search: &Search, items: &mut [Item]) {
     let fits: Vec<_> = items.iter().map(|i| (search.order(i), search.whole(i))).collect();
     for n in 0..items.len() {
-        let ((_, fit, _), _) = fits[n];
+        let ((_, fit, ..), _) = fits[n];
         if fit.is_none() || fits[..n].contains(&fits[n]) {
             continue;
         }

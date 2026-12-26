@@ -139,7 +139,7 @@ pub fn group(page: &mut Page, query: &str) {
             // times the plays to pass the song itself.
             if answered {
                 items.sort_by_cached_key(|i| {
-                    let (original, fit, main) = search.order(i);
+                    let (original, fit, main, ..) = search.order(i);
                     (Reverse((original, fit)), Reverse(reach(i) - u32::from(!main)), !main)
                 });
             }
@@ -569,10 +569,12 @@ impl Search {
 
     /// Where `item` belongs among the results, better being greater: remakes
     /// nobody asked for last, then by its fit, then a live take of the song
-    /// typed after the song itself.
-    pub(crate) fn order(&self, item: &Item) -> (bool, Fit, bool) {
+    /// typed after the song itself, then one by the artist typed before a
+    /// cover that has the name in its title.
+    pub(crate) fn order(&self, item: &Item) -> (bool, Fit, bool, bool) {
         let take = other_take(&item.title, &self.query) && self.has_title(&core_words(&item.title));
-        (!is_variant(&item.title, &self.query), self.fit(item), !take)
+        let theirs = !self.titled && self.title_and_artist(item);
+        (!is_variant(&item.title, &self.query), self.fit(item), !take, theirs)
     }
 }
 
@@ -1284,6 +1286,11 @@ mod tests {
         ];
         assert_eq!(top(&songs, "sweet child o mine guns n roses"), songs[1].title);
         assert!(!is_variant("Tribute", ""));
+        let songs = [
+            by("One Dance (feat. Aubrey Graham Drake)", "Song • Mar Ortega • 2M plays", "Mar Ortega"),
+            by("One Dance", "Song • Drake • 3.9B plays", "Drake"),
+        ];
+        assert_eq!(top(&songs, "one dance drake"), songs[1].title);
     }
 
     #[test]
