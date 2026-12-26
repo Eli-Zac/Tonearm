@@ -21406,12 +21406,16 @@ export component AppWindow inherits Window {
     }
 
     // Whose turn it is to sing, in the room over the big lyrics, level with
-    // the view's buttons and in line with the words. A long name is cut to
-    // leave room for who is next, though never to less than a third.
+    // the view's buttons and in line with the words. Where it wouldn't fit
+    // over them, as in a narrow window, it starts further left, as far as the
+    // back button. A name still too long is cut to leave room for who is
+    // next, though never to less than a third.
     if root.expand-t > 0 && root.party-room-rest != "": Rectangle {
-        x: lyrics-view.x + 20px;
+        property <length> right: root.wide-x + root.wide-width - 96px;
+        property <length> wanted: (root.party-room-name == "" ? 0px : room-name.preferred-width) + room-rest.preferred-width + 2px;
+        x: max(root.wide-x + 60px, min(lyrics-view.x + 20px, self.right - self.wanted));
         y: top-bar + 12px;
-        width: lyrics-view.width - 20px - 88px;
+        width: max(0px, self.right - self.x);
         height: 36px;
         visible: !root.video-full;
         opacity: root.expand-t;
