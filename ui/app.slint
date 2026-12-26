@@ -1823,9 +1823,9 @@ global Opener {
     }
 }
 
-// Dragging rows into a new order, the same in both lists that have it: Edit
-// order on a playlist page and Quick access. (A song dragged anywhere else is
-// `SongDrag`'s.) Each row
+// Dragging rows into a new order, the same in every list that has it: Edit
+// order on a playlist page, Quick access and a Party's members. (A song
+// dragged anywhere else is `SongDrag`'s.) Each row
 // presses through a `DragTouch`; each list has one `DragList`. The row
 // picked up stays where it was, shaded darker; a label with its title
 // rides beside the pointer; a `DropLine` shows where it would land, and a
@@ -13591,10 +13591,11 @@ export component AppWindow inherits Window {
     out property <length> ro-list-h;
     out property <length> ro-list-content;
 
-    // Escape, or the window losing focus, mid drag: the song goes back
-    // where it was, and the rest of that press moves nothing.
+    // Escape, or the window losing focus, mid drag: the song, or the Party's
+    // member, goes back where it was, and the rest of that press moves nothing.
     public function ro-cancel() {
         ro-drag.cancel();
+        member-drag.cancel();
     }
 
     // lyrics: state 0 none, 1 loading, 2 ready, 3 not found
@@ -14025,6 +14026,11 @@ export component AppWindow inherits Window {
     in property <bool> party-tv-queue;
     callback party-tv-toggled(int);
     callback party-remove(string);
+    // The host may drag the members, to set whose turn comes after whose: the
+    // member held, and the place in the list they are dropped at.
+    in property <bool> party-can-order;
+    property <string> party-held;
+    callback party-member-moved(string, int);
     // Asked of a guest before joining: where to listen, this computer as
     // well as the host's speaker (true) or the host's speaker alone. Nothing
     // is joined until Join.
@@ -19487,6 +19493,14 @@ export component AppWindow inherits Window {
                         y: 110px;
                         height: parent.height - 110px;
                         content-height: party-body.preferred-height;
+                        content-y <=> member-drag.scroll;
+                        init => {
+                            member-drag.scroll = 0px;
+                            member-drag.view = self.height;
+                            member-drag.content = self.content-height;
+                        }
+                        changed height => { member-drag.view = self.height; }
+                        changed content-height => { member-drag.content = self.content-height; }
                         party-body := VerticalLayout {
                             padding-left: 20px;
                             padding-right: 20px;
@@ -19603,19 +19617,39 @@ export component AppWindow inherits Window {
                                 fixed: !root.party-host;
                                 changed(i) => { root.party-set-mode(i); }
                             }
-                            VerticalLayout {
+                            members-box := VerticalLayout {
                                 spacing: 0px;
                                 PartyViewLabel { text: "Members"; }
-                                for member in root.party-members: ArtRow {
+                                if root.party-can-order: Text {
+                                    height: 20px;
+                                    text: "Drag to set whose turn is next";
+                                    color: Theme.dim;
+                                    font-size: 12px;
+                                    vertical-alignment: center;
+                                }
+                                for member[index] in root.party-members: member-row := ArtRow {
                                     height: 56px;
                                     small: true;
                                     art-x: 0px;
                                     end: 90px;
                                     links: false;
-                                    background: transparent;
+                                    background: member-drag.from == index ? Lift.held : transparent;
                                     item: { title: member.name, subtitle: member.line };
                                     letter: member.letter;
                                     face-color: member.color;
+                                    // Under Remove, so a press on that drags nothing.
+                                    if root.party-can-order: DragTouch {
+                                        mouse-cursor: self.dragging ? DragNow.cursor : Scroll.active ? default : grab;
+                                        begin => {
+                                            root.party-held = member.id;
+                                            member-drag.begin();
+                                        }
+                                        drag(offset, pressed-at) => {
+                                            member-drag.grab(index, members-box.y + member-row.y, offset, pressed-at);
+                                        }
+                                        drop => { member-drag.drop(); }
+                                        loose => { member-drag.let-go(); }
+                                    }
                                     if root.party-host && !member.host: PillButton {
                                         x: parent.width - self.width;
                                         y: (parent.height - self.height) / 2;
@@ -19624,6 +19658,12 @@ export component AppWindow inherits Window {
                                     }
                                 }
                             }
+                        }
+                        // Where the held member would drop, between two rows.
+                        if member-drag.gap >= 0: DropLine {
+                            x: 20px;
+                            y: member-drag.line-y - self.height / 2;
+                            width: parent.width - 40px;
                         }
                     }
                 }
@@ -24991,6 +25031,13 @@ export component AppWindow inherits Window {
         }
         reordered(from, to) => { root.pinned-moved(from, to); }
         dropped-into(from, onto) => { root.pinned-into(from, onto); }
+    }
+    // The Party's members, for the host to set whose turn comes after whose.
+    member-drag := DragList {
+        step: 56px;
+        label: self.from >= 0 && self.from < root.party-members.length ? root.party-members[self.from].name : "";
+        count: root.party-members.length;
+        reordered(from, to) => { root.party-member-moved(root.party-held, to); }
     }
 
     if SongDrag.on: DragLabel {

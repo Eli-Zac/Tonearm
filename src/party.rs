@@ -30,6 +30,7 @@ use tonearm_core::party_list::{self, Asked, Pick, Played};
 use tonearm_core::party_mode::Mode;
 use tonearm_core::party_people::{self, People};
 use tonearm_core::party_sync::Governor;
+use tonearm_core::party_turns::Turns;
 use tonearm_core::party_votes::{self, Vote, Votes};
 use tonearm_core::queue::{Queue, Repeat};
 
@@ -111,6 +112,8 @@ pub(crate) struct Here {
     shared_pause: bool,
     /// The host's pick; a guest has it from the host's state.
     mode: Mode,
+    /// The turn order the host dragged the members into, the same way.
+    turns: Turns,
     /// The votes while the mode is Voting: kept here by the device playing
     /// the Party, from its state on every other.
     votes: Votes,
@@ -378,6 +381,7 @@ impl App {
             others_control: false,
             shared_pause: true,
             mode,
+            turns: Turns::default(),
             votes: Votes::default(),
             karaoke: Karaoke::default(),
             state: Value::Null,
@@ -565,7 +569,7 @@ impl App {
     /// Changes one of the host's settings, on the account's device that
     /// plays the Party.
     fn party_set(self: &Rc<Self>, setting: PartySetting) {
-        let elsewhere = self.connect.borrow_mut().as_mut().is_some_and(|l| l.link.set_party_setting(setting));
+        let elsewhere = self.connect.borrow_mut().as_mut().is_some_and(|l| l.link.set_party_setting(&setting));
         if !elsewhere {
             self.party_setting(setting);
         }
@@ -573,30 +577,57 @@ impl App {
 
     /// Makes one of the host's settings so, as the device playing the Party.
     pub(crate) fn party_setting(self: &Rc<Self>, setting: PartySetting) {
-        {
+        let picked = {
             let mut party = self.party.borrow_mut();
             let Some(here) = party.as_mut().filter(|h| h.ticket.host) else { return };
             here.pacer.reset();
-            match setting {
-                PartySetting::SharedPause(on) => here.shared_pause = on,
+            let picked = match setting {
+                PartySetting::SharedPause(on) => {
+                    here.shared_pause = on;
+                    self.ui.set_party_shared_pause(on);
+                    return;
+                }
                 PartySetting::Mode(mode) => {
                     here.karaoke.picked(here.mode, mode);
                     here.mode = mode;
                     here.votes = Votes::default();
-                    mode.arrange(&mut self.player.borrow_mut().queue, |item| here.owner(item));
+                    Some(mode)
                 }
+                PartySetting::Turns(turns) => {
+                    here.turns = turns;
+                    None
+                }
+            };
+            // The queue set aside for a preview, not its pair.
+            let here = &*here;
+            let arrange = |queue: &mut Queue<Item>| here.turns.arrange(here.mode, &here.members, queue, |item| here.owner(item));
+            if self.change_held(arrange).is_none() {
+                arrange(&mut self.player.borrow_mut().queue);
             }
+            picked
+        };
+        if let Some(mode) = picked {
+            self.ui.set_party_mode(mode.index() as i32);
+            self.party_show_votes();
+            self.dj_for_party(true);
         }
-        match setting {
-            PartySetting::SharedPause(on) => self.ui.set_party_shared_pause(on),
-            PartySetting::Mode(mode) => {
-                self.ui.set_party_mode(mode.index() as i32);
-                self.party_show_votes();
-                self.dj_for_party(true);
-                self.rebuild_queue_model();
-                self.prefetch_next();
-            }
-        }
+        self.party_show_members();
+        self.rebuild_queue_model();
+        self.prefetch_next();
+    }
+
+    /// The host drags a member to the place `to` in the list, which sets whose
+    /// turn comes after whose. Shown at once, wherever the Party plays.
+    pub(crate) fn party_move_member(self: &Rc<Self>, id: &str, to: usize) {
+        let turns = {
+            let mut party = self.party.borrow_mut();
+            let Some(here) = party.as_mut().filter(|h| h.ticket.host) else { return };
+            let Some(turns) = here.turns.dragged(here.mode, &here.members, id, to) else { return };
+            here.turns = turns.clone();
+            turns
+        };
+        self.party_show_members();
+        self.party_set(PartySetting::Turns(turns));
     }
 
     /// Adds a song to the queue by hand, where the Party's mode has it, for
@@ -607,8 +638,12 @@ impl App {
         {
             let party = self.party.borrow();
             let here = party.as_ref().filter(|h| h.ticket.host);
-            let mode = here.map_or(Mode::Normal, |h| h.mode);
-            let place = mode.place(by.map(|a| a.id.as_str()), batch, |item: &Item| here.and_then(|h| h.owner(item)));
+            let owner = |item: &Item| here.and_then(|h| h.owner(item));
+            let who = by.map(|a| a.id.as_str());
+            let place = match here {
+                Some(h) => h.turns.place(h.mode, &h.members, who, batch, owner),
+                None => Turns::default().place(Mode::Normal, &[], who, batch, owner),
+            };
             // A guest's goes in the queue set aside for a preview, not its
             // pair, to be there when that queue comes back.
             if by.is_some() && self.held.borrow().is_some() {
@@ -1147,8 +1182,9 @@ impl App {
         let party = self.party.borrow();
         let Some(here) = party.as_ref() else { return };
         let rows: Vec<crate::PartyMember> = here
-            .members
-            .iter()
+            .turns
+            .shown(here.mode, &here.members)
+            .into_iter()
             .map(|m| crate::PartyMember {
                 id: m.id.clone().into(),
                 name: m.name.clone().into(),
@@ -1159,6 +1195,7 @@ impl App {
             })
             .collect();
         self.ui.set_party_members(ModelRc::new(VecModel::from(rows)));
+        self.ui.set_party_can_order(here.ticket.host && here.mode.takes_turns());
     }
 
     /// What the host sends: the song, playing or not, where in it, and the
@@ -1216,6 +1253,7 @@ impl App {
         .to_json();
         if let Some(here) = party.as_ref() {
             here.people.put_in(&mut state, &here.members);
+            here.turns.put_in(&mut state);
             if here.mode.by_votes() {
                 here.votes.put_in(&mut state);
             }
@@ -1244,6 +1282,7 @@ impl App {
                             if let Some(kept) = party::Kept::of(&state) {
                                 here.shared_pause = kept.shared_pause;
                                 here.mode = kept.mode;
+                                here.turns = kept.turns;
                                 here.adders = kept.adders;
                                 here.people.hear(&state, &mut here.members);
                                 here.votes = Votes::of_state(&state);
@@ -1355,21 +1394,23 @@ impl App {
         // The host's settings, from its state. The host's own stay its own:
         // an echo of an older state could turn them back.
         let holds = self.connect_holds_party();
-        let (shared, mode, renamed) = {
+        let (shared, mode, members_changed) = {
             let mut party = self.party.borrow_mut();
             let Some(here) = party.as_mut() else { return };
-            let mut renamed = false;
+            let mut members_changed = false;
             if !here.ticket.host || !holds {
-                renamed = here.people.hear(&state, &mut here.members);
+                members_changed = here.people.hear(&state, &mut here.members);
+                members_changed |= here.turns.hear(&state);
                 here.shared_pause = party::shared_pause(&state);
                 if let Some(mode) = Mode::said_in(&state) {
+                    members_changed |= mode != here.mode;
                     here.mode = mode;
                     here.votes = Votes::of_state(&state);
                 }
             }
-            (here.shared_pause, here.mode, renamed)
+            (here.shared_pause, here.mode, members_changed)
         };
-        if renamed {
+        if members_changed {
             self.party_show_members();
         }
         self.ui.set_party_shared_pause(shared);

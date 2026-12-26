@@ -11288,6 +11288,7 @@ translate: Cell::new(load_translate()),
     on!(on_party_set_mode, |app, index| app.party_set_mode(tonearm_core::party_mode::Mode::at(index as usize)));
     on!(on_party_tv_toggled, |app, part| app.party_set_tv(part));
     on!(on_party_remove, |app, id| app.party_remove(id.to_string()));
+    on!(on_party_member_moved, |app, id, to| app.party_move_member(&id, to.max(0) as usize));
     on!(on_tonearm_sign_out, |app| app.tonearm_sign_out());
     on!(on_connect_choice_changed, |app, choice| app.connect_set_on(choice == 0));
     on!(on_connect_picked, |app, index| app.connect_picked(index as usize));
