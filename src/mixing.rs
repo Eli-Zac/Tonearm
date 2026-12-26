@@ -745,7 +745,7 @@ impl App {
     /// Each tick of a preview's lead-in: if the player has since planned the
     /// mix elsewhere (as the songs' lyrics came in), the preview moves to
     /// just before where it now is.
-    pub(crate) fn preview_realign(&self, position: f32, duration: f32) {
+    pub(crate) fn preview_realign(self: &Rc<Self>, position: f32, duration: f32) {
         let Some((from, out_start)) = self
             .preview_track
             .borrow()

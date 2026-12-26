@@ -315,10 +315,12 @@ impl App {
     }
 
     /// The Vocals button and card for the song playing, as the device playing
-    /// it says while this computer is its remote.
+    /// it says while this computer is its remote. None for a Party guest who
+    /// hears the host's speaker, whose sound isn't made here.
     pub(crate) fn show_singing(&self) {
         let song = self.playing_id();
         let (vocals, can_enhance) = match self.connect_remote_vocals() {
+            _ if self.party_heard_elsewhere() => (None, false),
             Some(remote) => (remote, false),
             None => {
                 let (badge, can_enhance) = self.singing_badge(song.as_deref());

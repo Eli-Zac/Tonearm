@@ -2126,6 +2126,12 @@ impl Tonearm {
     }
 }
 
+/// Whether the Party's music comes from the host's speaker alone, for a guest
+/// not listening here.
+pub(crate) fn heard_elsewhere() -> bool {
+    PARTY.lock().unwrap().as_ref().is_some_and(|h| !h.ticket.host && !h.local)
+}
+
 /// The Party this phone hosts, for a cast's screen: its name, code and
 /// who is in it, the host first. None for a guest or no Party: a guest
 /// never plays the audio, so never casts.

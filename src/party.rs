@@ -878,6 +878,12 @@ impl App {
         self.party.borrow().as_ref().is_some_and(|h| !h.ticket.host)
     }
 
+    /// Whether the Party's music comes from the host's speaker alone, for a
+    /// guest not listening here.
+    pub(crate) fn party_heard_elsewhere(&self) -> bool {
+        self.party.borrow().as_ref().is_some_and(|h| !h.ticket.host && !h.local)
+    }
+
     /// A guest's Play next or Add to queue: to the Party instead of this
     /// computer's queue. False when not a guest in a Party.
     pub(crate) fn party_guest_add(self: &Rc<Self>, item: &Item, next: bool) -> bool {

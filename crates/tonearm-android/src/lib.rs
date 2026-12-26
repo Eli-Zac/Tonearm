@@ -2297,10 +2297,12 @@ pub struct SingingShown {
 }
 
 /// None where the singing can't be turned down: on the device this phone is a
-/// remote for, or while casting, whose sound isn't made here.
+/// remote for, while casting, or for a Party guest who hears the host's
+/// speaker, whose sound isn't made here.
 #[uniffi::export]
 pub fn singing_shown(video_id: Option<String>) -> Option<SingingShown> {
     let vocals = match connect::remote_vocals() {
+        _ if party::heard_elsewhere() => None,
         Some(remote) => remote,
         None if cast::is_casting() => None,
         None => tonearm_core::karaoke::vocals(video_id.as_deref()),
