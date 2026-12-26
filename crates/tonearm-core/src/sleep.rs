@@ -21,7 +21,7 @@ pub const OPTIONS: [&str; 9] = [
 /// The minutes behind choices 1 to 5.
 const MINUTES: [u64; 5] = [5, 15, 30, 45, 60];
 
-/// The choice whose length the user types: the apps ask for it, then call
+/// The choice whose length the user gives: the apps ask for it, then call
 /// [`Timer::pick_length`].
 pub const CUSTOM: usize = 6;
 /// The choice that stops once the playing song ends.

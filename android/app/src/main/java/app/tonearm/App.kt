@@ -168,7 +168,7 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
     // once. Left focused while the sheet slid away, Android kept the
     // cursor's handle on screen after the box was gone, until the app was
     // left and opened again.
-    val typing = editOpen != null || newOpen || sleepLengthOpen
+    val typing = editOpen != null || newOpen
     LaunchedEffect(typing) {
         if (!typing) focus.clearFocus(force = true)
     }
@@ -1118,14 +1118,12 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
                 }
         }
         Sheet(sleepLengthOpen, { sleepLengthOpen = false }) {
-            SleepLengthSheet(remember(core) { core.sleepLengthHint() }, { sleepLengthOpen = false }) { typed ->
+            SleepLengthSheet({ sleepLengthOpen = false }) { minutes ->
+                sleepLengthOpen = false
                 scope.launch {
-                    val wrong = withContext(Dispatchers.IO) { core.setSleepLength(typed) }
-                    if (wrong != null) {
-                        toast = wrong
-                    } else {
-                        sleepLengthOpen = false
-                        sleep = withContext(Dispatchers.IO) { core.sleepTimer() }
+                    sleep = withContext(Dispatchers.IO) {
+                        core.setSleepLength(minutes.toUInt())
+                        core.sleepTimer()
                     }
                 }
             }

@@ -38,19 +38,9 @@ impl Tonearm {
         self.change_sleep(|timer| timer.pick(choice as usize, Instant::now()));
     }
 
-    /// Starts the timer with the length typed. Gives what is wrong with one
-    /// it can't take.
-    pub fn set_sleep_length(&self, typed: String) -> Option<String> {
-        let Some(minutes) = sleep::parse_length(&typed) else {
-            return Some(sleep::LENGTH_WRONG.into());
-        };
-        self.change_sleep(|timer| timer.pick_length(minutes, Instant::now()));
-        None
-    }
-
-    /// What to type for `set_sleep_length`.
-    pub fn sleep_length_hint(&self) -> String {
-        sleep::LENGTH_HINT.into()
+    /// Starts the timer with a custom length.
+    pub fn set_sleep_length(&self, minutes: u32) {
+        self.change_sleep(|timer| timer.pick_length(minutes.into(), Instant::now()));
     }
 
     pub fn sleep_timer(&self) -> SleepTimer {

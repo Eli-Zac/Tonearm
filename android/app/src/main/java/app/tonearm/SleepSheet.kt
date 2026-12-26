@@ -1,6 +1,7 @@
 package app.tonearm
 
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -12,6 +13,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -31,17 +33,29 @@ fun SleepSheet(timer: SleepTimer?, onPick: (SleepLine) -> Unit) {
     }
 }
 
-/** Asks how long the sleep timer runs, for its Custom length. */
+/** Asks how long the sleep timer runs, for its Custom length, in minutes. */
 @Composable
-fun SleepLengthSheet(hint: String, onCancel: () -> Unit, onStart: (String) -> Unit) {
-    var typed by remember { mutableStateOf("") }
+fun SleepLengthSheet(onCancel: () -> Unit, onStart: (Int) -> Unit) {
+    // Past the longest of the lengths offered beside it.
+    var hours by remember { mutableIntStateOf(1) }
+    var minutes by remember { mutableIntStateOf(30) }
+    val length = hours * 60 + minutes
     SheetFrame {
         Column(Modifier.padding(horizontal = 20.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Title("Custom length", size = 20.sp, weight = FontWeight.Bold)
-            Field(typed, { typed = it }, hint, focus = true)
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Box(Modifier.fillMaxWidth().height(WheelRow).clip(Tonearm.fieldShape).background(Color(0x10FFFFFF)))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    NumberWheel("Hours", 12, hours, { hours = it }, Modifier.width(72.dp))
+                    Dim("h", 16.sp)
+                    Spacer(Modifier.width(24.dp))
+                    NumberWheel("Minutes", 60, minutes, { minutes = it }, Modifier.width(72.dp))
+                    Dim("min", 16.sp)
+                }
+            }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
                 PillButton("Cancel", onClick = onCancel)
-                PillButton("Start", primary = true) { onStart(typed) }
+                PillButton("Start", primary = true, enabled = length > 0) { onStart(length) }
             }
         }
     }
