@@ -16,7 +16,7 @@ const EVERY: Duration = Duration::from_millis(250);
 const HOLD: Duration = Duration::from_millis(200);
 /// How long what leaves takes to fade where it is, before the line closes up.
 const FADE_OUT: Duration = Duration::from_millis(210);
-/// The places on the line, and after it for Developer options' part: the
+/// The places on the line, and after it for the Status line page's part: the
 /// last one takes what is over.
 const PLACES: usize = 4;
 const DETAIL_PLACES: usize = 2;
@@ -59,7 +59,7 @@ impl Shown {
 }
 
 impl App {
-    /// What the line says now, and Developer options' part of it: a Party
+    /// What the line says now, and the Status line page's part of it: a Party
     /// guest's is the host's, a Tonearm Connect remote's the playing
     /// device's.
     fn play_status_now(&self) -> (String, String) {
@@ -79,7 +79,7 @@ impl App {
         (line, details.unwrap_or_default())
     }
 
-    /// Developer options' switches for the line, as saved.
+    /// The Status line page's switches for the line, as saved.
     pub(crate) fn show_dev_status(&self) {
         let rows = settings::DEV_STATUS.iter().zip(settings::dev_status_all());
         let rows = rows.map(|((_, title, about), on)| DevSwitch { title: (*title).into(), about: (*about).into(), on });

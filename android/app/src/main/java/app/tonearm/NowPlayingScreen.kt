@@ -136,7 +136,7 @@ fun NowPlayingScreen(
     }
     // The time into the song, every frame, for the lyrics.
     val time = rememberSongTime(controller, now.playing, now.id ?: "")
-    // The song's bass hits, for the cover's pulse (Settings > Customization),
+    // The song's bass hits, for the cover's pulse (Settings > Appearance),
     // looked for again until the song is analysed.
     val pulseOn = remember(Prefs.version) { core.coverPulse() }
     val bassHits by produceState(FloatArray(0), now.id, pulseOn) {
@@ -760,7 +760,7 @@ fun SeekBar(now: NowPlaying, controller: MediaController) {
             StatusWords(status.line, Modifier.align(Alignment.Center).padding(horizontal = 40.dp).shone(shine, 0), status.heard)
             Dim(if (duration > 0) clock(duration) else "", 12.sp, modifier = Modifier.align(Alignment.CenterEnd))
         }
-        // What Developer options adds about where the song comes from. Its
+        // What the Status line page adds about where the song comes from. Its
         // room is there for as long as any of them is on.
         status.details?.let {
             Box(Modifier.fillMaxWidth().height(18.dp), contentAlignment = Alignment.Center) { StatusWords(it, Modifier.shone(shine, 1)) }
@@ -858,7 +858,7 @@ private fun MixMark(span: Pair<Float, Float>?, thick: () -> Dp) {
 
 /** The lines under the seek bar: what the player is doing, from the core
  *  (Buffering, Mixing, Analysing, or the quality it streams at), with a
- *  mix's tempo and key, and Developer options' line, null with them off. */
+ *  mix's tempo and key, and the Status line page's line, null with them off. */
 private data class StatusLines(
     val line: String = "",
     val details: String? = null,

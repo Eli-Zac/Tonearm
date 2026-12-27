@@ -122,13 +122,15 @@ object SettingsPages {
     const val playback = "tonearm:settings/playback"
     const val soundSync = "tonearm:settings/sound-sync"
     const val equaliser = "tonearm:settings/equaliser"
-    const val customization = "tonearm:settings/customization"
+    const val tv = "tonearm:settings/tv"
+    const val appearance = "tonearm:settings/appearance"
+    const val lyrics = "tonearm:settings/lyrics"
     const val downloads = "tonearm:settings/downloads"
-    const val storage = "tonearm:settings/storage"
+    const val privacy = "tonearm:settings/privacy"
     const val waiting = "tonearm:settings/waiting"
     const val stealth = "tonearm:settings/stealth"
     const val assistants = "tonearm:settings/assistants"
-    const val developer = "tonearm:settings/developer"
+    const val help = "tonearm:settings/help"
     const val statusLine = "tonearm:settings/status-line"
     const val signIn = "tonearm:settings/sign-in"
     const val spotifySignIn = "tonearm:settings/spotify-sign-in"
@@ -174,13 +176,15 @@ fun SettingsScreen(
                 SettingsPages.playback -> "Playback"
                 SettingsPages.soundSync -> "Sound sync"
                 SettingsPages.equaliser -> "Equaliser"
-                SettingsPages.customization -> "Customization"
-                SettingsPages.downloads -> "Downloads"
-                SettingsPages.storage -> "Storage and history"
+                SettingsPages.tv -> "What the TV shows"
+                SettingsPages.appearance -> "Appearance"
+                SettingsPages.lyrics -> "Lyrics"
+                SettingsPages.downloads -> "Downloads and storage"
+                SettingsPages.privacy -> "Privacy and history"
                 SettingsPages.waiting -> "Waiting to send"
                 SettingsPages.stealth -> "Stealth mode"
                 SettingsPages.assistants -> "AI assistants"
-                SettingsPages.developer -> "Developer options"
+                SettingsPages.help -> "Help"
                 SettingsPages.statusLine -> "Status line"
                 else -> "Settings"
             },
@@ -196,15 +200,17 @@ fun SettingsScreen(
                 SettingsPages.playback -> PlaybackPage(core, onOpen)
                 SettingsPages.soundSync -> SoundSyncPage()
                 SettingsPages.equaliser -> EqualiserPage()
-                SettingsPages.customization -> CustomizationPage(core)
-                SettingsPages.downloads -> DownloadsPage(core)
-                SettingsPages.storage -> StoragePage(core, onOpen, onToast)
+                SettingsPages.tv -> TvPage(core)
+                SettingsPages.appearance -> AppearancePage(core)
+                SettingsPages.lyrics -> LyricsPage(core, onOpen)
+                SettingsPages.downloads -> DownloadsPage(core, onToast)
+                SettingsPages.privacy -> PrivacyPage(core, onOpen, onToast)
                 SettingsPages.waiting -> WaitingPage(core, onToast)
                 SettingsPages.stealth -> StealthPage(core, onToast)
                 SettingsPages.assistants -> AssistantsPage(core, onToast)
-                SettingsPages.developer -> DeveloperPage(onOpen)
+                SettingsPages.help -> HelpPage(core, onOpen, onToast)
                 SettingsPages.statusLine -> StatusLinePage(core)
-                else -> RootPage(core, onOpen)
+                else -> RootPage(onOpen)
             }
         }
     }
@@ -411,28 +417,33 @@ private fun AssistantsPage(core: Core, onToast: (String) -> Unit) {
 }
 
 @Composable
-private fun RootPage(core: Core, onOpen: (String) -> Unit) {
+private fun RootPage(onOpen: (String) -> Unit) {
     SettingsPageRow(title = "Connections", icon = Icons.connections) {
         onOpen(SettingsPages.accounts)
     }
     SettingsPageRow(title = "Playback", icon = Icons.speakerHigh) {
         onOpen(SettingsPages.playback)
     }
-    SettingsPageRow(title = "Customization", icon = Icons.sparkle) {
-        onOpen(SettingsPages.customization)
+    SettingsPageRow(title = "Appearance", icon = Icons.sparkle) {
+        onOpen(SettingsPages.appearance)
     }
-    SettingsPageRow(title = "Downloads", icon = Icons.download) {
+    SettingsPageRow(title = "Lyrics", icon = Icons.lyrics) {
+        onOpen(SettingsPages.lyrics)
+    }
+    SettingsPageRow(title = "Downloads and storage", icon = Icons.download) {
         onOpen(SettingsPages.downloads)
     }
-    SettingsPageRow(title = "Storage and history", icon = Icons.clock) {
-        onOpen(SettingsPages.storage)
+    SettingsPageRow(title = "Privacy and history", logo = R.drawable.ic_stealth) {
+        onOpen(SettingsPages.privacy)
     }
-    SettingsPageRow(title = "Stealth mode", logo = R.drawable.ic_stealth) {
-        onOpen(SettingsPages.stealth)
+    SettingsPageRow(title = "Help", icon = Icons.question) {
+        onOpen(SettingsPages.help)
     }
-    SettingsPageRow(title = "Developer options", icon = Icons.code) {
-        onOpen(SettingsPages.developer)
-    }
+}
+
+/** The version and its updates, and what helps when something goes wrong. */
+@Composable
+private fun HelpPage(core: Core, onOpen: (String) -> Unit, onToast: (String) -> Unit) {
     val context = LocalContext.current
     val version = remember { Updater.current(context) }
     Card {
@@ -444,6 +455,35 @@ private fun RootPage(core: Core, onOpen: (String) -> Unit) {
                 runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(uniffi.tonearm_android.reportLink(version)))) }
             }
         }
+    }
+    SettingsHeading("For fixing problems")
+    val scope = rememberCoroutineScope()
+    // Android's save screen, then the log written where it says.
+    val saveLog = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.CreateDocument("text/plain"),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val out = context.contentResolver.openOutputStream(uri, "wt") ?: error("Couldn't open the file")
+                    out.use { it.write(core.logText().toByteArray()) }
+                }
+            }
+            onToast(result.fold({ "Saved the log" }, { "Couldn't save the log: ${it.message}" }))
+        }
+    }
+    Card {
+        SettingRow(
+            "Logs",
+            "What Tonearm writes down as it runs, and why it closed if it did. Save a copy to send when reporting a problem.",
+            Modifier.padding(20.dp),
+        ) {
+            PillButton("Save a copy") { saveLog.launch("tonearm-log.txt") }
+        }
+    }
+    SubpageRow("Status line", "More about the stream, under the seek bar", icon = Icons.text) {
+        onOpen(SettingsPages.statusLine)
     }
 }
 
@@ -617,14 +657,7 @@ private fun AccountPage(core: Core, onOpen: (String) -> Unit) {
     }
 }
 
-@Composable
-private fun DeveloperPage(onOpen: (String) -> Unit) {
-    SubpageRow("Status line", "More about the stream, under the seek bar", icon = Icons.text) {
-        onOpen(SettingsPages.statusLine)
-    }
-}
-
-/** What Developer options adds under the seek bar, listed by the core. */
+/** What the Status line page adds under the seek bar, listed by the core. */
 @Composable
 private fun StatusLinePage(core: Core) {
     var switches by remember(Prefs.version) { mutableStateOf(uniffi.tonearm_android.devStatusSwitches()) }
@@ -643,6 +676,43 @@ private fun StatusLinePage(core: Core) {
 
 @Composable
 private fun PlaybackPage(core: Core, onOpen: (String) -> Unit) {
+    SettingsHeading("Sound")
+    Card {
+        ChoiceSetting(
+            "Playback quality on Wi-Fi",
+            "Low uses the least data, at 48 kbps. Normal is 128 kbps. High is the best YouTube has for the song (256 kbps for some), and drops to Normal on a slow connection; Always high never does.",
+            remember(Prefs.version) { core.qualityChoices(false) },
+            Modifier.padding(20.dp),
+        ) {
+            core.setQuality(false, it.toUInt())
+        }
+    }
+    Card {
+        ChoiceSetting(
+            "Playback quality on mobile data",
+            "The same, while the phone is on mobile data.",
+            remember(Prefs.version) { core.qualityChoices(true) },
+            Modifier.padding(20.dp),
+        ) {
+            core.setQuality(true, it.toUInt())
+        }
+    }
+    Card {
+        ChoiceSetting(
+            "Volume levelling",
+            "Plays every song at about the same loudness, using YouTube's own measure of each one. Loud also lifts quiet songs a little.",
+            remember(Prefs.version) { core.levellingChoices() },
+            Modifier.padding(20.dp),
+        ) {
+            core.setLevelling(it.toUInt())
+            Prefs.syncSoon(core)
+        }
+    }
+    val equaliser = remember { equaliserView() }
+    SubpageRow("Equaliser", if (equaliser.on) equaliser.presets[equaliser.preset.toInt()] else "Off", icon = Icons.equaliser) {
+        onOpen(SettingsPages.equaliser)
+    }
+    SettingsHeading("Between songs")
     CrossfadeCard(core)
     Card {
         var on by remember(Prefs.version) { mutableStateOf(core.crossfadeManual()) }
@@ -652,13 +722,21 @@ private fun PlaybackPage(core: Core, onOpen: (String) -> Unit) {
             Prefs.syncSoon(core)
         }
     }
-    PlaybackPageRest(core)
-    val equaliser = remember { equaliserView() }
-    SubpageRow("Equaliser", if (equaliser.on) equaliser.presets[equaliser.preset.toInt()] else "Off", icon = Icons.equaliser) {
-        onOpen(SettingsPages.equaliser)
+    SettingsHeading("Videos and TV")
+    Card {
+        ChoiceSetting(
+            "Music videos",
+            "A music video plays in the cover's place, in step with the song. Wi-Fi only keeps to the still frame on mobile data.",
+            remember(Prefs.version) { core.musicVideosChoices() },
+            Modifier.padding(20.dp),
+        ) {
+            core.setMusicVideos(it.toUInt())
+            Prefs.changed()
+            Prefs.syncSoon(core)
+        }
     }
-    SubpageRow("Sound sync", "Lyrics and visuals in step with what you hear", icon = Icons.speakerHigh) {
-        onOpen(SettingsPages.soundSync)
+    SubpageRow("What the TV shows", "Lyrics, album cover, song titles and up next", icon = Icons.tv) {
+        onOpen(SettingsPages.tv)
     }
 }
 
@@ -694,42 +772,7 @@ internal fun CrossfadeCard(core: Core) {
 }
 
 @Composable
-private fun PlaybackPageRest(core: Core) {
-    Card {
-        ChoiceSetting(
-            "Playback quality on Wi-Fi",
-            "Low uses the least data, at 48 kbps. Normal is 128 kbps. High is the best YouTube has for the song (256 kbps for some), and drops to Normal on a slow connection; Always high never does.",
-            remember(Prefs.version) { core.qualityChoices(false) },
-            Modifier.padding(20.dp),
-        ) {
-            core.setQuality(false, it.toUInt())
-        }
-    }
-    Card {
-        ChoiceSetting(
-            "Playback quality on mobile data",
-            "The same, while the phone is on mobile data.",
-            remember(Prefs.version) { core.qualityChoices(true) },
-            Modifier.padding(20.dp),
-        ) {
-            core.setQuality(true, it.toUInt())
-        }
-    }
-    Card {
-        ChoiceSetting(
-            "Volume levelling",
-            "Plays every song at about the same loudness, using YouTube's own measure of each one. Loud also lifts quiet songs a little.",
-            remember(Prefs.version) { core.levellingChoices() },
-            Modifier.padding(20.dp),
-        ) {
-            core.setLevelling(it.toUInt())
-            Prefs.syncSoon(core)
-        }
-    }
-}
-
-@Composable
-private fun CustomizationPage(core: Core) {
+private fun AppearancePage(core: Core) {
     // Grouped under headings, as on the desktop.
     SettingsHeading("Covers", "What shows in the cover's place.")
     Card {
@@ -741,17 +784,6 @@ private fun CustomizationPage(core: Core) {
                 Modifier.padding(20.dp),
             ) {
                 core.setCover(it.toUInt())
-                Prefs.changed()
-                Prefs.syncSoon(core)
-            }
-            SettingsDivider()
-            ChoiceSetting(
-                "Music videos",
-                "A music video plays in the cover's place, in step with the song. Wi-Fi only keeps to the still frame on mobile data.",
-                remember(Prefs.version) { core.musicVideosChoices() },
-                Modifier.padding(20.dp),
-            ) {
-                core.setMusicVideos(it.toUInt())
                 Prefs.changed()
                 Prefs.syncSoon(core)
             }
@@ -808,7 +840,10 @@ private fun CustomizationPage(core: Core) {
             }
         }
     }
-    SettingsHeading("Lyrics")
+}
+
+@Composable
+private fun LyricsPage(core: Core, onOpen: (String) -> Unit) {
     Card {
         Column {
             ChoiceSetting(
@@ -844,7 +879,15 @@ private fun CustomizationPage(core: Core) {
             ) { LyricHaptics.set(context, it) }
         }
     }
-    SettingsHeading("Cast screen", "What the TV shows when you cast to it.")
+    SettingsHeading("Timing")
+    SubpageRow("Sound sync", "Lyrics and visuals in step with what you hear", icon = Icons.speakerHigh) {
+        onOpen(SettingsPages.soundSync)
+    }
+}
+
+/** What the TV shows when you cast to it. */
+@Composable
+private fun TvPage(core: Core) {
     Card {
         Column {
             for ((part, title) in listOf("Lyrics", "Album cover", "Song titles", "Up next").withIndex()) {
@@ -881,9 +924,11 @@ internal fun SettingsDivider() {
     Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp).height(1.dp).background(Color(0x0FFFFFFF)))
 }
 
-/** Which songs download by themselves, over what, and how good. */
+/** Which songs download by themselves, over what, and how good; then the
+ *  room songs take. */
 @Composable
-private fun DownloadsPage(core: Core) {
+private fun DownloadsPage(core: Core, onToast: (String) -> Unit) {
+    SettingsHeading("Downloads")
     Card {
         SwitchedSlider(
             "Smart downloads",
@@ -918,10 +963,7 @@ private fun DownloadsPage(core: Core) {
             core.setDownloadQuality(it.toUInt())
         }
     }
-}
-
-@Composable
-private fun StoragePage(core: Core, onOpen: (String) -> Unit, onToast: (String) -> Unit) {
+    SettingsHeading("Storage")
     val scope = rememberCoroutineScope()
     // Counting the cache reads the disk, so it comes a moment later; its
     // line keeps its room meanwhile.
@@ -952,6 +994,16 @@ private fun StoragePage(core: Core, onOpen: (String) -> Unit, onToast: (String) 
             }
         }
     }
+}
+
+@Composable
+private fun PrivacyPage(core: Core, onOpen: (String) -> Unit, onToast: (String) -> Unit) {
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(Unit) { Stealth.refresh(core) }
+    SubpageRow("Stealth mode", if (Stealth.view?.on == true) "On" else "Off", logo = R.drawable.ic_stealth) {
+        onOpen(SettingsPages.stealth)
+    }
+    SettingsHeading("History")
     val signedIn = remember(Prefs.version) { core.connections().tonearmSignedIn }
     Card {
         SettingRow(
@@ -971,31 +1023,6 @@ private fun StoragePage(core: Core, onOpen: (String) -> Unit, onToast: (String) 
     }
     val waiting = remember { waitingLine() }
     SubpageRow("Waiting to send", waiting, icon = Icons.clock) { onOpen(SettingsPages.waiting) }
-    // Android's save screen, then the log written where it says.
-    val context = LocalContext.current
-    val saveLog = androidx.activity.compose.rememberLauncherForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.CreateDocument("text/plain"),
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    val out = context.contentResolver.openOutputStream(uri, "wt") ?: error("Couldn't open the file")
-                    out.use { it.write(core.logText().toByteArray()) }
-                }
-            }
-            onToast(result.fold({ "Saved the log" }, { "Couldn't save the log: ${it.message}" }))
-        }
-    }
-    Card {
-        SettingRow(
-            "Logs",
-            "What Tonearm writes down as it runs, and why it closed if it did. Save a copy to send when reporting a problem.",
-            Modifier.padding(20.dp),
-        ) {
-            PillButton("Save a copy") { saveLog.launch("tonearm-log.txt") }
-        }
-    }
 }
 
 /** The most plays listed for each service; the rest are counted. */

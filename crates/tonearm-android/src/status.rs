@@ -37,7 +37,7 @@ pub fn play_status_same(a: String, b: String) -> bool {
     play_status::same_but_numbers(&a, &b)
 }
 
-/// One of Developer options' switches.
+/// One of the Status line page's switches.
 #[derive(uniffi::Record)]
 pub struct DevSwitch {
     pub title: String,
@@ -45,7 +45,7 @@ pub struct DevSwitch {
     pub on: bool,
 }
 
-/// What Developer options can add under the seek bar.
+/// What the Status line page can add under the seek bar.
 #[uniffi::export]
 pub fn dev_status_switches() -> Vec<DevSwitch> {
     let on = settings::dev_status_all();
@@ -137,7 +137,7 @@ impl Tonearm {
 
 #[uniffi::export]
 impl Tonearm {
-    /// The second line, from what Developer options has on; empty for
+    /// The second line, from what the Status line page has on; empty for
     /// nothing to say, None with them all off. A Tonearm Connect remote's is
     /// the active device's; a Party guest has none.
     pub fn play_status_details(&self) -> Option<String> {

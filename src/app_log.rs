@@ -1,7 +1,7 @@
 //! The log: what Tonearm writes down as it runs, and why it closed when a
 //! panic ended it. The release build has no console, so everything sent to
 //! `eprintln!` goes into a file instead, `logs/tonearm.log` in the data
-//! folder. Settings > Storage and history opens its folder or saves a copy.
+//! folder. Settings > Help opens its folder or saves a copy.
 
 use crate::{save_file, App};
 use slint::ComponentHandle;

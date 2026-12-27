@@ -473,7 +473,7 @@ mod tests {
     }
 }
 
-/// What Developer options can add to the status line under the seek bar
+/// What the Status line page can add to the status line under the seek bar
 /// (`play_status`). Each is off until turned on.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum DevStatus {

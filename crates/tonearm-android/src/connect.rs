@@ -678,7 +678,7 @@ impl Tonearm {
         remote.state["status"].as_str().unwrap_or_default().chars().take(60).collect()
     }
 
-    /// The active device's part of the line for Developer options.
+    /// The active device's part of the line for the Status line page.
     pub(crate) fn connect_remote_details(&self) -> String {
         let link = LINK.lock().unwrap();
         link.as_ref().and_then(Link::remote).map(tonearm_core::connect_link::Remote::stream_details).unwrap_or_default()

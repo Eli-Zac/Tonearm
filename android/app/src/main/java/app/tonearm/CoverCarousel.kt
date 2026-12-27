@@ -617,7 +617,7 @@ private fun CoverFace(
         val small = song.cover?.let(::smallCover)
         if (small != null && small != song.cover) SteadyImage(small)
         SteadyImage(song.cover)
-        // Settings > Customization can keep the still cover.
+        // Settings > Appearance can keep the still cover.
         if (moving) {
             val clip by produceState<String?>(null, song.id, Prefs.version) {
                 value = withContext(Dispatchers.IO) {

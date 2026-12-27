@@ -1,7 +1,7 @@
 //! The phone's log: what Tonearm writes down as it runs, and why it closed
 //! when a panic ended it, in `logs/tonearm.log` in the app's files folder
-//! (the Windows build keeps its own the same way). Settings > Storage and
-//! history saves a copy to send when reporting a problem.
+//! (the Windows build keeps its own the same way). Settings > Help
+//! saves a copy to send when reporting a problem.
 
 use crate::Tonearm;
 use std::fs;

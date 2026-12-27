@@ -1,4 +1,4 @@
-//! Settings > Storage > Lossless files: the folder (Windows' own folder
+//! Settings > Downloads and storage > Lossless files: the folder (Windows' own folder
 //! picker), its scan and matching on a thread of their own, and what the
 //! card shows (the core's `local_library`).
 

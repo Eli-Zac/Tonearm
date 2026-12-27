@@ -2310,7 +2310,7 @@ pub fn backdrop(rgba: Vec<u8>, width: u32, height: u32) -> Vec<u8> {
 
 /// One frame of the background moving, `t` seconds in: `FRAME` pixels a
 /// side, from what `backdrop` gave. Flowing, or as a mesh, as Settings >
-/// Customization > Background style says (`settings::mesh_backdrop`).
+/// Appearance > Background style says (`settings::mesh_backdrop`).
 #[uniffi::export]
 pub fn backdrop_wave(base: Vec<u8>, t: f32) -> Vec<u8> {
     let n = tonearm_core::backdrop::BASE;

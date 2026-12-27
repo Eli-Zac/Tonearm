@@ -620,7 +620,7 @@ impl Remote {
         self.clock.as_ref().is_some_and(|c| c.playing)
     }
 
-    /// Developer options' line about where the active device has its song
+    /// The Status line page's line about where the active device has its song
     /// from; empty from one that doesn't say.
     pub fn stream_details(&self) -> String {
         let loading = self.state["status"] == "Buffering";

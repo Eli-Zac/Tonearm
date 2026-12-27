@@ -128,7 +128,7 @@ every 300 ms through a drag. The level goes with a move too, as `vocals` in the
 In a Party's Karaoke, `level` is the song's own and `own` the slider's for every
 other song, which is the one that moves.
 
-`stream` is where the song plays from, for Developer options' part of the line
+`stream` is where the song plays from, for the Status line page's part of the line
 under the seek bar: `source`, with `failed` and `trouble` or `switched` for the
 8 s after an error or a switch, and empty before there is a source. It is null
 unless one of those options is on, and changes about once a song. How much has

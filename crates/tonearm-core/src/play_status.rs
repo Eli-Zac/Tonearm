@@ -2,7 +2,7 @@
 //! while the song opens, Switching source while it waits for another one,
 //! Mixing, what a mix waits on, and otherwise the quality it plays at.
 //!
-//! Developer options (`settings::DEV_STATUS`) add a second line about where
+//! The Status line page's switches (`settings::DEV_STATUS`) add a second line about where
 //! the song comes from, which the download and the resolver report here.
 
 use crate::resolver::{format_of, quality_label};
@@ -342,7 +342,7 @@ pub fn line(now: &Now) -> String {
     .into()
 }
 
-/// The second line, from what Developer options has on.
+/// The second line, from what the Status line page has on.
 pub fn details(video_id: &str, loading: bool) -> String {
     streams().details(video_id, || saved(video_id), loading, dev_status)
 }
@@ -361,7 +361,7 @@ fn saved(video_id: &str) -> &'static str {
 }
 
 /// What a device tells its remotes for their second line: null with
-/// Developer options off, which the account's devices share, and no source
+/// the Status line page's switches off, which the account's devices share, and no source
 /// before there is one. How much has loaded stays here (see [`Viewer`]).
 pub(crate) fn shared(video_id: Option<&str>) -> Value {
     let Some(id) = video_id.filter(|_| dev_status_all().contains(&true)) else { return Value::Null };
@@ -369,7 +369,7 @@ pub(crate) fn shared(video_id: Option<&str>) -> Value {
 }
 
 /// The second line for what the device a remote controls has [`shared`],
-/// from what Developer options has on here.
+/// from what the Status line page has on here.
 pub(crate) fn remote_details(said: &Value, loading: bool, on: impl Fn(DevStatus) -> bool) -> String {
     match Origin::from_json(said) {
         // Loaded alone is on, which isn't sent.

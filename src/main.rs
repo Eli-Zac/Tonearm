@@ -7707,7 +7707,7 @@ impl App {
         // The interval the timer runs at now, in ms (0 while stopped).
         static RUNNING_MS: AtomicU64 = AtomicU64::new(0);
         let shown = !self.hidden.get() && !self.out_of_sight.get();
-        // Best performance (Settings > Customization > Performance mode)
+        // Best performance (Settings > Appearance > Performance mode)
         // flows only the expanded view's wash, as before the panel had one.
         let best_quality = self.ui.get_performance_choice() == 0;
         let mesh = self.ui.get_backdrop_style() == 1;

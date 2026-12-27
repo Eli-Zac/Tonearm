@@ -2874,7 +2874,7 @@ component SaveButton inherits IconButton {
 // (`canvas-width` by `canvas-height`), so the panel, the player bar and
 // the fade under the cover all flow into each other. Nothing shows until
 // a cover has one, so the colour under it stays.
-// The Mesh background style (Settings > Customization > Background style),
+// The Mesh background style (Settings > Appearance > Background style),
 // as Rust works it out each frame (`tonearm_core::backdrop::mesh_look`):
 // a ground colour and four soft round patches over it, drawn here as
 // gradients at the window's full size. A picture of it stretched over the
@@ -13405,8 +13405,8 @@ export component AppWindow inherits Window {
     // videos and all, a second time underneath.
     in property <bool> video-full;
     callback video-full-asked(bool);
-    // The sung line along the bottom of a fullscreen video (Settings >
-    // Customization, and the lyrics button there).
+    // The sung line along the bottom of a fullscreen video
+    // (Settings > Lyrics, and the lyrics button there).
     in-out property <bool> video-lyrics: true;
     callback video-lyrics-changed(bool);
     // Whether Tonearm may dress up for a holiday (see Season).
@@ -13422,7 +13422,7 @@ export component AppWindow inherits Window {
     // vocal, its translation, or both; and whether any line has one.
     in property <[string]> lyrics-sub;
     in property <bool> lyrics-has-sub;
-    // The full screen cover pulses with the bass (Customization).
+    // The full screen cover pulses with the bass (Appearance).
     in-out property <bool> cover-pulse;
     callback cover-pulse-changed(bool);
     // How hard the bass hits now, 0 to 1, while the cover pulses.
@@ -13581,9 +13581,9 @@ export component AppWindow inherits Window {
     in property <bool> play-status-downloaded-out;
     in property <bool> play-status-busy;
     in property <[StatusPart]> play-status-parts;
-    // Developer options' part of it, after the tempo while Mixing.
+    // The Status line page's part of it, after the tempo while Mixing.
     in property <[StatusPart]> play-status-details;
-    // Developer options' switches for that line.
+    // The Status line page's switches for that line.
     in property <[DevSwitch]> dev-status;
     callback dev-status-changed(int, bool);
     in property <float> volume: 1.0;
@@ -13867,8 +13867,12 @@ export component AppWindow inherits Window {
     // Liking a song loves it on Last.fm. Off unless turned on.
     in-out property <bool> lastfm-love;
     callback lastfm-love-changed(bool);
-    // Which settings page shows. 0 is the main one; under it 3 is
-    // Customization, 4 Playback, 5 Storage and 7 Connections. Under Connections
+    // Which settings page shows. 0 is the main one; under it 7 is
+    // Connections, 4 Playback, 3 Appearance, 19 Lyrics, 18 Downloads and
+    // storage, 5 Privacy and history and 13 Help. Under Playback 15 is the
+    // Equaliser and 20 What the TV shows; under Lyrics 17 is Sound sync; under
+    // Privacy 12 is Stealth mode and 16 Waiting to send; under Help 14 is
+    // Status line. Under Connections
     // 6 is Tonearm, 2 YouTube Music, 8 Spotify, 9 Last.fm, 10 Discord and 11 AI assistants.
     property <int> settings-page;
     // The page moving to Settings should land on (0 for the main one), set
@@ -14176,7 +14180,7 @@ export component AppWindow inherits Window {
     in-out property <int> lastfm-period: 1;
     callback lastfm-period-changed(int);
     in property <LastfmView> lastfm-view;
-    // Lossless files (Settings > Storage): the folder, how matching
+    // Lossless files (Settings > Downloads and storage): the folder, how matching
     // stands ("312 files • 280 matched"), and the files that matched no song.
     in property <string> local-folder;
     in property <string> local-status;
@@ -16074,98 +16078,28 @@ export component AppWindow inherits Window {
                     }
                     SettingsPageRow {
                         icon: Icons.sparkle;
-                        title: "Customization";
+                        title: "Appearance";
                         clicked => { root.settings-page = 3; }
                     }
                     SettingsPageRow {
+                        icon: Icons.lyrics;
+                        title: "Lyrics";
+                        clicked => { root.settings-page = 19; }
+                    }
+                    SettingsPageRow {
                         icon: Icons.download;
-                        title: "Downloads";
+                        title: "Downloads and storage";
                         clicked => { root.settings-page = 18; }
                     }
                     SettingsPageRow {
-                        icon: Icons.clock;
-                        title: "Storage and history";
+                        stroke: "M 5 20.5 V 11 A 7 7 0 0 1 19 11 V 20.5 L 16.67 18.75 L 14.33 20.5 L 12 18.75 L 9.67 20.5 L 7.33 18.75 Z M 9.5 10.5 V 12 M 14.5 10.5 V 12";
+                        title: "Privacy and history";
                         clicked => { root.settings-page = 5; }
                     }
                     SettingsPageRow {
-                        stroke: "M 5 20.5 V 11 A 7 7 0 0 1 19 11 V 20.5 L 16.67 18.75 L 14.33 20.5 L 12 18.75 L 9.67 20.5 L 7.33 18.75 Z M 9.5 10.5 V 12 M 14.5 10.5 V 12";
-                        title: "Stealth mode";
-                        clicked => { root.settings-page = 12; }
-                    }
-                    SettingsPageRow {
-                        icon: Icons.code;
-                        title: "Developer options";
+                        icon: Icons.question;
+                        title: "Help";
                         clicked => { root.settings-page = 13; }
-                    }
-                    Rectangle {
-                        max-width: 880px;
-                        border-radius: 12px;
-                        background: #ffffff0a;
-                        ChoiceSetting {
-                            title: "Closing the window";
-                            about: "Keep playing hides Tonearm in the tray by the clock. Click the icon to bring it back, or right click it to quit.";
-                            options: ["Keep playing", "Quit"];
-                            selected <=> root.close-choice;
-                            changed(i) => { root.close-choice-changed(i); }
-                        }
-                    }
-                    Rectangle {
-                        max-width: 880px;
-                        border-radius: 12px;
-                        background: #ffffff0a;
-                        HorizontalLayout {
-                            padding: 20px;
-                            spacing: 12px;
-                            VerticalLayout {
-                                spacing: 6px;
-                                alignment: center;
-                                Text {
-                                    text: "Tonearm " + root.app-version;
-                                    color: Theme.text;
-                                    font-size: 16px;
-                                    font-weight: 600;
-                                }
-                                Text {
-                                    text: root.update-note != "" ? root.update-note : "Updates come from the GitHub releases page.";
-                                    color: root.update-available ? Theme.accent : Theme.dim;
-                                    font-size: 14px;
-                                    wrap: word-wrap;
-                                }
-                                HorizontalLayout {
-                                    alignment: start;
-                                    padding-top: 6px;
-                                    PillButton {
-                                        text: "Report a problem";
-                                        clicked => { root.report-problem(); }
-                                    }
-                                }
-                            }
-                            if root.update-busy: VerticalLayout {
-                                alignment: center;
-                                Loader { }
-                            }
-                            if !root.update-busy && root.update-available: VerticalLayout {
-                                alignment: center;
-                                PillButton {
-                                    text: "What's new";
-                                    clicked => { root.show-update(); }
-                                }
-                            }
-                            if !root.update-busy: VerticalLayout {
-                                alignment: center;
-                                PillButton {
-                                    text: root.update-available ? "Update and restart" : "Check for updates";
-                                    primary: root.update-available;
-                                    clicked => {
-                                        if root.update-available {
-                                            root.install-update();
-                                        } else {
-                                            root.check-update();
-                                        }
-                                    }
-                                }
-                            }
-                        }
                     }
                 }
                 ScrollThumb {
@@ -16414,19 +16348,18 @@ export component AppWindow inherits Window {
                 }
             }
 
-            // Settings sub page: the YouTube Music sign in.
-            if root.nav == 3 && root.settings-page == 3: customization-flick := Scroller {
+            if root.nav == 3 && root.settings-page == 3: appearance-flick := Scroller {
                 // Fills the panel, as the account page does.
                 max-width: 100000px;
                 horizontal-stretch: 1;
-                content-height: customization.preferred-height;
-                customization := VerticalLayout {
+                content-height: appearance-page.preferred-height;
+                appearance-page := VerticalLayout {
                     padding: Edge.page;
                     padding-top: 26px;
                     spacing: 14px;
                     alignment: start;
                     Text {
-                        text: "Customization";
+                        text: "Appearance";
                         color: Theme.text;
                         font-size: 32px;
                         font-weight: 800;
@@ -16454,14 +16387,6 @@ export component AppWindow inherits Window {
                                 options: ["Animated cover", "Static cover"];
                                 selected <=> root.wide-cover;
                                 changed(i) => { root.wide-cover-changed(i); }
-                            }
-                            SettingsDivider { }
-                            ChoiceSetting {
-                                title: "Music videos";
-                                about: "A music video plays in the cover's place, in step with the song. Wi-Fi only keeps to the still frame on a metered connection, such as a phone's hotspot.";
-                                options: ["Off", "Wi-Fi only", "Always"];
-                                selected <=> root.videos-choice;
-                                changed(i) => { root.videos-choice-changed(i); }
                             }
                             SettingsDivider { }
                             HorizontalLayout {
@@ -16522,7 +16447,93 @@ export component AppWindow inherits Window {
                         }
                     }
                     SettingsHeading {
-                        title: "Lyrics";
+                        title: "Window";
+                    }
+                    Rectangle {
+                        max-width: 880px;
+                        border-radius: 12px;
+                        background: #ffffff0a;
+                        ChoiceSetting {
+                            title: "Closing the window";
+                            about: "Keep playing hides Tonearm in the tray by the clock. Click the icon to bring it back, or right click it to quit.";
+                            options: ["Keep playing", "Quit"];
+                            selected <=> root.close-choice;
+                            changed(i) => { root.close-choice-changed(i); }
+                        }
+                    }
+                }
+                ScrollThumb {
+                    x: appearance-flick.width - self.width;
+                    y: -appearance-flick.content-y;
+                    height: appearance-flick.height;
+                    content-y <=> appearance-flick.content-y;
+                    content-height: appearance-flick.content-height;
+                    view-height: appearance-flick.height;
+                }
+            }
+            if root.nav == 3 && root.settings-page == 4: playback-flick := Scroller {
+                // Fills the panel, as the account page does.
+                max-width: 100000px;
+                horizontal-stretch: 1;
+                content-height: playback-page.preferred-height;
+                playback-page := VerticalLayout {
+                    padding: Edge.page;
+                    padding-top: 26px;
+                    spacing: 14px;
+                    alignment: start;
+                    Text {
+                        text: "Playback";
+                        color: Theme.text;
+                        font-size: 32px;
+                        font-weight: 800;
+                    }
+                    SettingsHeading {
+                        title: "Sound";
+                    }
+                    Rectangle {
+                        max-width: 880px;
+                        border-radius: 12px;
+                        background: #ffffff0a;
+                        ChoiceSetting {
+                            title: "Playback quality";
+                            about: "Low uses the least data, at 48 kbps. Normal is 128 kbps. High is the best YouTube has for the song (256 kbps for some), and drops to Normal on a slow connection; Always high never does.";
+                            options: ["Low", "Normal", "High", "Always high"];
+                            selected <=> root.quality-wifi-choice;
+                            changed(i) => { root.quality-choice-changed(0, i); }
+                        }
+                    }
+                    Rectangle {
+                        max-width: 880px;
+                        border-radius: 12px;
+                        background: #ffffff0a;
+                        ChoiceSetting {
+                            title: "Playback quality on a metered connection";
+                            about: "The same, while Windows counts the connection as metered, such as a phone's hotspot set that way.";
+                            options: ["Low", "Normal", "High", "Always high"];
+                            selected <=> root.quality-metered-choice;
+                            changed(i) => { root.quality-choice-changed(1, i); }
+                        }
+                    }
+                    Rectangle {
+                        max-width: 880px;
+                        border-radius: 12px;
+                        background: #ffffff0a;
+                        ChoiceSetting {
+                            title: "Volume levelling";
+                            about: "Plays every song at about the same loudness, using YouTube's own measure of each one. Loud also lifts quiet songs a little.";
+                            options: ["Off", "Quiet", "Normal", "Loud"];
+                            selected <=> root.levelling-choice;
+                            changed(i) => { root.levelling-choice-changed(i); }
+                        }
+                    }
+                    SubpageRow {
+                        icon: Icons.equaliser;
+                        title: "Equaliser";
+                        subtitle: root.equaliser.on ? root.equaliser.presets[root.equaliser-preset] : "Off";
+                        clicked => { root.settings-page = 15; }
+                    }
+                    SettingsHeading {
+                        title: "Between songs";
                     }
                     Rectangle {
                         max-width: 880px;
@@ -16530,32 +16541,93 @@ export component AppWindow inherits Window {
                         background: #ffffff0a;
                         VerticalLayout {
                             ChoiceSetting {
-                                title: "Translate lyrics";
-                                about: "Shows a translation under each line of lyrics. The lyrics' own translation is used when they have one, and Google Translate otherwise.";
-                                options: ["Off", "English", "Spanish", "French", "German", "Italian", "Portuguese", "Russian", "Japanese", "Korean", "Chinese (Simplified)", "Chinese (Traditional)", "Indonesian"];
-                                selected <=> root.translate-choice;
-                                changed(i) => { root.translate-choice-changed(i); }
+                                title: "Crossfade";
+                                about: "Basic fades from song to song the same way every time. Automix mixes like a DJ: it listens to each song first, beat matches the next one in on the phrase, and skips a silent intro. Playlists in mix mode always mix.";
+                                options: ["Off", "Basic", "Automix"];
+                                selected <=> root.crossfade-type-choice;
+                                changed(i) => { root.crossfade-type-choice-changed(i); }
                             }
-                            SettingsDivider { }
-                            HorizontalLayout {
-                                padding: 20px;
-                                SettingRow {
-                                    title: "Lyrics on fullscreen videos";
-                                    subtitle: "Shows the line being sung along the bottom of a music video while it fills the screen. The lyrics button beside the seek bar there turns it on and off too.";
-                                    VerticalLayout {
-                                        alignment: center;
-                                        Switch {
-                                            on: root.video-lyrics;
-                                            toggled(on) => { root.video-lyrics-changed(on); }
-                                        }
+                            // How long, for Basic: Automix picks its own length from the bars.
+                            if root.crossfade-type-choice == 1: HorizontalLayout {
+                                padding-left: 20px;
+                                padding-right: 20px;
+                                padding-bottom: 20px;
+                                StepSlider {
+                                    labels: ["1 s", "2 s", "3 s", "4 s", "6 s", "8 s", "10 s", "12 s"];
+                                    value: max(0, root.crossfade-choice - 1);
+                                    picked(i) => {
+                                        root.crossfade-choice = i + 1;
+                                        root.crossfade-choice-changed(i + 1);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Rectangle {
+                        max-width: 880px;
+                        border-radius: 12px;
+                        background: #ffffff0a;
+                        HorizontalLayout {
+                            padding: 20px;
+                            SettingRow {
+                                title: "Crossfade when you change songs";
+                                Switch {
+                                    on: root.crossfade-manual-choice == 1;
+                                    toggled(on) => {
+                                        root.crossfade-manual-choice = on ? 1 : 0;
+                                        root.crossfade-manual-choice-changed(root.crossfade-manual-choice);
                                     }
                                 }
                             }
                         }
                     }
                     SettingsHeading {
-                        title: "Cast screen";
-                        about: "What the TV shows when you cast to it.";
+                        title: "Videos and TV";
+                    }
+                    Rectangle {
+                        max-width: 880px;
+                        border-radius: 12px;
+                        background: #ffffff0a;
+                        ChoiceSetting {
+                            title: "Music videos";
+                            about: "A music video plays in the cover's place, in step with the song. Wi-Fi only keeps to the still frame on a metered connection, such as a phone's hotspot.";
+                            options: ["Off", "Wi-Fi only", "Always"];
+                            selected <=> root.videos-choice;
+                            changed(i) => { root.videos-choice-changed(i); }
+                        }
+                    }
+                    SubpageRow {
+                        icon: Icons.tv;
+                        title: "What the TV shows";
+                        subtitle: "Lyrics, album cover, song titles and up next";
+                        clicked => { root.settings-page = 20; }
+                    }
+                }
+                ScrollThumb {
+                    x: playback-flick.width - self.width;
+                    y: -playback-flick.content-y;
+                    height: playback-flick.height;
+                    content-y <=> playback-flick.content-y;
+                    content-height: playback-flick.content-height;
+                    view-height: playback-flick.height;
+                }
+            }
+            // Settings sub page: what the TV shows when you cast to it.
+            if root.nav == 3 && root.settings-page == 20: tv-flick := Scroller {
+                // Fills the panel, as the account page does.
+                max-width: 100000px;
+                horizontal-stretch: 1;
+                content-height: tv-page.preferred-height;
+                tv-page := VerticalLayout {
+                    padding: Edge.page;
+                    padding-top: 26px;
+                    spacing: 14px;
+                    alignment: start;
+                    Text {
+                        text: "What the TV shows";
+                        color: Theme.text;
+                        font-size: 32px;
+                        font-weight: 800;
                     }
                     Rectangle {
                         max-width: 880px;
@@ -16608,26 +16680,26 @@ export component AppWindow inherits Window {
                     }
                 }
                 ScrollThumb {
-                    x: customization-flick.width - self.width;
-                    y: -customization-flick.content-y;
-                    height: customization-flick.height;
-                    content-y <=> customization-flick.content-y;
-                    content-height: customization-flick.content-height;
-                    view-height: customization-flick.height;
+                    x: tv-flick.width - self.width;
+                    y: -tv-flick.content-y;
+                    height: tv-flick.height;
+                    content-y <=> tv-flick.content-y;
+                    content-height: tv-flick.content-height;
+                    view-height: tv-flick.height;
                 }
             }
-            if root.nav == 3 && root.settings-page == 4: playback-flick := Scroller {
+            if root.nav == 3 && root.settings-page == 19: lyrics-flick := Scroller {
                 // Fills the panel, as the account page does.
                 max-width: 100000px;
                 horizontal-stretch: 1;
-                content-height: playback.preferred-height;
-                playback := VerticalLayout {
+                content-height: lyrics-page.preferred-height;
+                lyrics-page := VerticalLayout {
                     padding: Edge.page;
                     padding-top: 26px;
                     spacing: 14px;
                     alignment: start;
                     Text {
-                        text: "Playback";
+                        text: "Lyrics";
                         color: Theme.text;
                         font-size: 32px;
                         font-weight: 800;
@@ -16638,63 +16710,31 @@ export component AppWindow inherits Window {
                         background: #ffffff0a;
                         VerticalLayout {
                             ChoiceSetting {
-                                title: "Crossfade";
-                                about: "Basic fades from song to song the same way every time. Automix mixes like a DJ: it listens to each song first, beat matches the next one in on the phrase, and skips a silent intro. Playlists in mix mode always mix.";
-                                options: ["Off", "Basic", "Automix"];
-                                selected <=> root.crossfade-type-choice;
-                                changed(i) => { root.crossfade-type-choice-changed(i); }
+                                title: "Translate lyrics";
+                                about: "Shows a translation under each line of lyrics. The lyrics' own translation is used when they have one, and Google Translate otherwise.";
+                                options: ["Off", "English", "Spanish", "French", "German", "Italian", "Portuguese", "Russian", "Japanese", "Korean", "Chinese (Simplified)", "Chinese (Traditional)", "Indonesian"];
+                                selected <=> root.translate-choice;
+                                changed(i) => { root.translate-choice-changed(i); }
                             }
-                            // How long, for Basic: Automix picks its own length from the bars.
-                            if root.crossfade-type-choice == 1: HorizontalLayout {
-                                padding-left: 20px;
-                                padding-right: 20px;
-                                padding-bottom: 20px;
-                                StepSlider {
-                                    labels: ["1 s", "2 s", "3 s", "4 s", "6 s", "8 s", "10 s", "12 s"];
-                                    value: max(0, root.crossfade-choice - 1);
-                                    picked(i) => {
-                                        root.crossfade-choice = i + 1;
-                                        root.crossfade-choice-changed(i + 1);
+                            SettingsDivider { }
+                            HorizontalLayout {
+                                padding: 20px;
+                                SettingRow {
+                                    title: "Lyrics on fullscreen videos";
+                                    subtitle: "Shows the line being sung along the bottom of a music video while it fills the screen. The lyrics button beside the seek bar there turns it on and off too.";
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Switch {
+                                            on: root.video-lyrics;
+                                            toggled(on) => { root.video-lyrics-changed(on); }
+                                        }
                                     }
                                 }
                             }
                         }
                     }
-                    Rectangle {
-                        max-width: 880px;
-                        border-radius: 12px;
-                        background: #ffffff0a;
-                        HorizontalLayout {
-                            padding: 20px;
-                            SettingRow {
-                                title: "Crossfade when you change songs";
-                                Switch {
-                                    on: root.crossfade-manual-choice == 1;
-                                    toggled(on) => {
-                                        root.crossfade-manual-choice = on ? 1 : 0;
-                                        root.crossfade-manual-choice-changed(root.crossfade-manual-choice);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Rectangle {
-                        max-width: 880px;
-                        border-radius: 12px;
-                        background: #ffffff0a;
-                        ChoiceSetting {
-                            title: "Volume levelling";
-                            about: "Plays every song at about the same loudness, using YouTube's own measure of each one. Loud also lifts quiet songs a little.";
-                            options: ["Off", "Quiet", "Normal", "Loud"];
-                            selected <=> root.levelling-choice;
-                            changed(i) => { root.levelling-choice-changed(i); }
-                        }
-                    }
-                    SubpageRow {
-                        icon: Icons.equaliser;
-                        title: "Equaliser";
-                        subtitle: root.equaliser.on ? root.equaliser.presets[root.equaliser-preset] : "Off";
-                        clicked => { root.settings-page = 15; }
+                    SettingsHeading {
+                        title: "Timing";
                     }
                     SubpageRow {
                         icon: Icons.speaker-high;
@@ -16702,38 +16742,14 @@ export component AppWindow inherits Window {
                         subtitle: "Lyrics and visuals in step with what you hear";
                         clicked => { root.settings-page = 17; }
                     }
-                    Rectangle {
-                        max-width: 880px;
-                        border-radius: 12px;
-                        background: #ffffff0a;
-                        ChoiceSetting {
-                            title: "Playback quality";
-                            about: "Low uses the least data, at 48 kbps. Normal is 128 kbps. High is the best YouTube has for the song (256 kbps for some), and drops to Normal on a slow connection; Always high never does.";
-                            options: ["Low", "Normal", "High", "Always high"];
-                            selected <=> root.quality-wifi-choice;
-                            changed(i) => { root.quality-choice-changed(0, i); }
-                        }
-                    }
-                    Rectangle {
-                        max-width: 880px;
-                        border-radius: 12px;
-                        background: #ffffff0a;
-                        ChoiceSetting {
-                            title: "Playback quality on a metered connection";
-                            about: "The same, while Windows counts the connection as metered, such as a phone's hotspot set that way.";
-                            options: ["Low", "Normal", "High", "Always high"];
-                            selected <=> root.quality-metered-choice;
-                            changed(i) => { root.quality-choice-changed(1, i); }
-                        }
-                    }
                 }
                 ScrollThumb {
-                    x: playback-flick.width - self.width;
-                    y: -playback-flick.content-y;
-                    height: playback-flick.height;
-                    content-y <=> playback-flick.content-y;
-                    content-height: playback-flick.content-height;
-                    view-height: playback-flick.height;
+                    x: lyrics-flick.width - self.width;
+                    y: -lyrics-flick.content-y;
+                    height: lyrics-flick.height;
+                    content-y <=> lyrics-flick.content-y;
+                    content-height: lyrics-flick.content-height;
+                    view-height: lyrics-flick.height;
                 }
             }
             if root.nav == 3 && root.settings-page == 15: equaliser-flick := Scroller {
@@ -17312,28 +17328,139 @@ export component AppWindow inherits Window {
                     view-height: stealth-flick.height;
                 }
             }
-            if root.nav == 3 && (root.settings-page == 13 || root.settings-page == 14): developer-flick := Scroller {
+            if root.nav == 3 && root.settings-page == 13: help-flick := Scroller {
+                // Fills the panel, as the account page does.
                 max-width: 100000px;
                 horizontal-stretch: 1;
-                content-height: developer.preferred-height;
-                developer := VerticalLayout {
+                content-height: help-page.preferred-height;
+                help-page := VerticalLayout {
                     padding: Edge.page;
                     padding-top: 26px;
                     spacing: 14px;
                     alignment: start;
                     Text {
-                        text: root.settings-page == 13 ? "Developer options" : "Status line";
+                        text: "Help";
                         color: Theme.text;
                         font-size: 32px;
                         font-weight: 800;
                     }
-                    if root.settings-page == 13: SubpageRow {
+                    Rectangle {
+                        max-width: 880px;
+                        border-radius: 12px;
+                        background: #ffffff0a;
+                        HorizontalLayout {
+                            padding: 20px;
+                            spacing: 12px;
+                            VerticalLayout {
+                                spacing: 6px;
+                                alignment: center;
+                                Text {
+                                    text: "Tonearm " + root.app-version;
+                                    color: Theme.text;
+                                    font-size: 16px;
+                                    font-weight: 600;
+                                }
+                                Text {
+                                    text: root.update-note != "" ? root.update-note : "Updates come from the GitHub releases page.";
+                                    color: root.update-available ? Theme.accent : Theme.dim;
+                                    font-size: 14px;
+                                    wrap: word-wrap;
+                                }
+                                HorizontalLayout {
+                                    alignment: start;
+                                    padding-top: 6px;
+                                    PillButton {
+                                        text: "Report a problem";
+                                        clicked => { root.report-problem(); }
+                                    }
+                                }
+                            }
+                            if root.update-busy: VerticalLayout {
+                                alignment: center;
+                                Loader { }
+                            }
+                            if !root.update-busy && root.update-available: VerticalLayout {
+                                alignment: center;
+                                PillButton {
+                                    text: "What's new";
+                                    clicked => { root.show-update(); }
+                                }
+                            }
+                            if !root.update-busy: VerticalLayout {
+                                alignment: center;
+                                PillButton {
+                                    text: root.update-available ? "Update and restart" : "Check for updates";
+                                    primary: root.update-available;
+                                    clicked => {
+                                        if root.update-available {
+                                            root.install-update();
+                                        } else {
+                                            root.check-update();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    SettingsHeading {
+                        title: "For fixing problems";
+                    }
+                    Rectangle {
+                        max-width: 880px;
+                        border-radius: 12px;
+                        background: #ffffff0a;
+                        HorizontalLayout {
+                            padding: 20px;
+                            SettingRow {
+                                title: "Logs";
+                                subtitle: "What Tonearm writes down as it runs, and why it closed if it crashed. Save a copy to send when reporting a problem.";
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    PillButton {
+                                        text: "Open folder";
+                                        clicked => { root.logs-open(); }
+                                    }
+                                    PillButton {
+                                        text: "Save a copy";
+                                        clicked => { root.logs-export(); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    SubpageRow {
                         icon: Icons.text;
                         title: "Status line";
                         subtitle: "More about the stream, under the seek bar";
                         clicked => { root.settings-page = 14; }
                     }
-                    if root.settings-page == 14: Rectangle {
+                }
+                ScrollThumb {
+                    x: help-flick.width - self.width;
+                    y: -help-flick.content-y;
+                    height: help-flick.height;
+                    content-y <=> help-flick.content-y;
+                    content-height: help-flick.content-height;
+                    view-height: help-flick.height;
+                }
+            }
+            if root.nav == 3 && root.settings-page == 14: status-line-flick := Scroller {
+                // Fills the panel, as the account page does.
+                max-width: 100000px;
+                horizontal-stretch: 1;
+                content-height: status-line-page.preferred-height;
+                status-line-page := VerticalLayout {
+                    padding: Edge.page;
+                    padding-top: 26px;
+                    spacing: 14px;
+                    alignment: start;
+                    Text {
+                        text: "Status line";
+                        color: Theme.text;
+                        font-size: 32px;
+                        font-weight: 800;
+                    }
+                    Rectangle {
                         max-width: 880px;
                         border-radius: 12px;
                         background: #ffffff0a;
@@ -17354,29 +17481,32 @@ export component AppWindow inherits Window {
                     }
                 }
                 ScrollThumb {
-                    x: developer-flick.width - self.width;
-                    y: -developer-flick.content-y;
-                    height: developer-flick.height;
-                    content-y <=> developer-flick.content-y;
-                    content-height: developer-flick.content-height;
-                    view-height: developer-flick.height;
+                    x: status-line-flick.width - self.width;
+                    y: -status-line-flick.content-y;
+                    height: status-line-flick.height;
+                    content-y <=> status-line-flick.content-y;
+                    content-height: status-line-flick.content-height;
+                    view-height: status-line-flick.height;
                 }
             }
             if root.nav == 3 && root.settings-page == 18: downloads-flick := Scroller {
                 // Fills the panel, as the account page does.
                 max-width: 100000px;
                 horizontal-stretch: 1;
-                content-height: downloads.preferred-height;
-                downloads := VerticalLayout {
+                content-height: downloads-page.preferred-height;
+                downloads-page := VerticalLayout {
                     padding: Edge.page;
                     padding-top: 26px;
                     spacing: 14px;
                     alignment: start;
                     Text {
-                        text: "Downloads";
+                        text: "Downloads and storage";
                         color: Theme.text;
                         font-size: 32px;
                         font-weight: 800;
+                    }
+                    SettingsHeading {
+                        title: "Downloads";
                     }
                     Rectangle {
                         max-width: 880px;
@@ -17425,31 +17555,8 @@ export component AppWindow inherits Window {
                             changed(i) => { root.quality-choice-changed(2, i); }
                         }
                     }
-                }
-                ScrollThumb {
-                    x: downloads-flick.width - self.width;
-                    y: -downloads-flick.content-y;
-                    height: downloads-flick.height;
-                    content-y <=> downloads-flick.content-y;
-                    content-height: downloads-flick.content-height;
-                    view-height: downloads-flick.height;
-                }
-            }
-            if root.nav == 3 && root.settings-page == 5: storage-flick := Scroller {
-                // Fills the panel, as the account page does.
-                max-width: 100000px;
-                horizontal-stretch: 1;
-                content-height: storage.preferred-height;
-                storage := VerticalLayout {
-                    padding: Edge.page;
-                    padding-top: 26px;
-                    spacing: 14px;
-                    alignment: start;
-                    Text {
-                        text: "Storage and history";
-                        color: Theme.text;
-                        font-size: 32px;
-                        font-weight: 800;
+                    SettingsHeading {
+                        title: "Storage";
                     }
                     Rectangle {
                         max-width: 880px;
@@ -17543,6 +17650,41 @@ export component AppWindow inherits Window {
                             }
                         }
                     }
+                }
+                ScrollThumb {
+                    x: downloads-flick.width - self.width;
+                    y: -downloads-flick.content-y;
+                    height: downloads-flick.height;
+                    content-y <=> downloads-flick.content-y;
+                    content-height: downloads-flick.content-height;
+                    view-height: downloads-flick.height;
+                }
+            }
+            if root.nav == 3 && root.settings-page == 5: privacy-flick := Scroller {
+                // Fills the panel, as the account page does.
+                max-width: 100000px;
+                horizontal-stretch: 1;
+                content-height: privacy-page.preferred-height;
+                privacy-page := VerticalLayout {
+                    padding: Edge.page;
+                    padding-top: 26px;
+                    spacing: 14px;
+                    alignment: start;
+                    Text {
+                        text: "Privacy and history";
+                        color: Theme.text;
+                        font-size: 32px;
+                        font-weight: 800;
+                    }
+                    SubpageRow {
+                        stroke: "M 5 20.5 V 11 A 7 7 0 0 1 19 11 V 20.5 L 16.67 18.75 L 14.33 20.5 L 12 18.75 L 9.67 20.5 L 7.33 18.75 Z M 9.5 10.5 V 12 M 14.5 10.5 V 12";
+                        title: "Stealth mode";
+                        subtitle: root.stealth-on ? "On" : "Off";
+                        clicked => { root.settings-page = 12; }
+                    }
+                    SettingsHeading {
+                        title: "History";
+                    }
                     Rectangle {
                         max-width: 880px;
                         border-radius: 12px;
@@ -17565,37 +17707,14 @@ export component AppWindow inherits Window {
                         subtitle: root.waiting.line;
                         clicked => { root.settings-page = 16; }
                     }
-                    Rectangle {
-                        max-width: 880px;
-                        border-radius: 12px;
-                        background: #ffffff0a;
-                        HorizontalLayout {
-                            padding: 20px;
-                            SettingRow {
-                                title: "Logs";
-                                subtitle: "What Tonearm writes down as it runs, and why it closed if it crashed. Save a copy to send when reporting a problem.";
-                                HorizontalLayout {
-                                    spacing: 8px;
-                                    PillButton {
-                                        text: "Open folder";
-                                        clicked => { root.logs-open(); }
-                                    }
-                                    PillButton {
-                                        text: "Save a copy";
-                                        clicked => { root.logs-export(); }
-                                    }
-                                }
-                            }
-                        }
-                    }
                 }
                 ScrollThumb {
-                    x: storage-flick.width - self.width;
-                    y: -storage-flick.content-y;
-                    height: storage-flick.height;
-                    content-y <=> storage-flick.content-y;
-                    content-height: storage-flick.content-height;
-                    view-height: storage-flick.height;
+                    x: privacy-flick.width - self.width;
+                    y: -privacy-flick.content-y;
+                    height: privacy-flick.height;
+                    content-y <=> privacy-flick.content-y;
+                    content-height: privacy-flick.content-height;
+                    view-height: privacy-flick.height;
                 }
             }
             // Settings sub page: each output's own extra delay.
@@ -23289,7 +23408,7 @@ export component AppWindow inherits Window {
     // own Back and Forward keys (wheel.rs).
     public function go-back() {
         if root.nav == 3 && root.settings-page != 0 {
-            root.settings-page = root.settings-page == 14 ? 13 : root.settings-page == 15 || root.settings-page == 17 ? 4 : root.settings-page == 16 ? 5 : (root.settings-page == 2 || root.settings-page == 6 || (root.settings-page >= 8 && root.settings-page < 12)) ? 7 : 0;
+            root.settings-page = root.settings-page == 14 ? 13 : root.settings-page == 15 || root.settings-page == 20 ? 4 : root.settings-page == 17 ? 19 : root.settings-page == 12 || root.settings-page == 16 ? 5 : (root.settings-page == 2 || root.settings-page == 6 || (root.settings-page >= 8 && root.settings-page < 12)) ? 7 : 0;
         } else {
             root.back();
         }

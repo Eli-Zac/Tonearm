@@ -647,7 +647,7 @@ impl App {
         }
     }
 
-    /// The status line of the device this one controls and Developer options'
+    /// The status line of the device this one controls and the Status line page's
     /// part of it, as its state says (empty from a device too old to send
     /// them). None unless a remote.
     pub(crate) fn connect_remote_status(&self) -> Option<(String, String)> {
