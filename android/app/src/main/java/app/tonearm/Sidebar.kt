@@ -92,6 +92,14 @@ fun SidebarContent(
 ) {
     val friends = rememberFriends(core)
     val you = rememberYou(core, friends)
+    // Signed in to Tonearm, whether or not its profile could be loaded.
+    val hasTonearm = remember(Prefs.version) { core.tonearmAccount() != null }
+    // The friends couldn't be loaded, as offline: kept while it tries again,
+    // when the note is empty, so the line doesn't come and go.
+    var failed by remember { mutableStateOf(false) }
+    LaunchedEffect(friends) {
+        if (friends?.state != 1u) failed = false else if (friends.note.isNotEmpty()) failed = true
+    }
     val stealth = Stealth.view
     val haptics = LocalHapticFeedback.current
     val flip = {
@@ -114,7 +122,7 @@ fun SidebarContent(
             Column(Modifier.weight(1f).padding(start = 14.dp)) {
                 val signedIn = you as? AccountState.SignedIn
                 Title(signedIn?.account?.name?.ifEmpty { null } ?: "Your profile", size = 18.sp, weight = FontWeight.Bold)
-                Dim(if (you is AccountState.SignedOut) "Sign in" else "View profile", 13.sp)
+                Dim(if (you is AccountState.SignedOut && !hasTonearm) "Sign in" else "View profile", 13.sp)
             }
         }
         Spacer(Modifier.height(6.dp))
@@ -148,6 +156,7 @@ fun SidebarContent(
         val lines = friends?.friends.orEmpty()
         when {
             friends?.state == 0u -> SidebarNote("Sign in to Tonearm to see what your friends are playing.")
+            failed -> SidebarNote("Couldn't load your friends. Tonearm keeps trying.")
             // Not fetched yet: rows shaped like the friends to come.
             lines.isEmpty() && (friends == null || friends.state == 1u) -> repeat(4) { FriendSkeleton(it) }
             lines.isEmpty() -> SidebarNote("Add friends to see what they're playing.")
