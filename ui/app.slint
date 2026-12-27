@@ -24972,6 +24972,8 @@ export component AppWindow inherits Window {
         width: root.width;
         height: root.height;
         card-width: 520px;
+        // Room for the longest notes and the buttons: only the notes scroll.
+        max-card-height: 800px;
         inset: 0px;
         closed => { root.update-dialog-open = false; }
         // The header: a glow in the logo's red over the top of a record.
@@ -25080,8 +25082,9 @@ export component AppWindow inherits Window {
                     letter-spacing: 1.2px;
                 }
                 Rectangle {
-                    // Never less than a few lines, even in a short window.
-                    height: min(notes.preferred-height, max(100px, min(340px, root.height - 420px)));
+                    // What the window leaves beside the rest of the card, but
+                    // never less than a few lines.
+                    height: min(notes.preferred-height, max(80px, min(340px, root.height - (root.update-error != "" ? 500px : 440px))));
                     notes-flick := Scroller {
                         content-height: notes.preferred-height;
                         notes := ReleaseNotes {
@@ -25096,6 +25099,16 @@ export component AppWindow inherits Window {
                         height: 36px;
                         visible: notes-flick.content-y > notes-flick.height - notes-flick.content-height + 1px;
                         background: @linear-gradient(180deg, #00000000 0%, Theme.raised 100%);
+                    }
+                    // On the card's edge, past the notes' own.
+                    ScrollThumb {
+                        x: parent.width + Edge.box + Edge.overlay - self.width;
+                        height: parent.height;
+                        y: 0;
+                        content-y <=> notes-flick.content-y;
+                        content-height: notes-flick.content-height;
+                        view-height: notes-flick.height;
+                        inset: 0px;
                     }
                 }
             }
