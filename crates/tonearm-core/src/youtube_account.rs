@@ -286,6 +286,11 @@ pub(crate) fn synced() -> Vec<(String, String)> {
     all
 }
 
+/// How what [`synced`] gives of the others reads.
+pub(crate) fn reading() -> store::Reading {
+    store::reading(OTHERS)
+}
+
 /// Takes another device's from the account's settings.
 pub(crate) fn take_synced(device: &str, value: Option<&str>) {
     if crate::account::current().is_some_and(|account| account.device_id == device) {

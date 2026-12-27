@@ -104,6 +104,33 @@ pub fn load(name: &str) -> Option<String> {
     value
 }
 
+/// How reading something from disk went, for what must tell "nothing there"
+/// from "couldn't be read".
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Reading {
+    /// Read, or there is nothing to read.
+    Fine,
+    /// In use, or out of reach for now: it may be there next time.
+    Later,
+    /// Damaged: what it held is gone.
+    Lost,
+}
+
+/// How a value's own file reads. [`load`] gives None for all but a good one.
+pub(crate) fn reading(name: &str) -> Reading {
+    let kept = |h: &Held| h.value.is_some() || h.waiting;
+    if load(name).is_some() || held().get(name).is_some_and(kept) {
+        return Reading::Fine;
+    }
+    let Some(path) = path(name) else { return Reading::Fine };
+    match std::fs::read(path) {
+        Ok(bytes) if unprotect(&bytes).is_some_and(|b| String::from_utf8(b).is_ok()) => Reading::Fine,
+        Ok(_) => Reading::Lost,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Reading::Fine,
+        Err(_) => Reading::Later,
+    }
+}
+
 /// An on/off setting, kept as "1" or "0"; `unset` until it is first saved.
 pub fn load_switch(name: &str, unset: bool) -> bool {
     load(name).map_or(unset, |text| if unset { text.trim() != "0" } else { text.trim() == "1" })

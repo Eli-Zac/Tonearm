@@ -11,6 +11,7 @@
 //! folder stands in the list where its first pin is.
 
 use crate::innertube::model::{Header, Item, Kind, PageKind};
+use crate::store::Reading;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -311,6 +312,20 @@ impl QuickAccess {
                 list
             }
             Err(_) => QuickAccess::default(),
+        }
+    }
+
+    /// How the pins' file reads. Unpinning everything leaves an empty list in
+    /// it, so a missing file is lost, not empty.
+    pub(crate) fn reading() -> Reading {
+        let Some(path) = path() else { return Reading::Later };
+        match std::fs::read(&path) {
+            Ok(text) if serde_json::from_slice::<Value>(&text).is_ok_and(|v| v.is_array()) => Reading::Fine,
+            Ok(_) => Reading::Lost,
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Reading::Later,
+            // `load` moves these to the new name.
+            Err(_) if path.with_file_name(OLD_FILE).exists() => Reading::Fine,
+            Err(_) => Reading::Lost,
         }
     }
 

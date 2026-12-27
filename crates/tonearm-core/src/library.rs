@@ -119,7 +119,37 @@ fn migrate(db: &mut Connection) -> Result<(), String> {
     db.execute_batch(LIBRARY_MIXES).map_err(e)?;
     db.execute_batch(PAGES_PLAYED).map_err(e)?;
     db.execute_batch(ANALYSIS_BY_TIME).map_err(e)?;
+    let id: i32 = db.pragma_query_value(None, "application_id", |row| row.get(0)).map_err(e)?;
+    if id == 0 {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_millis());
+        db.pragma_update(None, "application_id", (now % i32::MAX as u128) as i32 | 1).map_err(e)?;
+    }
     Ok(())
+}
+
+/// What the account keeps of the library.
+pub(crate) struct Kept {
+    /// Names this very file: a new one made in its place has another.
+    pub id: i32,
+    pub transitions: Vec<(String, String, String)>,
+    pub mixed: Vec<String>,
+    pub played: Vec<(String, i64)>,
+}
+
+/// [`Kept`], whole or not at all: None when any of it couldn't be read.
+pub(crate) fn kept() -> Option<Kept> {
+    fn all<T>(db: &Connection, sql: &str, row: impl Fn(&rusqlite::Row) -> rusqlite::Result<T>) -> rusqlite::Result<Vec<T>> {
+        db.prepare(sql)?.query_map([], |r| row(r))?.collect()
+    }
+    let read = |db: &Connection| -> rusqlite::Result<Kept> {
+        Ok(Kept {
+            id: db.pragma_query_value(None, "application_id", |row| row.get(0))?,
+            transitions: all(db, "SELECT from_id, to_id, settings FROM transitions", |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?,
+            mixed: all(db, "SELECT playlist_id FROM playlist_mix", |r| r.get(0))?,
+            played: all(db, "SELECT page_id, played_at FROM pages_played", |r| Ok((r.get(0)?, r.get(1)?)))?,
+        })
+    };
+    read(db().as_ref()?).map_err(|e| eprintln!("library: {e}")).ok()
 }
 
 /// Lets `analyses_after` read only what it returns. Without it, it read

@@ -10,6 +10,7 @@
 
 use crate::innertube::model::{Item, Kind, Page, Shelf};
 use crate::search_results::Search;
+use crate::store::Reading;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -174,6 +175,11 @@ fn pages_from(list: &Value) -> Vec<(Item, u64)> {
 /// The other devices', as the account's settings hold them.
 pub(crate) fn synced() -> Vec<(String, String)> {
     told(|devices| devices.iter().map(|(id, theirs)| (format!("{SYNCED}{id}"), theirs["pages"].to_string())).collect())
+}
+
+/// How what [`synced`] and [`opened_here`] give reads.
+pub(crate) fn reading() -> [Reading; 2] {
+    [crate::store::reading(PAGES), crate::store::reading(FILE)]
 }
 
 /// Takes another device's from the account's settings.

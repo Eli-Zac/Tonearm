@@ -11,7 +11,7 @@ use crate::account;
 use crate::library;
 use crate::transition::Settings;
 use crate::quick_access::QuickAccess;
-use crate::store;
+use crate::store::{self, Reading};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -86,6 +86,8 @@ static LOCK: Mutex<()> = Mutex::new(());
 struct State {
     since: i64,
     base: BTreeMap<String, String>,
+    /// The library file agreed on (`library::Kept::id`); 0 when not known.
+    library: i32,
 }
 
 fn load_state() -> Option<State> {
@@ -97,11 +99,83 @@ fn load_state() -> Option<State> {
             .iter()
             .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string())))
             .collect(),
+        library: value["library"].as_i64().unwrap_or(0) as i32,
     })
 }
 
-fn save_state(state: &State) {
-    store::save_soon(STATE, &json!({ "since": state.since, "base": state.base }).to_string());
+fn state_text(state: &State) -> String {
+    json!({ "since": state.since, "base": state.base, "library": state.library }).to_string()
+}
+
+/// The keys whose place on this device couldn't be read just now. Missing
+/// there says nothing: it must never reach the account as a deletion.
+#[derive(Default)]
+struct Unread {
+    /// Left alone until they can be read again.
+    later: Vec<&'static str>,
+    /// Gone from this device: taken from the account again.
+    lost: Vec<&'static str>,
+}
+
+impl Unread {
+    fn now(library_agreed: i32, library: Option<i32>) -> Self {
+        let mut unread = Unread::default();
+        let mut note = |reading: Reading, keys: &[&'static str]| match reading {
+            Reading::Fine => {}
+            Reading::Later => unread.later.extend(keys),
+            Reading::Lost => unread.lost.extend(keys),
+        };
+        KEYS.iter().for_each(|key| note(store::reading(key), &[key]));
+        note(store::reading("services"), &SERVICE_KEYS.map(|(key, _)| key));
+        note(QuickAccess::reading(), &[PIN, LAYOUT]);
+        let library = match library {
+            None => Reading::Later,
+            Some(id) if library_agreed != 0 && library_agreed != id => Reading::Lost,
+            Some(_) => Reading::Fine,
+        };
+        note(library, &[TRANSITION, MIX, PLAYED]);
+        note(crate::youtube_account::reading(), &[crate::youtube_account::SYNCED]);
+        crate::history::reading().into_iter().for_each(|reading| note(reading, &[crate::history::SYNCED]));
+        unread
+    }
+
+    /// Whether a key is one of `keys`, or under one ending in "/".
+    fn has(keys: &[&str], key: &str) -> bool {
+        keys.iter().any(|k| if k.ends_with('/') { key.starts_with(k) } else { *k == key })
+    }
+
+    fn waits(&self, key: &str) -> bool {
+        Self::has(&self.later, key)
+    }
+
+    /// Forgets what was agreed about lost keys, so the account's come back.
+    /// Whether there was anything.
+    fn forget_lost(&self, state: &mut State) -> bool {
+        let before = state.base.len();
+        // An empty layout only says none was agreed yet.
+        state.base.retain(|key, value| value.is_empty() || !Self::has(&self.lost, key));
+        let forgot = state.base.len() != before;
+        if forgot {
+            state.since = 0;
+        }
+        forgot
+    }
+
+    /// What changed here since it was agreed: a key's new value, or None for
+    /// one removed.
+    fn changes(&self, local: &BTreeMap<String, String>, base: &BTreeMap<String, String>) -> BTreeMap<String, Option<String>> {
+        local
+            .keys()
+            .chain(base.keys())
+            .filter(|key| local.get(*key) != base.get(*key) && !self.waits(key))
+            // Lost isn't removed, and a lost layout's stand-in nobody chose.
+            .filter(|key| !Self::has(&self.lost, key) || local.contains_key(*key) && *key != LAYOUT)
+            // Never agreed: the account's layout is pulled first, so a device
+            // new to it can't overwrite another's folders with none.
+            .filter(|key| *key != LAYOUT || base.contains_key(LAYOUT))
+            .map(|key| (key.clone(), local.get(key).cloned()))
+            .collect()
+    }
 }
 
 /// Forgets what was agreed, as signing out does.
@@ -136,14 +210,16 @@ fn read_local() -> BTreeMap<String, String> {
         }
     }
     all.insert(LAYOUT.to_string(), pins.layout().to_string());
-    for (from, to, settings) in library::transitions() {
-        all.insert(format!("{TRANSITION}{from}/{to}"), settings);
-    }
-    for id in library::mixed_playlists() {
-        all.insert(format!("{MIX}{}", id.strip_prefix("VL").unwrap_or(&id)), "on".into());
-    }
-    for (id, at) in library::pages_played() {
-        all.insert(format!("{PLAYED}{id}"), at.to_string());
+    if let Some(kept) = library::kept() {
+        for (from, to, settings) in kept.transitions {
+            all.insert(format!("{TRANSITION}{from}/{to}"), settings);
+        }
+        for id in kept.mixed {
+            all.insert(format!("{MIX}{}", id.strip_prefix("VL").unwrap_or(&id)), "on".into());
+        }
+        for (id, at) in kept.played {
+            all.insert(format!("{PLAYED}{id}"), at.to_string());
+        }
     }
     all.extend(crate::youtube_account::synced());
     all.extend(crate::history::synced());
@@ -282,12 +358,25 @@ fn sync_once() -> Result<Vec<String>, String> {
     let first = load_state();
     let mut state = first.unwrap_or_default();
     let first = state.since == 0 && state.base.is_empty();
+    let library = library::kept().map(|kept| kept.id);
+    let unread = Unread::now(state.library, library);
+    let forgot = unread.forget_lost(&mut state);
+    state.library = library.unwrap_or(state.library);
+    if forgot {
+        eprintln!("settings sync: {:?} could not be read, taken from the account again", unread.lost);
+        // On disk before anything comes back: stopped halfway, what isn't
+        // back yet would look removed.
+        store::save(STATE, &state_text(&state))?;
+    }
 
     // Apply server entries here, remembering each as agreed. The layout
     // last, so it finds the pins it orders.
     let mut apply = |state: &mut State, mut entries: Vec<Remote>| {
         entries.sort_by_key(|r| r.key == LAYOUT);
         for remote in entries {
+            if unread.waits(&remote.key) {
+                continue;
+            }
             if state.base.get(&remote.key) == remote.value.as_ref() && !first {
                 continue;
             }
@@ -326,17 +415,13 @@ fn sync_once() -> Result<Vec<String>, String> {
     let mut local = read_local();
     local.extend(crate::history::opened_here());
     let now = now_ms();
-    let mut sent: BTreeMap<String, Option<String>> = BTreeMap::new();
-    for key in local.keys().chain(state.base.keys()) {
-        // Never agreed: the account's layout is pulled first, so a device
-        // new to it can't overwrite another's folders with none.
-        if key == LAYOUT && !state.base.contains_key(LAYOUT) {
-            continue;
-        }
-        let here = local.get(key);
-        if here != state.base.get(key) {
-            sent.insert(key.clone(), here.cloned());
-        }
+    let mut unread_now = Unread::now(state.library, library::kept().map(|kept| kept.id));
+    unread_now.later.extend(&unread.later);
+    let mut sent = unread_now.changes(&local, &state.base);
+    if sent.values().any(Option::is_none) {
+        // Nothing is taken from the account on the word of one reading.
+        let again = read_local();
+        sent.retain(|key, value| value.is_some() || !again.contains_key(key));
     }
     // In batches the server takes; each one's answer is settled as it comes.
     let batches: Vec<Vec<(&String, &Option<String>)>> =
@@ -374,7 +459,11 @@ fn sync_once() -> Result<Vec<String>, String> {
     // The account had no layout: this device's goes up next time.
     state.base.entry(LAYOUT.to_string()).or_default();
 
-    save_state(&state);
+    if !unread_now.later.is_empty() {
+        // What came for them was passed over: everything is asked for again.
+        state.since = 0;
+    }
+    store::save_soon(STATE, &state_text(&state));
     changed.sort();
     changed.dedup();
     Ok(changed)
@@ -394,5 +483,51 @@ mod tests {
         assert_eq!(list[0].value.as_deref(), Some("4"));
         assert_eq!(list[1].value, None);
         assert_eq!(list[1].updated, 9);
+    }
+
+    fn map(entries: &[(&str, &str)]) -> BTreeMap<String, String> {
+        entries.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    /// A file that couldn't be read once deleted its pins and mixes from the
+    /// account, and so from every device.
+    #[test]
+    fn what_cannot_be_read_is_never_removed_from_the_account() {
+        let base = map(&[("pin/a", "{}"), (LAYOUT, "[a]"), ("mix/p", "on"), ("crossfade", "4"), ("levelling", "1")]);
+        let local = map(&[(LAYOUT, "[]"), ("crossfade", "6")]);
+        // All read well: what is missing was removed here.
+        let sent = Unread::default().changes(&local, &base);
+        assert_eq!(sent.len(), 5);
+        assert_eq!(sent["pin/a"], None);
+
+        for unread in [
+            Unread { later: vec![PIN, LAYOUT, MIX], lost: vec![] },
+            Unread { later: vec![], lost: vec![PIN, LAYOUT, MIX] },
+        ] {
+            let sent = unread.changes(&local, &base);
+            assert_eq!(sent.keys().collect::<Vec<_>>(), ["crossfade", "levelling"], "{:?}", unread.lost);
+        }
+    }
+
+    #[test]
+    fn what_was_lost_is_asked_for_again() {
+        let base = map(&[("pin/a", "{}"), (LAYOUT, "[a]"), ("mix/p", "on")]);
+        let mut state = State { since: 9, base, library: 1 };
+        let unread = Unread { later: vec![MIX], lost: vec![PIN, LAYOUT] };
+        assert!(unread.forget_lost(&mut state));
+        assert_eq!((state.since, state.base.keys().collect::<Vec<_>>()), (0, vec![&"mix/p".to_string()]));
+        // With nothing agreed about them there is nothing to ask for.
+        state = State { since: 9, base: map(&[(LAYOUT, "")]), library: 1 };
+        assert!(!unread.forget_lost(&mut state));
+        assert_eq!(state.since, 9);
+    }
+
+    #[test]
+    fn a_new_library_file_is_a_lost_one() {
+        assert!(Unread::now(7, Some(8)).lost.contains(&MIX));
+        assert!(Unread::now(7, None).later.contains(&MIX));
+        for unread in [Unread::now(7, Some(7)), Unread::now(0, Some(7))] {
+            assert!(!Unread::has(&unread.lost, "mix/p") && !unread.waits("mix/p"));
+        }
     }
 }
