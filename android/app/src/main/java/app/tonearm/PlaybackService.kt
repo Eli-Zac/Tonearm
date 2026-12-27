@@ -40,7 +40,7 @@ class PlaybackService : MediaLibraryService() {
     private var session: MediaLibrarySession? = null
     private var devices: AudioDeviceCallback? = null
     private var controls: CarControls? = null
-    /** Tonearm's route request, while the player lives (ConnectRoutes). */
+    /** Tonearm's route request, while the player lives (ConnectRouting). */
     private var routes: Any? = null
     private var party: (() -> Unit)? = null
     private var screenOn: android.content.BroadcastReceiver? = null
@@ -55,8 +55,8 @@ class PlaybackService : MediaLibraryService() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         // Tonearm Connect's devices as media routes, named in the phone's
-        // media controls (ConnectRoutes).
-        routes = ConnectRoutes.watch(this)
+        // media controls (ConnectRouting).
+        routes = ConnectRouting.watch(this)
         val player = TonearmPlayer(this, core)
         val work = MoreExecutors.listeningDecorator(Executors.newFixedThreadPool(2))
         val car = CarControls(core, work)
@@ -377,7 +377,7 @@ class PlaybackService : MediaLibraryService() {
         screenOn?.let { runCatching { unregisterReceiver(it) } }
         screenOn = null
         WidgetUpdater.stopped(this)
-        ConnectRoutes.unwatch(this, routes)
+        ConnectRouting.unwatch(this, routes)
         routes = null
         devices?.let { (getSystemService(AUDIO_SERVICE) as AudioManager).unregisterAudioDeviceCallback(it) }
         devices = null

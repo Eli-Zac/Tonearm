@@ -242,7 +242,7 @@ class TonearmPlayer(private val context: Context, private val core: Tonearm) :
                         // The device's routing session (ConnectRoutes), so
                         // the phone's media controls name it instead of
                         // "Other device".
-                        .setRoutingControllerId(ConnectRoutes.sessionId(context))
+                        .setRoutingControllerId(ConnectRouting.sessionId(context))
                         .build(),
                 )
                 .setDeviceVolume(volumeStep(castLevel))

@@ -24,9 +24,9 @@ import uniffi.tonearm_android.CastState
  * switcher can move playback to any of them.
  *
  * While this phone is a remote or casts, the device playing has a routing session
- * here, [SESSION]; the player's device info points at it (see
+ * here, [ConnectRouting.SESSION]; the player's device info points at it (see
  * TonearmPlayer), which is how Android ties the two together. Routes carry
- * only Tonearm's own [FEATURE], so other apps never see them.
+ * only Tonearm's own [ConnectRouting.FEATURE], so other apps never see them.
  */
 @RequiresApi(Build.VERSION_CODES.R)
 class ConnectRoutes : MediaRoute2ProviderService() {
@@ -85,7 +85,7 @@ class ConnectRoutes : MediaRoute2ProviderService() {
         val found = HashMap<String, Target>()
         fun route(id: String, name: String, kind: String, line: String, playing: Boolean, cast: String? = null) =
             MediaRoute2Info.Builder(id, name)
-                .addFeature(FEATURE)
+                .addFeature(ConnectRouting.FEATURE)
                 .setDescription(line.ifEmpty { "Tonearm Connect" })
                 .setConnectionState(if (playing) MediaRoute2Info.CONNECTION_STATE_CONNECTED else MediaRoute2Info.CONNECTION_STATE_DISCONNECTED)
                 .setVolumeHandling(if (playing && volume != null) MediaRoute2Info.PLAYBACK_VOLUME_VARIABLE else MediaRoute2Info.PLAYBACK_VOLUME_FIXED)
@@ -132,11 +132,11 @@ class ConnectRoutes : MediaRoute2ProviderService() {
         if (playingId == null) {
             if (session != null) {
                 session = null
-                notifySessionReleased(SESSION)
+                notifySessionReleased(ConnectRouting.SESSION)
             }
             return
         }
-        val info = RoutingSessionInfo.Builder(SESSION, packageName)
+        val info = RoutingSessionInfo.Builder(ConnectRouting.SESSION, packageName)
             .setName(playingName)
             .addSelectedRoute(playingId)
             .apply { found.keys.filter { it != playingId }.forEach { addTransferableRoute(it) } }
@@ -225,7 +225,7 @@ class ConnectRoutes : MediaRoute2ProviderService() {
         // Released from the output switcher (this phone picked): it plays here.
         if (session != null) {
             session = null
-            notifySessionReleased(SESSION)
+            notifySessionReleased(ConnectRouting.SESSION)
             pickHere()
         }
     }
@@ -250,43 +250,6 @@ class ConnectRoutes : MediaRoute2ProviderService() {
     }
 
     companion object {
-        /**
-         * Asks Android for Tonearm's own routes while the player lives: the
-         * provider is only scanned for Tonearm itself, and only while Tonearm
-         * asks. Returns what [unwatch] takes; null before Android 11.
-         */
-        fun watch(context: android.content.Context): Any? {
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
-            val router = android.media.MediaRouter2.getInstance(context)
-            val callback = object : android.media.MediaRouter2.RouteCallback() {}
-            router.registerRouteCallback(
-                context.mainExecutor,
-                callback,
-                RouteDiscoveryPreference.Builder(listOf(FEATURE), true).build(),
-            )
-            return callback
-        }
-
-        fun unwatch(context: android.content.Context, watching: Any?) {
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
-            val callback = watching as? android.media.MediaRouter2.RouteCallback ?: return
-            android.media.MediaRouter2.getInstance(context).unregisterRouteCallback(callback)
-        }
-
-        /** Tonearm's own route feature: only Tonearm asks for it. */
-        const val FEATURE = "app.tonearm.CONNECT"
-
-        /** The routing session of the device this phone controls. The
-         *  player's device info names it as its routing controller. */
-        const val SESSION = "connect"
-
-        /** The session as Android knows it: the provider's id, then
-         *  [SESSION]. Android matches the media session's routing
-         *  controller to it by this; the bare id needs an owner package
-         *  that Android leaves unset for a provider's own sessions. */
-        fun sessionId(context: android.content.Context): String =
-            android.content.ComponentName(context, ConnectRoutes::class.java).flattenToShortString() + ":" + SESSION
-
         /** Volume in the same steps as the player's (TonearmPlayer). */
         private const val VOLUME_STEPS = 20
 
@@ -305,4 +268,48 @@ class ConnectRoutes : MediaRoute2ProviderService() {
             else -> MediaRoute2Info.TYPE_UNKNOWN
         }
     }
+}
+
+/**
+ * What the rest of the app needs of [ConnectRoutes]. Apart from it, because
+ * before Android 11 so much as naming that class crashes: what it is built on
+ * is missing there.
+ */
+object ConnectRouting {
+    /**
+     * Asks Android for Tonearm's own routes while the player lives: the
+     * provider is only scanned for Tonearm itself, and only while Tonearm
+     * asks. Returns what [unwatch] takes; null before Android 11.
+     */
+    fun watch(context: android.content.Context): Any? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        val router = android.media.MediaRouter2.getInstance(context)
+        val callback = object : android.media.MediaRouter2.RouteCallback() {}
+        router.registerRouteCallback(
+            context.mainExecutor,
+            callback,
+            RouteDiscoveryPreference.Builder(listOf(FEATURE), true).build(),
+        )
+        return callback
+    }
+
+    fun unwatch(context: android.content.Context, watching: Any?) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        val callback = watching as? android.media.MediaRouter2.RouteCallback ?: return
+        android.media.MediaRouter2.getInstance(context).unregisterRouteCallback(callback)
+    }
+
+    /** Tonearm's own route feature: only Tonearm asks for it. */
+    const val FEATURE = "app.tonearm.CONNECT"
+
+    /** The routing session of the device this phone controls. The
+     *  player's device info names it as its routing controller. */
+    const val SESSION = "connect"
+
+    /** The session as Android knows it: the provider's id, then
+     *  [SESSION]. Android matches the media session's routing
+     *  controller to it by this; the bare id needs an owner package
+     *  that Android leaves unset for a provider's own sessions. */
+    fun sessionId(context: android.content.Context): String =
+        ComponentName(context, "app.tonearm.ConnectRoutes").flattenToShortString() + ":" + SESSION
 }
