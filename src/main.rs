@@ -874,6 +874,16 @@ struct Outgoing {
     songs: (Option<tonearm_core::library::Summary>, Option<tonearm_core::library::Summary>),
 }
 
+/// Another device's time into the song shown here under `generation`, whether
+/// it plays, and when that was read.
+#[derive(Clone, Copy)]
+struct RemoteTime {
+    generation: u64,
+    ms: u64,
+    playing: bool,
+    at: Instant,
+}
+
 struct App {
     ui: AppWindow,
     client: Arc<Client>,
@@ -995,9 +1005,8 @@ struct App {
     /// video's id, to put back if the mode ends before the video plays.
     video_swaps: RefCell<HashMap<String, Item>>,
     /// While a Party guest or a Tonearm Connect remote: the other device's
-    /// time into the song, whether it plays, and when that was read, for a
-    /// music video to keep to. Set each tick; None otherwise.
-    remote_time: Arc<Mutex<Option<(u64, bool, Instant)>>>,
+    /// time, for a music video to keep to. Set each tick; None otherwise.
+    remote_time: Arc<Mutex<Option<RemoteTime>>>,
     /// An album page's moving cover, playing over its hero art.
     page_motion: RefCell<Option<canvas::Clip>>,
     /// The cover choices in Settings: the panel's and the expanded view's.
@@ -6975,8 +6984,24 @@ impl App {
     /// playing, lyrics and media keys switch to it as the mix starts, the
     /// same way as when a song starts.
     fn crossfade_into(self: &Rc<Self>, index: usize, token: u64, plan: mix::Transition, duration: f32, show_mix: bool) {
-        // The song going out stays on show and fades as its sound does,
-        // its Canvas or moving cover still playing.
+        let seconds = plan.length as f32;
+        let songs = {
+            let player = self.player.borrow();
+            let id = |item: Option<&Item>| item.and_then(|i| i.video_id.clone()).unwrap_or_default();
+            [id(player.queue.current()), id(player.queue.items().get(index))]
+        };
+        self.fade_out_under(songs, seconds, show_mix, || {
+            self.moved_on(index, duration, |app, generation| {
+                app.audio.crossfade(token, generation, plan);
+            });
+        });
+    }
+
+    /// Goes over to the next song by `change`, the one on show staying to
+    /// fade out for `seconds` as its sound does, here or on the device this
+    /// one shows, its Canvas, moving cover or video still playing. `songs`
+    /// are the two's ids.
+    fn fade_out_under(&self, songs: [String; 2], seconds: f32, show_mix: bool, change: impl FnOnce()) {
         let ui = &self.ui;
         ui.set_fade_title(ui.get_track_title());
         ui.set_fade_artist(ui.get_track_artist());
@@ -6992,17 +7017,10 @@ impl App {
         // The expanded view's own clip ends with its song.
         self.wide.borrow_mut().take();
         ui.set_wide_motion_on(false);
-        let seconds = plan.length as f32;
-        let (video_id, next_id) = {
-            let player = self.player.borrow();
-            let id = |item: Option<&Item>| item.and_then(|i| i.video_id.clone()).unwrap_or_default();
-            (id(player.queue.current()), id(player.queue.items().get(index)))
-        };
-        let found = tonearm_core::library::summaries(&[video_id.clone(), next_id.clone()]);
+        let found = tonearm_core::library::summaries(&songs);
+        let [video_id, next_id] = songs;
         let songs = (found.get(&video_id).copied(), found.get(&next_id).copied());
-        self.moved_on(index, duration, |app, generation| {
-            app.audio.crossfade(token, generation, plan);
-        });
+        change();
         // The new song's moving cover starts blank, so the old one's last
         // frame never shows on the cover coming in while it fades.
         ui.set_track_motion(Image::default());
@@ -7405,16 +7423,19 @@ impl App {
         // Party guest or a Tonearm Connect remote, the other device's place,
         // run on from the last tick (a stale one, over 2 s, counts as none).
         let clock: music_video::Clock = Box::new(move || {
-            if let Some((ms, playing, at)) = *remote_time.lock().unwrap() {
+            let remote = *remote_time.lock().unwrap();
+            if let Some(RemoteTime { ms, playing, at, .. }) = remote.filter(|r| r.generation == generation) {
                 let since = at.elapsed().as_millis() as u64;
-                return (since < 2000).then(|| (if playing { ms + since } else { ms }, playing));
+                let heard = if playing { ms + since } else { ms };
+                *last_heard.lock().unwrap() = Some((heard, Instant::now()));
+                return (since < 2000).then_some((heard, playing));
             }
-            if status.generation.load(Ordering::SeqCst) == generation {
+            if remote.is_none() && status.generation.load(Ordering::SeqCst) == generation {
                 let heard = status.position_now_ms().saturating_sub(status.lag_ms.load(Ordering::SeqCst));
                 *last_heard.lock().unwrap() = Some((heard, Instant::now()));
                 return Some((heard, status.state.load(Ordering::SeqCst) == audio::PLAYING));
             }
-            // The engine has moved on to the next song, as at a mix: this
+            // The device playing has moved on to the next song, as at a mix: this
             // one is still heard fading out, at its own pace, until the
             // player lets the video go.
             let (heard, at) = (*last_heard.lock().unwrap())?;
@@ -8378,7 +8399,7 @@ impl App {
         let cover_seen = seen && (self.ui.get_panel() == 3 || expanded);
         // While a Party guest or a Tonearm Connect remote, the song plays on
         // the other device, not this computer's engine (as of the last tick).
-        let remote_plays = self.remote_time.lock().unwrap().is_some_and(|(_, playing, _)| playing);
+        let remote_plays = self.remote_time.lock().unwrap().is_some_and(|r| r.playing);
         let plays = state == audio::PLAYING || remote_plays;
         for slot in [&self.canvas, &self.wide] {
             if let Some(m) = slot.borrow().as_ref() {
@@ -8528,7 +8549,7 @@ impl App {
             time = (at.max(0.0) * 1000.0) as u64;
         }
         self.show_singing();
-        *self.remote_time.lock().unwrap() = remote.then(|| (time, remote_playing, Instant::now()));
+        *self.remote_time.lock().unwrap() = remote.then(|| RemoteTime { generation, ms: time, playing: remote_playing, at: Instant::now() });
         self.mix_start_tick();
         self.mix_row_tick(time as f64 / 1000.0);
 

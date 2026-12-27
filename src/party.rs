@@ -1476,16 +1476,17 @@ impl App {
             self.party_put_own_aside();
         }
         let items: Vec<Item> = songs.into_iter().map(|(item, _)| item).collect();
-        let (same_song, same_list) = {
+        let (songs, same_list) = {
             let player = self.player.borrow();
             let id = |i: &Item| i.video_id.clone();
             (
-                showing && player.queue.items().first().map(id) == items.first().map(id),
+                [player.queue.items(), &items].map(|list| list.first().and_then(id)),
                 showing
                     && player.queue.queued() == queued
                     && player.queue.items().iter().map(id).eq(items.iter().map(id)),
             )
         };
+        let same_song = showing && songs[0] == songs[1];
         if !same_list {
             {
                 let mut player = self.player.borrow_mut();
@@ -1502,17 +1503,7 @@ impl App {
                     .filter(|_| showing)
                     .and_then(|c| c.shown(clock.as_ref().map_or(0, Clock::position_ms)))
                     .map(|(length, elapsed)| (length - elapsed) as f32 / 1000.0);
-                if left.is_some() {
-                    let ui = &self.ui;
-                    ui.set_fade_title(ui.get_track_title());
-                    ui.set_fade_artist(ui.get_track_artist());
-                    ui.set_fade_art(ui.get_track_art());
-                    ui.set_fade_has_art(ui.get_track_has_art());
-                }
-                self.change_by("showing the Party's song").show_track(0);
-                if let Some(seconds) = left {
-                    self.ui.invoke_begin_crossfade(seconds);
-                }
+                self.show_remote_song("showing the Party's song", songs, left);
             }
         } else {
             // The adders may have changed.
