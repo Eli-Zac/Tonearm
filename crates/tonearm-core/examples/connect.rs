@@ -219,6 +219,7 @@ fn main() {
                     };
                     connect.hand_off(&session, playing_before_give_up, position_ms);
                 }
+                Event::Enhance(_) | Event::Enhanced { .. } => {}
                 Event::TakeOver(hand) => {
                     let queue = &hand.session.queue;
                     let title = queue.get(hand.session.index).map(|item| item.title.clone());
