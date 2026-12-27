@@ -383,7 +383,14 @@ impl App {
     }
 
     /// Moves the progress ring of one song that is downloading.
+    /// A few times a second at most, as a long page takes a while to go
+    /// through. A song that lands is always shown.
     pub fn show_download_progress(&self, video_id: &str) {
+        thread_local!(static SHOWN: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) });
+        if SHOWN.get().is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(250)) {
+            return;
+        }
+        SHOWN.set(Some(std::time::Instant::now()));
         self.refresh_download_marks(Some(video_id));
     }
 
@@ -467,7 +474,13 @@ impl App {
         } else if saved == ids.len() {
             (3, 1.0)
         } else if busy {
-            (2, saved as f32 / ids.len() as f32)
+            // Counts the songs on their way as part done, as the phone does.
+            let part: f32 = ids
+                .iter()
+                .filter(|id| !crate::offline::is_downloaded(id) && crate::offline::is_downloading(id))
+                .map(|id| crate::offline::progress(id))
+                .sum();
+            (2, (saved as f32 + part) / ids.len() as f32)
         } else {
             (1, 0.0)
         };

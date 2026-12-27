@@ -33,17 +33,18 @@ import uniffi.tonearm_android.Tonearm as Core
 /** The Downloads page's route id, in a tab's stack like any page. */
 const val DOWNLOADS_ROUTE = "tonearm:downloads"
 
-/** Which songs are on the phone, and which are on their way and how far. */
-data class DownloadState(
-    val saved: Set<String> = emptySet(),
-    val busy: Map<String, Float> = emptyMap(),
+/** Which songs are on the phone, and which are on their way and how far.
+ *  One for the app, each part watched by itself: how far a song has got
+ *  changes a few times a second, and redraws only what shows it. */
+@Stable
+class DownloadState {
+    var saved by mutableStateOf(emptySet<String>())
+    var busy by mutableStateOf(emptyMap<String, Float>())
     /** The page ids of the playlists and albums downloaded whole. */
-    val lists: Set<String> = emptySet(),
+    var lists by mutableStateOf(emptySet<String>())
     /** What those on their way wait for, "Waiting for Wi-Fi" say, or empty. */
-    val waiting: String = "",
-    /** The core's download version these were read at. */
-    val version: ULong = 0u,
-) {
+    var waiting by mutableStateOf("")
+
     fun isSaved(id: String?) = id != null && id in saved
 
     /** What is on its way, or null with nothing to come. */
@@ -52,6 +53,14 @@ data class DownloadState(
         waiting.isNotEmpty() -> "$waiting • ${busy.size} to go"
         else -> "Downloading • ${busy.size} to go"
     }
+}
+
+/** Whether a song is saved, and how far it has got if it is on its way. */
+@Composable
+fun downloadOf(videoId: String): Pair<Boolean, Float?> {
+    val downloads = LocalDownloads.current
+    val mark by remember(downloads, videoId) { derivedStateOf { downloads.isSaved(videoId) to downloads.busy[videoId] } }
+    return mark
 }
 
 /** The download marks, for any row or header that shows them. */
@@ -65,22 +74,28 @@ val LocalDownloads = compositionLocalOf { DownloadState() }
  */
 @Composable
 fun rememberDownloads(core: Core, onNote: (String) -> Unit): DownloadState {
-    var state by remember { mutableStateOf(DownloadState()) }
+    val state = remember { DownloadState() }
     val note by rememberUpdatedState(onNote)
     val context = androidx.compose.ui.platform.LocalContext.current
     // Downloads under way hold the app up, so they finish with it closed.
-    val downloading = state.busy.isNotEmpty() && state.waiting.isEmpty()
+    val downloading by remember { derivedStateOf { state.busy.isNotEmpty() && state.waiting.isEmpty() } }
     LaunchedEffect(downloading) { if (downloading) DownloadService.start(context) }
     LaunchedEffect(core) {
         var seen = 0uL
         while (true) {
             if (core.downloadsVersion() != seen) {
-                val (marks, notes) = withContext(Dispatchers.IO) { core.downloadMarks() to core.takeDownloadNotes() }
-                seen = marks.version
-                state = DownloadState(
-                    marks.saved.toSet(), marks.busy.associate { it.videoId to it.progress },
-                    marks.lists.toSet(), marks.waiting, marks.version,
-                )
+                val notes = withContext(Dispatchers.IO) {
+                    val marks = core.downloadMarks()
+                    seen = marks.version
+                    val (saved, busy, lists) = Triple(marks.saved.toSet(), marks.busy.associate { it.videoId to it.progress }, marks.lists.toSet())
+                    androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
+                        state.saved = saved
+                        state.busy = busy
+                        state.lists = lists
+                        state.waiting = marks.waiting
+                    }
+                    core.takeDownloadNotes()
+                }
                 // A batch says one thing when it ends; the latest is enough.
                 notes.lastOrNull()?.let { note(it) }
             }
@@ -92,10 +107,11 @@ fun rememberDownloads(core: Core, onNote: (String) -> Unit): DownloadState {
 
 /**
  * A ring that fills clockwise as a song downloads, as the desktop's
- * `DownloadRing`: a faint track, the accent over the part done.
+ * `DownloadRing`: a faint track, the accent over the part done. `numbered`
+ * puts the percentage in the middle, for a ring with room for it.
  */
 @Composable
-fun DownloadRing(progress: Float, size: Dp, stroke: Dp = 2.dp) {
+fun DownloadRing(progress: Float, size: Dp, stroke: Dp = 2.dp, numbered: Boolean = false) = Box(contentAlignment = Alignment.Center) {
     Canvas(Modifier.size(size)) {
         val width = stroke.toPx()
         val inset = width / 2
@@ -106,6 +122,11 @@ fun DownloadRing(progress: Float, size: Dp, stroke: Dp = 2.dp) {
             style = Stroke(width, cap = StrokeCap.Round),
         )
     }
+    if (numbered) {
+        // Sized by the ring, not the system's text size, which would outgrow it.
+        val text = with(androidx.compose.ui.platform.LocalDensity.current) { (size * 0.42f).toSp() }
+        Odometer((progress * 100).toInt().coerceIn(0, 99).toFloat(), 0, Tonearm.text, text, FontWeight.Medium)
+    }
 }
 
 /**
@@ -115,11 +136,10 @@ fun DownloadRing(progress: Float, size: Dp, stroke: Dp = 2.dp) {
  */
 @Composable
 fun DownloadMark(videoId: String) {
-    val downloads = LocalDownloads.current
     Box(Modifier.padding(start = 8.dp).width(18.dp), contentAlignment = Alignment.Center) {
-        val busy = downloads.busy[videoId]
+        val (saved, busy) = downloadOf(videoId)
         when {
-            downloads.isSaved(videoId) -> Icon(Icons.download, role = IconRole.Mark, filled = true, tone = IconTone.On)
+            saved -> Icon(Icons.download, role = IconRole.Mark, filled = true, tone = IconTone.On)
             busy != null -> DownloadRing(busy, 15.dp)
         }
     }
@@ -134,22 +154,27 @@ fun DownloadMark(videoId: String) {
 @Composable
 fun HeaderDownload(songs: List<Item>, onDownload: () -> Unit) {
     val downloads = LocalDownloads.current
-    val ids = songs.mapNotNull { it.videoId }
+    val ids = remember(songs) { songs.mapNotNull { it.videoId } }
     if (ids.isEmpty()) return
-    val saved = ids.count { it in downloads.saved }
-    val busy = ids.any { it in downloads.busy }
+    val all by remember(downloads, ids) { derivedStateOf { ids.all { it in downloads.saved } } }
+    // How much is saved, or null with none on its way. Counts the songs on
+    // their way as part done, so the ring moves while each one downloads,
+    // not only as each lands.
+    val done by remember(downloads, ids) {
+        derivedStateOf {
+            val (saved, busy) = downloads.saved to downloads.busy
+            if (ids.none { it in busy }) null
+            else ids.sumOf { if (it in saved) 1.0 else (busy[it] ?: 0f).toDouble() }.toFloat() / ids.size
+        }
+    }
     Box(
         Modifier.size(48.dp).clip(Tonearm.iconShape).clickable(onClick = onDownload),
         contentAlignment = Alignment.Center,
     ) {
+        val far = done
         when {
-            saved == ids.size -> Icon(Icons.download, role = IconRole.Page, filled = true, tone = IconTone.On)
-            busy -> {
-                // Counts the song on its way as part done, so the ring moves
-                // while each one downloads, not only as each lands.
-                val partial = ids.sumOf { (downloads.busy[it] ?: 0f).toDouble() }.toFloat()
-                DownloadRing((saved + partial) / ids.size, 24.dp, 2.5.dp)
-            }
+            all -> Icon(Icons.download, role = IconRole.Page, filled = true, tone = IconTone.On)
+            far != null -> DownloadRing(far, 24.dp, 2.5.dp, numbered = true)
             else -> Icon(Icons.download, role = IconRole.Page, tone = IconTone.Idle)
         }
     }
@@ -178,10 +203,12 @@ fun SmartDownloadsRow(core: Core, onOpenSettings: (String) -> Unit) {
     val off = choices.selected == 0u
     val picks = if (off) "Off • Your music, ready offline"
     else "Smart downloads • ${choices.names[choices.selected.toInt()]}"
+    val downloads = LocalDownloads.current
+    val coming by remember(downloads) { derivedStateOf { downloads.coming() } }
     Box(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
         SubpageRow(
             if (off) "Smart downloads" else "Download settings",
-            LocalDownloads.current.coming() ?: picks,
+            coming ?: picks,
             icon = if (off) Icons.sparkle else Icons.download,
         ) { onOpenSettings(SettingsPages.downloads) }
     }

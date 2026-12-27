@@ -11,7 +11,8 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
-import android.os.Looper
+import android.os.HandlerThread
+import android.os.Process
 
 /**
  * Keeps the app alive while songs download, so leaving the app or turning
@@ -20,7 +21,10 @@ import android.os.Looper
  * notification of how far it has got, and stops once nothing is queued.
  */
 class DownloadService : Service() {
-    private val main = Handler(Looper.getMainLooper())
+    /** Off the main thread: a long queue takes a while to read. */
+    private val thread = HandlerThread("download-notes", Process.THREAD_PRIORITY_BACKGROUND).apply { start() }
+    private val worker = Handler(thread.looper)
+    @Volatile private var gone = false
     private var done = 0
     private var total = 0
     private var seen = 0uL
@@ -35,12 +39,12 @@ class DownloadService : Service() {
         } else {
             startForeground(ID, notification)
         }
-        main.removeCallbacks(tick)
-        main.post(tick)
+        worker.removeCallbacks(tick)
+        worker.post(tick)
         return START_NOT_STICKY
     }
 
-    /** Checks the queue twice a second: the notification follows it, and
+    /** Checks the queue once a second: the notification follows it, and
      *  the service ends once it is empty. */
     private val tick = object : Runnable {
         override fun run() {
@@ -61,10 +65,12 @@ class DownloadService : Service() {
                 if (left + done > total) total = left + done
                 done = total - left
                 val first = marks.busy.first()
+                // Closed meanwhile, it would leave a notification behind.
+                if (gone) return
                 getSystemService(NotificationManager::class.java)
                     .notify(ID, notification(left, first.progress, core.downloadTitle(first.videoId)))
             }
-            main.postDelayed(this, 500)
+            worker.postDelayed(this, 1000)
         }
     }
 
@@ -96,7 +102,9 @@ class DownloadService : Service() {
     }
 
     override fun onDestroy() {
-        main.removeCallbacks(tick)
+        gone = true
+        worker.removeCallbacks(tick)
+        thread.quitSafely()
         super.onDestroy()
     }
 

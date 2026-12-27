@@ -425,7 +425,7 @@ export struct PageHeader {
     // A Tonearm mix, which always mixes: the Mix button stays on.
     mix-locked: bool,
     // The download button: 0 none, 1 not all saved, 2 downloading,
-    // 3 every song saved. download-progress is how many are saved (0 to 1).
+    // 3 every song saved. download-progress is how much is saved (0 to 1).
     download: int,
     download-progress: float,
     // A playlist's service, shown by its label: 0 none, 1 YouTube Music,
@@ -1259,6 +1259,9 @@ component Spinner inherits Rectangle {
 // stands in for, at any role.
 component DownloadRing inherits Rectangle {
     in property <float> progress;
+    // The percentage in the middle, for a ring with room for it.
+    in property <bool> numbered;
+    property <int> percent: clamp(floor(root.progress * 100), 0, 99);
     in property <IconRole> role: IconRole.mark;
     width: IconSize.of(root.role);
     height: IconSize.of(root.role);
@@ -1292,6 +1295,14 @@ component DownloadRing inherits Rectangle {
             large-arc: root.sweep > 180deg;
             sweep: true;
         }
+    }
+    if root.numbered: HorizontalLayout {
+        x: (root.width - self.width) / 2;
+        y: 0;
+        width: self.preferred-width;
+        height: root.height;
+        if root.percent >= 10: OdoDigit { turns: floor(root.percent / 10); tint: Theme.text; }
+        OdoDigit { turns: root.percent; tint: Theme.text; }
     }
 }
 
@@ -11408,6 +11419,7 @@ component DetailHeader inherits Rectangle {
     tools := HorizontalLayout {
         x: root.width - Edge.page - self.width;
         y: root.top + Edge.page + (root.disc - 40px) / 2;
+                    numbered: true;
         width: self.preferred-width;
         height: 40px;
         spacing: 8px;

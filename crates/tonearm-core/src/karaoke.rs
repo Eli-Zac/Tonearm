@@ -613,7 +613,7 @@ fn listen(mask: &Arc<Mask>, song: Option<String>, open: Open, from: f64) {
 
 /// Lets everything else, the player first, go before this thread. On Android
 /// the model's own threads, started from it, take that on.
-fn step_back() {
+pub(crate) fn step_back() {
     #[cfg(target_os = "android")]
     unsafe {
         libc::setpriority(libc::PRIO_PROCESS, 0, 10);

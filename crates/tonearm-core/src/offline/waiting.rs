@@ -353,6 +353,7 @@ fn next(songs: &[Waiting], terms: Terms, now: u64) -> Option<usize> {
 }
 
 fn work() {
+    crate::karaoke::step_back();
     loop {
         let (song, stop, means) = {
             let mut line = line();

@@ -559,10 +559,8 @@ fun EpisodeRow(item: Item, episode: Episode, actions: Actions, onClick: () -> Un
                 Icon(Icons.dots, role = IconRole.Control, tone = IconTone.Idle, filled = true, modifier = Modifier.rotate(90f))
             }
             item.videoId?.let { id ->
-                val downloads = LocalDownloads.current
-                val saved = downloads.isSaved(id)
+                val (saved, busy) = downloadOf(id)
                 EpisodeButton({ if (saved) actions.removeDownloads(listOf(id)) else actions.download(listOf(item)) }) {
-                    val busy = downloads.busy[id]
                     when {
                         saved -> Icon(Icons.download, role = IconRole.Control, filled = true, tone = IconTone.On)
                         busy != null -> DownloadRing(busy, 20.dp)
@@ -652,10 +650,9 @@ private fun SongPeople(item: Item, onDismiss: () -> Unit) {
  *  only there once saved, or as a ring while it downloads. */
 @Composable
 private fun InlineDownloadMark(videoId: String) {
-    val downloads = LocalDownloads.current
-    val busy = downloads.busy[videoId]
+    val (saved, busy) = downloadOf(videoId)
     when {
-        downloads.isSaved(videoId) -> Box(Modifier.padding(end = 6.dp)) {
+        saved -> Box(Modifier.padding(end = 6.dp)) {
             Icon(Icons.download, role = IconRole.Mark, filled = true, tone = IconTone.On)
         }
         busy != null -> Box(Modifier.padding(end = 6.dp)) { DownloadRing(busy, 14.dp) }
