@@ -1588,15 +1588,19 @@ impl Client {
 
     /// [`Self::in_a_playlist`], and when it says no, the user's YouTube
     /// Music playlists read for the song: a music-only track is in them
-    /// though YouTube can't see it. Blocks, the first time for a while.
+    /// though YouTube can't see it. An error when it was in none of those
+    /// read and some could not be. Blocks, the first time for a while.
     pub fn in_a_playlist_read(&self, video_id: &str) -> Result<bool, String> {
         if self.in_a_playlist(video_id)? {
             return Ok(true);
         }
         let targets = self.save_targets(video_id)?;
         let listed = std::sync::atomic::AtomicBool::new(false);
-        self.youtube_playlists_with(video_id, &targets, |_| listed.store(true, std::sync::atomic::Ordering::SeqCst));
-        Ok(listed.into_inner())
+        let all = self.youtube_playlists_with(video_id, &targets, |_| listed.store(true, std::sync::atomic::Ordering::SeqCst));
+        match listed.into_inner() {
+            false if !all => Err("Some playlists couldn't be read".to_string()),
+            listed => Ok(listed),
+        }
     }
 
     /// Calls `found` with each of `targets` (as [`Self::save_choices`] gave
@@ -1625,13 +1629,15 @@ impl Client {
     /// a few at a time. YouTube's own check, which the ticks come from,
     /// can't see a music-only track (some album tracks show only on YouTube
     /// Music), so for one of those it ticks none. A playlist's songs are
-    /// kept while its count line stays the same. Blocks.
-    pub fn youtube_playlists_with(&self, video_id: &str, targets: &[SaveTarget], found: impl Fn(String) + Sync) {
+    /// kept while its count line stays the same. Returns whether every one
+    /// could be read. Blocks.
+    pub fn youtube_playlists_with(&self, video_id: &str, targets: &[SaveTarget], found: impl Fn(String) + Sync) -> bool {
         let lists: Vec<&SaveTarget> = targets
             .iter()
             .filter(|t| t.id != "LM" && t.id != "WL" && !crate::spotify::is_playlist(&t.id))
             .collect();
         let next = std::sync::atomic::AtomicUsize::new(0);
+        let all = std::sync::atomic::AtomicBool::new(true);
         std::thread::scope(|scope| {
             for _ in 0..3 {
                 scope.spawn(|| {
@@ -1640,7 +1646,10 @@ impl Client {
                         let has = match kept {
                             Some(has) => has,
                             None => {
-                                let Ok(songs) = self.playlist_song_ids(&list.id) else { continue };
+                                let Ok(songs) = self.playlist_song_ids(&list.id) else {
+                                    all.store(false, std::sync::atomic::Ordering::SeqCst);
+                                    continue;
+                                };
                                 let has = songs.contains(video_id);
                                 held().lock().unwrap().insert(list.id.clone(), (list.line.clone(), songs));
                                 has
@@ -1653,6 +1662,7 @@ impl Client {
                 });
             }
         });
+        all.into_inner()
     }
 
     /// Every song id in a YouTube Music playlist, every page of it.

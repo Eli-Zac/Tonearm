@@ -1130,9 +1130,12 @@ impl Tonearm {
     }
 
     /// Whether a song is in any of the user's playlists, for the mini
-    /// player's tick. False signed out, or when YouTube can't say.
-    pub fn in_a_playlist(&self, video_id: String) -> bool {
-        self.client.signed_in() && self.client.in_a_playlist_read(&video_id).unwrap_or(false)
+    /// player's tick. False signed out, None when YouTube can't say.
+    pub fn in_a_playlist(&self, video_id: String) -> Option<bool> {
+        if !self.client.signed_in() {
+            return Some(false);
+        }
+        self.client.in_a_playlist_read(&video_id).ok()
     }
 
     /// Whether the user has liked a song, for Now Playing's heart. Asks

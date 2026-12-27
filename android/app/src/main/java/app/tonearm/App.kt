@@ -408,14 +408,24 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
     }
     // Whether it is in any of the user's playlists, for the mini player's
     // tick: read for each song, and again once Add to playlist closes.
-    var readListed by remember(playingId) { mutableStateOf(false) }
+    // Kept with the song it is about, as the player drops out for a moment
+    // when the app is come back to; a read that fails is tried again.
+    var readListed by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
     val picking = SaveTo.open != null
     LaunchedEffect(playingId, picking) {
         val id = playingId ?: return@LaunchedEffect
-        if (!picking) readListed = withContext(Dispatchers.IO) { core.inAPlaylist(id) }
+        if (picking) return@LaunchedEffect
+        while (true) {
+            val read = withContext(Dispatchers.IO) { core.inAPlaylist(id) }
+            if (read != null) {
+                readListed = id to read
+                break
+            }
+            delay(15_000)
+        }
     }
     // Or found by Add to playlist, in a playlist of either service.
-    val listed = readListed || playingId?.let { SaveTo.held[it] } == true
+    val listed = readListed?.let { (id, read) -> read && id == playingId } == true || playingId?.let { SaveTo.held[it] } == true
     // The heart: fills at once, and goes back if YouTube Music says no.
     fun flipLike() {
         val id = playingId ?: return

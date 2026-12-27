@@ -467,6 +467,8 @@ private fun Modifier.tileDrag(
             onDragCancel = {
                 drag.hush()
                 drag.reset()
+                // A finger that never moved: the tile's own tap took its release.
+                if (!far) still()
             },
         )
     }
