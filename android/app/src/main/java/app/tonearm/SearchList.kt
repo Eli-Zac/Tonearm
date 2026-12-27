@@ -71,6 +71,9 @@ fun SuggestList(
         }
         if (found == null) {
             if (loading) items(6) { SkeletonRow(it) }
+            else if (!Connection.online) item("offline") {
+                Dim(OFFLINE, 15.sp, lines = 2, modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp))
+            }
             return@LazyColumn
         }
         items(found.searches, key = { "search:${it.query}" }) { s ->

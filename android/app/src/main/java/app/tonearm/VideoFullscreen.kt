@@ -462,7 +462,9 @@ fun VideoFullscreenLayer(core: uniffi.tonearm_android.Tonearm, controller: andro
         val picture = Modifier.fillMaxSize()
         if (stream != null) {
             // The logo's wave until a picture is drawn over it.
-            if (!coverShown && !sharperShown) LogoLoader()
+            if (!coverShown && !sharperShown) {
+                if (Connection.online) LogoLoader() else Dim(OFFLINE, 16.sp, lines = 2)
+            }
             if (!sharperShown) VideoCover(stream, core, picture, onShown = { coverShown = true }, fit = true)
             sharper?.let { VideoCover(it, core, picture, onShown = { sharperShown = true }, fit = true) }
         } else if (pending) {

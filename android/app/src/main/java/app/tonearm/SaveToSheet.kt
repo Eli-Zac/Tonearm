@@ -86,8 +86,14 @@ fun SaveToSheet(
 ) {
     val videoId = item.videoId.orEmpty()
     val scope = rememberCoroutineScope()
-    val targets by produceState<List<SaveTarget>?>(null, videoId) {
-        value = withContext(Dispatchers.IO) { runCatching { core.saveTargets(item) }.getOrNull() } ?: emptyList()
+    var failed by remember(videoId) { mutableStateOf<String?>(null) }
+    var attempt by remember(videoId) { mutableIntStateOf(0) }
+    val retry = { failed = null; attempt++; Unit }
+    RetryOnline(failed != null) { retry() }
+    val targets by produceState<List<SaveTarget>?>(null, videoId, attempt) {
+        withContext(Dispatchers.IO) { runCatching { core.saveTargets(item) } }
+            .onSuccess { value = it }
+            .onFailure { failed = failureText(it.message, "Couldn't load your playlists") }
     }
     // What the song is in after this sheet, by playlist id.
     val on = remember(videoId) { mutableStateMapOf<String, Boolean>() }
@@ -142,8 +148,10 @@ fun SaveToSheet(
                 }
             }
             val one = changed.singleOrNull()
+            val missed = changed.size - added - removed
             onToast(
                 when {
+                    missed > 0 && added + removed > 0 -> "Changed ${added + removed} playlists. $missed couldn't be changed."
                     failure != null && added + removed == 0 -> failure.orEmpty().ifEmpty { "Couldn't change the playlists" }
                     one != null && added == 1 -> "Added to ${one.title}"
                     one != null && removed == 1 -> "Removed from ${one.title}"
@@ -202,6 +210,7 @@ fun SaveToSheet(
         val list = targets
         Box(Modifier.fillMaxWidth().height(pickHeight())) {
             when {
+                list == null && failed != null -> FailedNote(failed!!, Modifier.fillMaxSize(), retry)
                 list == null -> Loading(Modifier.fillMaxSize())
                 list.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Dim("No playlists to add to", 15.sp) }
                 else -> LazyColumn(Modifier.fillMaxSize()) {

@@ -109,7 +109,7 @@ private fun ArtistCard(
     onFollow: (String, Boolean, String) -> Unit,
 ) {
     var looked by remember(song.videoId) { mutableStateOf(false) }
-    val artist by produceState(remember(song.videoId) { core.artistKnown(song) }, song.videoId) {
+    val artist by produceState(remember(song.videoId) { core.artistKnown(song) }, song.videoId, Connection.online) {
         value = core.artistKnown(song) ?: withContext(Dispatchers.IO) { runCatching { core.songArtist(song) }.getOrNull() }
         looked = true
     }
@@ -152,7 +152,7 @@ private fun ArtistCard(
 @Composable
 private fun FollowButton(artist: ArtistAbout, onFollow: (String, Boolean, String) -> Unit) {
     val channel = artist.channelId ?: return
-    var followed by remember(artist) { mutableStateOf(artist.followed) }
+    var followed by remember(artist, Undone.count) { mutableStateOf(artist.followed) }
     PillButton(if (followed) "Following" else "Follow", modifier = Modifier.padding(start = 12.dp), small = true) {
         followed = !followed
         onFollow(channel, followed, artist.name)
@@ -163,7 +163,7 @@ private fun FollowButton(artist: ArtistAbout, onFollow: (String, Boolean, String
  *  else YouTube Music's own credits as text. */
 @Composable
 private fun CreditsCard(core: Core, song: Song, onOpenArtist: (String, String) -> Unit) {
-    val credits by produceState(remember(song.videoId) { core.creditsKnown(song) }, song.videoId) {
+    val credits by produceState(remember(song.videoId) { core.creditsKnown(song) }, song.videoId, Connection.online) {
         value = core.creditsKnown(song) ?: withContext(Dispatchers.IO) { runCatching { core.songCredits(song) }.getOrDefault(emptyList()) }
     }
     val lines = credits

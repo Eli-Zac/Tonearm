@@ -206,7 +206,8 @@ fun CastSheet(
             } else if (others == 0) {
                 // Signed in with nothing to move to: what would make devices show up.
                 Dim(
-                    if (connect.live != true) "Connecting to your other devices…"
+                    if (!Connection.online) "You're offline. Your other devices show once you're back online."
+                    else if (connect.live != true) "Connecting to your other devices…"
                     else "Open Tonearm on another device signed in to your account, or check that speakers and TVs are on the same Wi-Fi.",
                     14.sp, lines = 4,
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),

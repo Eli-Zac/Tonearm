@@ -74,6 +74,7 @@ import kotlin.math.pow
 sealed interface LyricsState {
     data object Loading : LyricsState
     data object None : LyricsState
+    data object Offline : LyricsState
     data class Found(val lyrics: Lyrics) : LyricsState
 }
 
@@ -263,6 +264,9 @@ private fun LyricsViews(state: LyricsState, controller: MediaController, time: L
             LyricsState.Loading -> LyricsSkeletonLines(Modifier.fillMaxSize())
             LyricsState.None -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Dim("No lyrics for this track", 16.sp)
+            }
+            LyricsState.Offline -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Dim("You're offline. Lyrics show once you're back online.", 16.sp, lines = 3, modifier = Modifier.padding(horizontal = 32.dp))
             }
             is LyricsState.Found ->
                 if (shown.lyrics.synced) SyncedLyrics(shown.lyrics, controller, shownTime, onHold, Modifier.fillMaxSize())

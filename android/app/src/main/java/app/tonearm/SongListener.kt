@@ -168,7 +168,7 @@ fun SongListener(
             },
             onFailure = {
                 buzz(context, Buzz.Nothing)
-                state = Listening.Failed(it.message ?: "Couldn't listen")
+                state = Listening.Failed(failureText(it.message, "Couldn't listen"))
             },
         )
     }
@@ -284,7 +284,8 @@ fun SongListener(
                 ) {
                     Heading((state as? Listening.Failed)?.message ?: "No song found")
                     Spacer(Modifier.height(12.dp))
-                    Line("Try again a little closer to the music.")
+                    // Its room is kept, so the button stays put.
+                    Line(if (state is Listening.Failed) "" else "Try again a little closer to the music.")
                     Spacer(Modifier.height(28.dp))
                     Pill("Try again", primary = true) { attempt++ }
                 }

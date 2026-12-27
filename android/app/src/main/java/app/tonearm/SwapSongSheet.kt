@@ -39,7 +39,7 @@ fun SwapSongSheet(offer: PartySwapOffer, core: Core, onToast: (String) -> Unit, 
     // The songs found for `query`; null while they are looked for.
     var found by remember(offer) { mutableStateOf<List<Item>?>(null) }
     var failure by remember(offer) { mutableStateOf<String?>(null) }
-    LaunchedEffect(offer, query) {
+    LaunchedEffect(offer, query, Connection.online) {
         found = null
         failure = null
         val words = query.trim()
@@ -47,7 +47,7 @@ fun SwapSongSheet(offer: PartySwapOffer, core: Core, onToast: (String) -> Unit, 
         // Once the typing stops.
         delay(300)
         val answer = withContext(Dispatchers.IO) { runCatching { core.partySwapSearch(words) } }
-        failure = answer.exceptionOrNull()?.let { "Couldn't search: ${it.message}" }
+        failure = answer.exceptionOrNull()?.let { failureText(it.message, "Couldn't search") }
         found = answer.getOrDefault(emptyList()).filter { it.videoId != offer.old.videoId }
     }
     // Its turn came, or it was taken out. Not once a pick closed the sheet,

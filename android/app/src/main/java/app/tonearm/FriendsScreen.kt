@@ -184,7 +184,7 @@ fun FriendsScreen(
     var query by remember { mutableStateOf("") }
     var results by remember { mutableStateOf<List<FriendUser>>(emptyList()) }
     var cardClosed by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { withContext(Dispatchers.IO) { core.friendsRefresh() } }
+    LaunchedEffect(Connection.online) { withContext(Dispatchers.IO) { core.friendsRefresh() } }
     // A friend link opened the app: Add friend, on that person.
     val linked = FriendLinks.pending
     LaunchedEffect(linked) {
@@ -193,11 +193,18 @@ fun FriendsScreen(
         adding = true
         query = "@$linked"
     }
-    LaunchedEffect(query) {
+    var searched by remember { mutableStateOf<String?>(null) }
+    var searchFailed by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(query, Connection.online) {
+        searched = null
+        searchFailed = null
         val typed = query.trim()
         if (typed.trimStart('@').length < 2) { results = emptyList(); return@LaunchedEffect }
         delay(250)
-        results = withContext(Dispatchers.IO) { runCatching { core.friendsSearch(typed) }.getOrDefault(emptyList()) }
+        val answer = withContext(Dispatchers.IO) { runCatching { core.friendsSearch(typed) } }
+        results = answer.getOrDefault(emptyList())
+        searchFailed = answer.exceptionOrNull()?.let { failureText(it.message, "Couldn't search") }
+        searched = query
     }
     // Notifications need asking for on Android 13+, the first time Friends is set up.
     val notify = androidx.activity.compose.rememberLauncherForActivityResult(
@@ -225,7 +232,11 @@ fun FriendsScreen(
             val v = view
             Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 when {
-                    v == null || v.state == 1u -> Dim("Loading…", 14.sp)
+                    v == null || v.state == 1u -> Dim(
+                        if (!Connection.online) "You're offline. Your friends show once you're back online."
+                        else v?.note?.takeIf { it.isNotEmpty() } ?: "Loading…",
+                        14.sp, lines = 3,
+                    )
                     v.state == 0u -> {
                         Dim("Sign in to a Tonearm account to add friends, see what they're listening to, and join each other's Parties.", 14.sp, lines = 4)
                         Spacer(Modifier.height(12.dp))
@@ -236,7 +247,7 @@ fun FriendsScreen(
                         Field(query, { query = it }, "Search usernames, or paste a friend link")
                         Spacer(Modifier.height(6.dp))
                         results.forEach { user -> UserLine(user, scope, core, onToast) { results = results.map { if (it.person.id == user.person.id) it.copy(standing = 2u) else it } } }
-                        if (query.trim().trimStart('@').length >= 2 && results.isEmpty()) Dim("No one with that username yet.", 14.sp)
+                        if (searched == query && query.trim().trimStart('@').length >= 2 && results.isEmpty()) Dim(searchFailed ?: "No one with that username yet.", 14.sp, lines = 3)
                         if (v.outgoing.isNotEmpty()) {
                             Spacer(Modifier.height(12.dp))
                             Title("Requests sent", size = 13.sp, color = Tonearm.dim)
@@ -489,7 +500,9 @@ private fun UserLine(user: FriendUser, scope: CoroutineScope, core: Core, onToas
             Dim("@${user.person.username}", 13.sp)
         }
         when (user.standing) {
-            0u -> PillButton("Add", primary = true) { onAdded(); scope.call(onToast) { core.friendsAdd(user.person.username) } }
+            0u -> PillButton("Add", primary = true) {
+                scope.call(onToast) { core.friendsAdd(user.person.username).also { scope.launch { onAdded() } } }
+            }
             2u -> PillButton("Cancel") { scope.call(onToast) { core.friendsRemove(user.person.id); null } }
             3u -> Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 PillButton("Accept", primary = true) { scope.call(onToast) { core.friendsAdd(user.person.username) } }

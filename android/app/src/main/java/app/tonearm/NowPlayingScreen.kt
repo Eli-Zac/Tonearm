@@ -116,19 +116,23 @@ fun NowPlayingScreen(
     val title = now.meta?.title?.toString() ?: ""
     val artist = now.meta?.artist?.toString() ?: ""
     var shownLyricsFor by remember { mutableStateOf<String?>(null) }
+    var lyricsPrefs by remember { mutableIntStateOf(-1) }
     // Looked up again when Settings change the translation. The lyrics'
     // own translation comes with them; Google Translate's for the rest of
     // the lines follows when it has come, as on the desktop.
-    val lyrics by produceState<LyricsState>(LyricsState.Loading, now.id, Prefs.version) {
+    val lyrics by produceState<LyricsState>(LyricsState.Loading, now.id, Prefs.version, Connection.online) {
         val id = now.id
         val shown = value
+        // Only the connection changed: what is up stays, unless it was missing.
+        if (shownLyricsFor == id && lyricsPrefs == Prefs.version && shown is LyricsState.Found) return@produceState
+        lyricsPrefs = Prefs.version
         // Same song, a new translation: the lines stay up meanwhile.
         if (shown !is LyricsState.Found || shownLyricsFor != id) value = LyricsState.Loading
         val found = if (id == null) null else withContext(Dispatchers.IO) {
             runCatching { core.lyrics(id, title, artist, 0f) }.getOrNull()
         }
         shownLyricsFor = id
-        value = found?.let { LyricsState.Found(it) } ?: LyricsState.None
+        value = found?.let { LyricsState.Found(it) } ?: if (Connection.online) LyricsState.None else LyricsState.Offline
         if (found != null && id != null) {
             withContext(Dispatchers.IO) { runCatching { core.translatedLyrics(id) }.getOrNull() }
                 ?.let { value = LyricsState.Found(it) }

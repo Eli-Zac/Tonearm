@@ -62,13 +62,16 @@ fun CollabSheet(
     var busy by remember(request) { mutableStateOf(true) }
     var confirming by remember(request) { mutableStateOf(false) }
     var failed by remember(request) { mutableStateOf<String?>(null) }
-    LaunchedEffect(request) {
+    var attempt by remember(request) { mutableIntStateOf(0) }
+    val retry = { failed = null; busy = true; attempt++; Unit }
+    RetryOnline(failed != null) { retry() }
+    LaunchedEffect(request, attempt) {
         try {
             panel = withContext(Dispatchers.IO) { core.collabPanel(request.playlistId) }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            failed = e.message ?: "Couldn't load the collaboration settings"
+            failed = failureText(e.message, "Couldn't load the collaboration settings")
         }
         busy = false
     }
@@ -95,9 +98,7 @@ fun CollabSheet(
         // Keeps a steady height while it loads, so nothing jumps when it fills.
         SheetScroll(inside = Modifier.heightIn(min = 260.dp)) {
             when {
-                failed != null && shown == null -> Box(Modifier.fillMaxWidth().height(200.dp), contentAlignment = Alignment.Center) {
-                    Dim(failed!!, 15.sp, lines = 3, modifier = Modifier.padding(horizontal = 24.dp))
-                }
+                failed != null && shown == null -> FailedNote(failed!!, Modifier.height(200.dp), retry)
                 shown == null -> Loading(Modifier.fillMaxWidth().height(200.dp))
                 else -> {
                     SwitchRow(shown.collaborate.title, shown.collaborate.line, shown.collaborate.on, enabled = !busy) { on ->

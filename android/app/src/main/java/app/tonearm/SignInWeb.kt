@@ -109,6 +109,10 @@ private fun SignInWeb(
     var checking by remember { mutableStateOf(false) }
     var done by remember { mutableStateOf(false) }
     var web by remember { mutableStateOf<WebView?>(null) }
+    // The page itself couldn't be reached.
+    var failed by remember { mutableStateOf(false) }
+    val retry = { failed = false; web?.loadUrl(url.ifEmpty { start }); Unit }
+    RetryOnline(failed) { retry() }
     // The page is watched as it goes, and every second, since sign ins
     // finish through scripts as much as through page loads.
     LaunchedEffect(Unit) {
@@ -127,17 +131,16 @@ private fun SignInWeb(
             val cookies = CookieManager.getInstance().getCookie(cookiesOf) ?: continue
             if (checking || !ready(url, cookies)) continue
             checking = true
-            val said = withContext(Dispatchers.IO) { runCatching { accept(cookies) }.getOrNull() }
+            val said = withContext(Dispatchers.IO) { runCatching { accept(cookies) } }
             checking = false
-            if (said != null) {
-                done = true
-                Prefs.changed()
-                onToast(said)
-                onBack()
-            } else {
-                done = true
-                onBack()
-            }
+            done = true
+            said.onSuccess {
+                if (it != null) {
+                    Prefs.changed()
+                    onToast(it)
+                }
+            }.onFailure { onToast(failureText(it.message, "That sign in didn't work. Try again.")) }
+            onBack()
         }
     }
     // The core has its own copy; the web view keeps none.
@@ -156,8 +159,9 @@ private fun SignInWeb(
                 if (checking) Dim("Checking", 13.sp)
             }
         }
+        Box(Modifier.fillMaxWidth().weight(1f)) {
         AndroidView(
-            modifier = Modifier.fillMaxWidth().weight(1f),
+            modifier = Modifier.fillMaxSize(),
             factory = { context ->
                 // A fresh sign in each time, not the last one's.
                 CookieManager.getInstance().removeAllCookies(null)
@@ -183,6 +187,9 @@ private fun SignInWeb(
                         override fun onPageStarted(view: WebView, address: String, favicon: Bitmap?) {
                             url = address
                         }
+                        override fun onReceivedError(view: WebView, request: android.webkit.WebResourceRequest, error: android.webkit.WebResourceError) {
+                            if (request.isForMainFrame) failed = true
+                        }
                         override fun onPageFinished(view: WebView, address: String) {
                             url = address
                         }
@@ -200,6 +207,12 @@ private fun SignInWeb(
             },
             onRelease = { web = null; it.destroy() },
         )
+        // Over the browser's own error page.
+        if (failed) FailedNote(
+            failureText(null, "Couldn't open the sign in page. Check your internet connection."),
+            Modifier.fillMaxSize().background(Tonearm.bg), retry,
+        )
+        }
     }
 }
 

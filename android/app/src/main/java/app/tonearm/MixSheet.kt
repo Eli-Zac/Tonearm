@@ -430,6 +430,10 @@ fun MixSheet(
             )
             Spacer(Modifier.height(12.dp))
 
+            // Songs not analysed yet have to be fetched first.
+            if (!Connection.online && data != null && (data?.from?.analysed != true || data?.to?.analysed != true)) {
+                Dim("You're offline. The songs' waveforms show once you're back online.", 13.sp, lines = 2, modifier = Modifier.padding(bottom = 12.dp))
+            }
             val picture = data?.picture
             if (picture == null) {
                 Bone(Modifier.fillMaxWidth().aspectRatio(340f / 230f), Tonearm.panelShape)

@@ -184,7 +184,13 @@ class InstallResult : BroadcastReceiver() {
             PackageInstaller.STATUS_SUCCESS -> Updater.idle()
             PackageInstaller.STATUS_FAILURE_ABORTED -> Updater.idle()
             else -> Updater.failed(
-                intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE) ?: "Couldn't install the update",
+                when (intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
+                    PackageInstaller.STATUS_FAILURE_STORAGE -> "There isn't enough room on this phone for the update."
+                    PackageInstaller.STATUS_FAILURE_BLOCKED -> "This phone blocked the update."
+                    PackageInstaller.STATUS_FAILURE_CONFLICT, PackageInstaller.STATUS_FAILURE_INCOMPATIBLE ->
+                        "This update can't go over the Tonearm that is installed."
+                    else -> "Couldn't install the update. Try again."
+                }.also { android.util.Log.w("Tonearm", "update: ${intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)}") },
             )
         }
     }

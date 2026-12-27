@@ -175,7 +175,7 @@ internal fun TonearmSignInCards(core: Core, onToast: (String) -> Unit, onSignedI
                                 }
                             }
                         }
-                        .addOnFailureListener { onToast("Couldn't open the scanner: ${it.message ?: "unknown error"}") }
+                        .addOnFailureListener { onToast("Couldn't open the scanner. Type the code in instead.") }
                 }
             }
         }
@@ -186,11 +186,16 @@ internal fun TonearmSignInCards(core: Core, onToast: (String) -> Unit, onSignedI
 private fun SignedIn(core: Core, account: TonearmAccount, onToast: (String) -> Unit, onSignedOut: () -> Unit) {
     val scope = rememberCoroutineScope()
     var refresh by remember { mutableIntStateOf(0) }
+    var devicesFailed by remember { mutableStateOf<String?>(null) }
     val devices by produceState<List<AccountDevice>?>(null, refresh) {
-        value = attempt(onToast) { core.accountDevices() }
+        devicesFailed = null
+        withContext(Dispatchers.IO) { runCatching { core.accountDevices() } }
+            .onSuccess { value = it }
+            .onFailure { devicesFailed = failureText(it.message, "Couldn't load your devices") }
         // A device the account dropped is signed out by the server's 401.
         if (value == null && core.tonearmAccount() == null) onSignedOut()
     }
+    RetryOnline(devicesFailed != null) { refresh++ }
     var pairing by remember { mutableStateOf<Pairing?>(null) }
     var left by remember { mutableIntStateOf(0) }
     LaunchedEffect(pairing) {
@@ -260,7 +265,9 @@ private fun SignedIn(core: Core, account: TonearmAccount, onToast: (String) -> U
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Title("Devices", size = 16.sp)
             val list = devices
-            if (list == null) {
+            if (list == null && devicesFailed != null) {
+                FailedNote(devicesFailed!!) { refresh++ }
+            } else if (list == null) {
                 TextSkeleton(0.6f, 18.dp)
                 TextSkeleton(0.45f, 18.dp)
             } else {

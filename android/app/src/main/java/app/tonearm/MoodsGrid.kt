@@ -37,18 +37,25 @@ private var moodsPage: Page? = null
  */
 @Composable
 fun MoodsGrid(core: Core, state: androidx.compose.foundation.lazy.LazyListState = androidx.compose.foundation.lazy.rememberLazyListState(), onOpen: (Item) -> Unit) {
-    val page by produceState(moodsPage) {
-        if (value == null) {
-            value = withContext(Dispatchers.IO) { runCatching { core.browse(MOODS, null) }.getOrNull() }
-                ?.also { moodsPage = it }
-        }
+    var page by remember { mutableStateOf(moodsPage) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var attempt by remember { mutableIntStateOf(0) }
+    LaunchedEffect(attempt) {
+        if (page != null) return@LaunchedEffect
+        withContext(Dispatchers.IO) { runCatching { core.browse(MOODS, null) } }
+            .onSuccess { page = it; moodsPage = it }
+            .onFailure { error = failureText(it.message, "Couldn't load the categories") }
     }
+    val retry = { error = null; attempt++; Unit }
+    RetryOnline(error != null) { retry() }
     val shown = page
     // Under a pinned header (Search's box): it starts below it, and scrolls
     // up under it.
     val pinned = LocalPinnedHeight.current
     if (shown == null) {
-        Box(Modifier.padding(top = pinned)) { MoodsSkeleton() }
+        Box(Modifier.padding(top = pinned)) {
+            error?.let { FailedNote(it, Modifier.fillMaxSize(), retry) } ?: MoodsSkeleton()
+        }
         return
     }
     val shelves = shown.shelves.filter { s -> s.items.any { it.color != null } }

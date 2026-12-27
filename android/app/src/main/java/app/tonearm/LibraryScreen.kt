@@ -183,9 +183,9 @@ fun LibraryScreen(
         error = null
         spotifyError = null
         attempt++
+        Unit
     }
-    val online = Connection.online
-    LaunchedEffect(online) { if (online && (error != null || spotifyError != null)) retry() }
+    RetryOnline(error != null || spotifyError != null) { retry() }
     // Read only once its chip is chosen. The core keeps it a few minutes.
     LaunchedEffect(onSpotify, attempt) {
         if (!onSpotify) return@LaunchedEffect
@@ -305,7 +305,6 @@ fun LibraryScreen(
             failure != null -> item {
                 LoadFailed(
                     failure,
-                    offline = !online || isNetworkFailure(failure),
                     onDownloads = { shown = Shown.Downloads },
                     onRetry = retry,
                 )

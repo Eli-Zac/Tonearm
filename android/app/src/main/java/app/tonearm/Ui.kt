@@ -266,23 +266,27 @@ fun Art(url: String?, size: Dp, shape: Shape = Tonearm.artShape(size), modifier:
     // idle screen stays idle.
     val model = url?.ifEmpty { null }
     var loading by remember(model) { mutableStateOf(model != null) }
+    var failed by remember(model) { mutableStateOf(false) }
+    var attempt by remember(model) { mutableIntStateOf(0) }
+    RetryOnline(failed) { failed = false; attempt++ }
     LaunchedEffect(model) {
         kotlinx.coroutines.delay(8000)
         loading = false
     }
     Box(modifier.size(width, size).clip(shape).background(Tonearm.raised)) {
         if (loading) Bone(Modifier.matchParentSize(), androidx.compose.ui.graphics.RectangleShape)
-        AsyncImage(
-            model = model,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            onState = {
-                if (it is coil3.compose.AsyncImagePainter.State.Success || it is coil3.compose.AsyncImagePainter.State.Error) {
-                    loading = false
-                }
-            },
-            modifier = Modifier.matchParentSize(),
-        )
+        key(attempt) {
+            AsyncImage(
+                model = model,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                onState = {
+                    failed = model != null && it is coil3.compose.AsyncImagePainter.State.Error
+                    if (failed || it is coil3.compose.AsyncImagePainter.State.Success) loading = false
+                },
+                modifier = Modifier.matchParentSize(),
+            )
+        }
     }
 }
 
@@ -1020,8 +1024,10 @@ private const val POPULAR_SONGS = 16
 fun PopularSongs(shelf: Shelf, actions: Actions) {
     val moreId = shelf.moreId
     var songs by remember(shelf.items) { mutableStateOf(shelf.items.filter { it.videoId != null }) }
-    LaunchedEffect(moreId) {
+    // Asked again back online, when the longer list didn't come.
+    LaunchedEffect(moreId, Connection.online) {
         val id = moreId ?: return@LaunchedEffect
+        if (songs.size > shelf.items.size) return@LaunchedEffect
         val page = withContext(Dispatchers.IO) { actions.browse(id, shelf.moreParams) }
         val all = page?.shelves?.flatMap { it.items }?.filter { it.videoId != null }.orEmpty()
         // The page's own five keep their play counts, which the list may not have.
@@ -1733,8 +1739,8 @@ fun PageHeader(
         // actions on the left (save or follow, then its menu, which also
         // has an artist's radio), shuffle and the big round play button at
         // the right end, under the thumb. Save and follow flip at once.
-        var saved by remember(header) { mutableStateOf(header.saved) }
-        var followed by remember(header) { mutableStateOf(header.followed) }
+        var saved by remember(header, Undone.count) { mutableStateOf(header.saved) }
+        var followed by remember(header, Undone.count) { mutableStateOf(header.followed) }
         Row(
             Modifier.fillMaxWidth().padding(start = 4.dp, end = 16.dp, top = 8.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -2089,14 +2095,20 @@ fun headerRatio(banner: Boolean) = if (banner) 1.25f else 1f
 fun HeaderArt(url: String, banner: Boolean, motion: String? = null, over: @Composable BoxScope.() -> Unit = {}) {
     Box(Modifier.fillMaxWidth().aspectRatio(headerRatio(banner))) {
         var loaded by remember(url) { mutableStateOf(false) }
-        if (!loaded) Bone(Modifier.fillMaxSize(), RectangleShape)
-        AsyncImage(
-            model = url.ifEmpty { null },
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            onSuccess = { loaded = true },
-            modifier = Modifier.fillMaxSize(),
-        )
+        var failed by remember(url) { mutableStateOf(false) }
+        var attempt by remember(url) { mutableIntStateOf(0) }
+        RetryOnline(failed) { failed = false; attempt++ }
+        if (!loaded && !failed) Bone(Modifier.fillMaxSize(), RectangleShape)
+        key(attempt) {
+            AsyncImage(
+                model = url.ifEmpty { null },
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                onSuccess = { loaded = true },
+                onError = { failed = true },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
         // The moving cover, faded in over the still once it draws.
         motion?.let { MotionCover(it, Modifier.fillMaxSize()) }
         // A square cover keeps more of itself clear before the fade.
@@ -2944,7 +2956,6 @@ private fun PageViewBody(
             if (topWhileLoading) top?.invoke(null)
             LoadFailed(
                 error!!,
-                offline = !online || isNetworkFailure(error!!),
                 onDownloads = { actions.open(DOWNLOADS_ROUTE, null, "Downloads") },
             ) {
                 error = null
@@ -3152,14 +3163,18 @@ private fun PageViewBody(
             var recommended by remember(key) { mutableStateOf<List<Item>?>(null) }
             var recommendedBefore by remember(key) { mutableStateOf(emptySet<String>()) }
             var recommendRefresh by remember(key) { mutableIntStateOf(0) }
+            var recommendFailed by remember(key) { mutableStateOf<String?>(null) }
+            RetryOnline(recommendFailed != null) { recommendRefresh++ }
             LaunchedEffect(canRecommend, recommendRefresh) {
                 if (!canRecommend) return@LaunchedEffect
                 recommended = null
+                recommendFailed = null
                 val found = try {
                     withContext(Dispatchers.IO) { actions.recommended(songIds, recommendedBefore.toList()) }
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: Exception) {
+                    recommendFailed = failureText(e.message, "Couldn't load suggestions")
                     emptyList()
                 }
                 recommendedBefore = recommendedBefore + found.mapNotNull { it.videoId }
@@ -3456,7 +3471,7 @@ private fun PageViewBody(
                         // so nothing moves as they land.
                         picks == null -> items(10) { RowSkeleton(it + 2) }
                         picks.isEmpty() -> item(contentType = "note") {
-                            Dim("No suggestions right now. Try Refresh.", modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
+                            Dim(recommendFailed ?: "No suggestions right now. Try Refresh.", lines = 3, modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
                         }
                         else -> items(picks, key = { "rec:" + (it.videoId ?: it.title) }, contentType = { "recommended" }) { item ->
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -3614,8 +3629,28 @@ fun LogoLoader(modifier: Modifier = Modifier, width: Dp = 56.dp) {
 }
 
 @Composable
-fun LoadFailed(message: String, offline: Boolean, onDownloads: () -> Unit, onRetry: () -> Unit) {
-    LoadFailedView(message, offline, onDownloads, onRetry)
+fun LoadFailed(message: String, onDownloads: () -> Unit, onRetry: () -> Unit) {
+    // Android says there is no connection, or the other end can't be reached
+    // though it says there is one.
+    val offline = !Connection.online
+    LoadFailedView(if (offline) null else message, offline || isNetworkFailure(message), onDownloads, onRetry)
+}
+
+/** What couldn't load, said where it would have been in a sheet, a card or
+ *  a part of a page, with Try again. */
+@Composable
+internal fun FailedNote(message: String, modifier: Modifier = Modifier, onRetry: () -> Unit) {
+    Column(
+        modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterVertically),
+    ) {
+        Text(
+            message, color = Tonearm.dim, fontFamily = Tonearm.font, fontSize = 15.sp, lineHeight = 21.sp,
+            textAlign = TextAlign.Center, maxLines = 4, overflow = TextOverflow.Ellipsis,
+        )
+        PillButton("Try again", onClick = onRetry)
+    }
 }
 
 /** How many times the next shelves are tried before Try again shows: the
@@ -3639,27 +3674,25 @@ internal fun joined(shelves: List<Shelf>, next: List<Shelf>): List<Shelf> {
     }
 }
 
+/** `message` null: the phone itself is offline. */
 @Composable
-private fun LoadFailedView(message: String, offline: Boolean, onDownloads: () -> Unit, onRetry: () -> Unit) {
+private fun LoadFailedView(message: String?, downloads: Boolean, onDownloads: () -> Unit, onRetry: () -> Unit) {
     Column(
         Modifier.fillMaxSize().padding(32.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Title(if (offline) "You're offline" else "Couldn't load this page", size = 20.sp, weight = FontWeight.Bold)
+        Title(if (message == null) "You're offline" else "Couldn't load this page", size = 20.sp, weight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
         Text(
-            if (offline) {
-                "Check your connection. This page loads by itself once you're back online, and songs you've downloaded still play."
-            } else {
-                message
-            },
+            message
+                ?: "Check your connection. This page loads by itself once you're back online, and songs you've downloaded still play.",
             color = Tonearm.dim, fontFamily = Tonearm.font, fontSize = 15.sp, lineHeight = 21.sp,
             textAlign = TextAlign.Center, maxLines = 5, overflow = TextOverflow.Ellipsis,
         )
         Spacer(Modifier.height(20.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (offline) PillButton("Downloads", primary = true, onClick = onDownloads)
+            if (downloads) PillButton("Downloads", primary = true, onClick = onDownloads)
             PillButton("Try again", onClick = onRetry)
         }
     }

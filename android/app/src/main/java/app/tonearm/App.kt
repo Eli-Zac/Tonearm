@@ -434,7 +434,8 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
     val failed = now?.error?.let { "${now.id}:$it" }
     LaunchedEffect(failed) {
         val signingIn = stacks.values.any { it.lastOrNull()?.id == SettingsPages.signIn }
-        needsSignIn = failed != null && failed != answeredFor && !signingIn && !core.signedIn()
+        needsSignIn = failed != null && failed != answeredFor && !signingIn && !core.signedIn() &&
+            now?.error?.contains("sign in") == true
     }
 
     // What is saved on the phone, for every row and header that marks it;
@@ -445,8 +446,8 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
         // A failure for want of a connection says so in plain words,
         // never as the network library's own message.
         toast?.let {
-            if (isNetworkFailure(it) || (!Connection.online && it.startsWith("Couldn't"))) {
-                val plain = "You're offline. Check your connection."
+            if (!Connection.online && isNetworkFailure(it)) {
+                val plain = OFFLINE
                 if (it != plain) {
                     toast = plain
                     return@LaunchedEffect
@@ -626,6 +627,7 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
                     withContext(Dispatchers.IO) { call() }.takeIf { it.isNotEmpty() }?.let { toast = it }
                     libraryEpoch++
                 } catch (e: Exception) {
+                    Undone.count++
                     toast = e.message ?: "That didn't work"
                 }
             }
@@ -1507,6 +1509,7 @@ fun HomeScreen(core: Core, actions: Actions, buttons: @Composable RowScope.() ->
     var chip by rememberSaveable { mutableStateOf<Pair<String, String?>?>(null) }
     // The chips last shown: they stay up while a chip's page loads, with
     // only the shelves under them loading.
+    var homeFailed by remember { mutableStateOf(false) }
     var lastChips by remember { mutableStateOf<List<uniffi.tonearm_android.Chip>>(emptyList()) }
     // Home's picture last shown, kept up the same way.
     var lastBackdrop by remember { mutableStateOf("") }
@@ -1566,8 +1569,9 @@ fun HomeScreen(core: Core, actions: Actions, buttons: @Composable RowScope.() ->
         key = chip ?: "home${DjFresh.round.takeIf { it > 0 } ?: ""}",
         underStatusBar = true,
         load = {
+            homeFailed = false
             withContext(Dispatchers.IO) {
-                chip?.let { (id, params) -> core.browse(id, params) } ?: core.homePage().also { page ->
+                chip?.let { (id, params) -> core.browse(id, params) } ?: runCatching { core.homePage() }.onFailure { homeFailed = true }.getOrThrow().also { page ->
                     // Home brought new picks for Quick access: read it again.
                     if (core.takeQuickAccessChange()) QuickAccess.changed()
                     djWaiting = page.shelves.any { s -> s.items.any { it.browseId == DJ_MAKING && it.subtitle == DJ_MAKING_NOW } }
@@ -1588,7 +1592,7 @@ fun HomeScreen(core: Core, actions: Actions, buttons: @Composable RowScope.() ->
                 val chips = page?.chips ?: lastChips
                 if (page != null && page.chips.isNotEmpty()) SideEffect { lastChips = page.chips }
                 // None yet at all: their bones, as the desktop's Home.
-                if (page == null && chips.isEmpty()) ChipsSkeleton()
+                if (page == null && chips.isEmpty() && !homeFailed) ChipsSkeleton()
                 if (chips.isNotEmpty()) {
                     LazyRow(
                         state = chipsScroll,
@@ -1972,11 +1976,17 @@ fun PageScreen(route: Route, core: Core, actions: Actions, libraryEpoch: Int, on
     // An artist's whole list of top songs: its rows leave the artist out, as
     // the Popular songs they came from do.
     val songLine: ((Item) -> String)? = if (route.title == POPULAR_TITLE) ({ it.popularLine() }) else null
-    val pageId by produceState(route.id.takeUnless { it.startsWith(PERSON) }, route.id) {
-        if (value != null) return@produceState
+    // Unreached for want of a connection, the page below says so, and
+    // brings the id with it once it loads.
+    var pageId by remember(route.id) { mutableStateOf(route.id.takeUnless { it.startsWith(PERSON) }) }
+    LaunchedEffect(route.id) {
+        if (pageId != null) return@LaunchedEffect
         withContext(Dispatchers.IO) { runCatching { core.personPage(route.id) } }
-            .onSuccess { value = it }
-            .onFailure { onMissing(it.message ?: "Couldn't open this page") }
+            .onSuccess { pageId = it }
+            .onFailure {
+                val why = it.message ?: "Couldn't open this page"
+                if (Connection.online && !isNetworkFailure(why)) onMissing(why)
+            }
     }
     CompositionLocalProvider(LocalSongLine provides songLine) {
         PageView(
@@ -1988,7 +1998,11 @@ fun PageScreen(route: Route, core: Core, actions: Actions, libraryEpoch: Int, on
                 else -> route
             },
             underStatusBar = true,
-            load = { withContext(Dispatchers.IO) { core.browse(core.personPage(route.id), route.params) } },
+            load = {
+                val id = withContext(Dispatchers.IO) { core.personPage(route.id) }
+                pageId = id
+                withContext(Dispatchers.IO) { core.browse(id, route.params) }
+            },
             more = { token -> withContext(Dispatchers.IO) { core.more(token) } },
             actions = actions,
             pageId = pageId,

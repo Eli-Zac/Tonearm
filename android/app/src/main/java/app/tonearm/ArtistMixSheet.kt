@@ -74,13 +74,16 @@ fun ArtistMixScreen(core: Core, onClose: () -> Unit, onToast: (String) -> Unit, 
     var making by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     BackHandler(enabled = adjusting) { adjusting = false }
-    LaunchedEffect(Unit) {
+    var attempt by remember { mutableIntStateOf(0) }
+    val retry = { failed = null; attempt++; Unit }
+    RetryOnline(failed != null) { retry() }
+    LaunchedEffect(attempt) {
         try {
             artists = withContext(Dispatchers.IO) { core.mixArtists() }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            failed = e.message ?: "Couldn't load the artists"
+            failed = failureText(e.message, "Couldn't load the artists")
         }
     }
     fun flip(code: String) {
@@ -129,7 +132,7 @@ fun ArtistMixScreen(core: Core, onClose: () -> Unit, onToast: (String) -> Unit, 
                         chosen = if (group != 0u && chosen[group] == code) chosen - group else chosen + (group to code)
                     }
                 } else {
-                    Grid(artists, failed, picked, ::flip)
+                    Grid(artists, failed, retry, picked, ::flip)
                 }
             }
         }
@@ -191,11 +194,9 @@ private fun TopBar(
 
 /** The artists, three across, round, their names under them. */
 @Composable
-private fun Grid(artists: List<MixArtistChoice>?, failed: String?, picked: List<String>, onFlip: (String) -> Unit) {
+private fun Grid(artists: List<MixArtistChoice>?, failed: String?, onRetry: () -> Unit, picked: List<String>, onFlip: (String) -> Unit) {
     when {
-        failed != null && artists == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Dim(failed, 15.sp, lines = 3, modifier = Modifier.padding(horizontal = 32.dp))
-        }
+        failed != null && artists == null -> FailedNote(failed, Modifier.fillMaxSize(), onRetry)
         else -> LazyVerticalGrid(
             GridCells.Fixed(3),
             Modifier.fillMaxSize(),

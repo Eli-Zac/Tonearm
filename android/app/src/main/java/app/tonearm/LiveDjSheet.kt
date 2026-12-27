@@ -46,7 +46,7 @@ fun LiveDjSheet(core: Core, onCancel: () -> Unit, onSignIn: () -> Unit, onStart:
                 if (choices.open) {
                     var picked by remember { mutableStateOf(choices.genres.toSet()) }
                     var level by remember { mutableIntStateOf(choices.level.toInt()) }
-                    val genres by produceState<List<DjGenre>?>(null) { value = withContext(Dispatchers.IO) { core.djGenres() } }
+                    val genres by produceState<List<DjGenre>?>(null, Connection.online) { if (value.isNullOrEmpty()) value = withContext(Dispatchers.IO) { core.djGenres() } }
                     Genres(core, genres, picked) { picked = if (it in picked) picked - it else picked + it }
                     Column {
                         Title("New music", size = 15.sp, weight = FontWeight.Bold)
@@ -82,7 +82,7 @@ private fun Genres(core: Core, genres: List<DjGenre>?, picked: Set<String>, onPi
                 genres.forEach { g -> Chip(g.name, selected = g.tag in picked) { onPick(g.tag) } }
             }
         }
-        if (genres?.isEmpty() == true) Dim(core.djNoGenres(), lines = 3)
+        if (genres?.isEmpty() == true) Dim(if (Connection.online) core.djNoGenres() else OFFLINE, lines = 3)
         if (genres == null && wait != null) {
             val gathered by produceState(-1f) {
                 while (true) {

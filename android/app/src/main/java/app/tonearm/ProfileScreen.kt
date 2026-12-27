@@ -175,6 +175,10 @@ private fun ProfileHeader(account: AccountState, you: AccountState, core: Core, 
                         Title(you.account.name, size = 28.sp, weight = FontWeight.ExtraBold)
                         if (you.account.handle.isNotEmpty()) Dim(you.account.handle, 14.sp)
                     }
+                    AccountState.Unknown -> {
+                        Title("Signed in", size = 28.sp, weight = FontWeight.ExtraBold)
+                        Dim(if (Connection.online) "Couldn't load your account." else "Your name and picture show once you're back online.", 14.sp, lines = 3)
+                    }
                     AccountState.SignedOut -> {
                         Title("Not signed in", size = 28.sp, weight = FontWeight.ExtraBold)
                         Dim("Sign in to YouTube Music for your library, playlists and mixes.", 14.sp, lines = 3)
@@ -188,7 +192,7 @@ private fun ProfileHeader(account: AccountState, you: AccountState, core: Core, 
         Box(Modifier.height(36.dp)) {
             when (account) {
                 AccountState.Loading -> Bone(Modifier.width(150.dp).height(36.dp), Tonearm.iconShape)
-                is AccountState.SignedIn -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                is AccountState.SignedIn, AccountState.Unknown -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     // Every account (Tonearm, YouTube Music, Spotify, ...), not only this one.
                     PillButton("Account settings") { onOpenSettings(SettingsPages.accounts) }
                     PillButton("Sign out", danger = true) {
@@ -220,7 +224,11 @@ internal fun PeriodChips(period: Int, onPick: (Int) -> Unit) {
 @Composable
 internal fun LastfmSection(core: Core, user: String, mine: Boolean = true) {
     var period by rememberSaveable { mutableStateOf(1) }
-    val result by produceState<Result<LastfmStats>?>(null, period, user) {
+    var askedFor by remember { mutableStateOf<Pair<Int, String>?>(null) }
+    val result by produceState<Result<LastfmStats>?>(null, period, user, Connection.online) {
+        // Back online, only a failed one is asked for again.
+        if (value?.isSuccess == true && askedFor == period to user) return@produceState
+        askedFor = period to user
         value = null
         value = withContext(Dispatchers.IO) { runCatching { if (mine) core.lastfmStats(period.toUInt()) else core.lastfmStatsOf(user, period.toUInt()) } }
     }
@@ -232,22 +240,24 @@ internal fun LastfmSection(core: Core, user: String, mine: Boolean = true) {
             StatTile(stats?.scrobbles ?: result?.let { "–" }, "Scrobbles, all time", Modifier.weight(1f))
             StatTile(stats?.since?.ifEmpty { "–" } ?: result?.let { "–" }, "On Last.fm since", Modifier.weight(1f))
         }
-        result?.exceptionOrNull()?.let { Dim(it.message ?: "Couldn't reach Last.fm", 14.sp, lines = 3) }
-        LastfmTop("Top artists", stats?.artists, result != null)
-        LastfmTop("Top songs", stats?.songs, result != null)
-        LastfmTop("Top albums", stats?.albums, result != null)
+        result?.exceptionOrNull()?.let { Dim(failureText(it.message, "Couldn't reach Last.fm"), 14.sp, lines = 3) }
+        LastfmTop("Top artists", stats?.artists, result)
+        LastfmTop("Top songs", stats?.songs, result)
+        LastfmTop("Top albums", stats?.albums, result)
     }
 }
 
 /** One top list: always five rows tall, bones while it loads. */
 @Composable
-private fun LastfmTop(title: String, rows: List<LastfmRow>?, done: Boolean) {
+private fun LastfmTop(title: String, rows: List<LastfmRow>?, result: Result<LastfmStats>?) {
     Column {
         Title(title, size = 17.sp, weight = FontWeight.Bold)
         Spacer(Modifier.height(6.dp))
         Box(Modifier.height(240.dp)) {
             when {
-                rows == null && !done -> Column { repeat(5) { ArtistRankSkeleton(it) } }
+                result == null -> Column { repeat(5) { ArtistRankSkeleton(it) } }
+                // The failure is said once, above the lists.
+                result.isFailure -> Dim("–", 14.sp, modifier = Modifier.padding(top = 12.dp))
                 rows.isNullOrEmpty() -> Dim("Nothing played in this time", 14.sp, modifier = Modifier.padding(top = 12.dp))
                 else -> Column {
                     rows.forEachIndexed { i, row ->

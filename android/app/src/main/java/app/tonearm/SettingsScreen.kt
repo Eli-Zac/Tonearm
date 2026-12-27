@@ -335,6 +335,7 @@ private fun AccountsPage(core: Core, onOpen: (String) -> Unit) {
             AccountState.Loading -> null
             is AccountState.SignedIn -> "Signed in as ${a.account.name}"
             AccountState.SignedOut -> "Not signed in"
+            AccountState.Unknown -> "Signed in"
         },
         logo = R.drawable.logo_youtubemusic,
         brand = brandYouTube,
@@ -524,6 +525,8 @@ private fun Updates(core: Core, context: android.content.Context) {
 internal sealed interface AccountState {
     data object Loading : AccountState
     data object SignedOut : AccountState
+    /** Signed in to YouTube Music, but it couldn't say as whom, as offline. */
+    data object Unknown : AccountState
     data class SignedIn(val account: Account) : AccountState
 }
 
@@ -547,21 +550,22 @@ internal fun AccountPhoto(account: AccountState, size: androidx.compose.ui.unit.
 /** Who is signed in to YouTube Music. Asked again when the sign in changes. */
 @Composable
 internal fun rememberAccount(core: Core): AccountState =
-    rememberKept(AccountKept.youtube) { if (core.signedIn()) core.account() else null }
+    rememberKept(core, AccountKept.youtube) { if (core.signedIn()) core.account() else null }
 
 /** You: the Tonearm profile, else the YouTube Music account. Asked again
  *  when either changes; [friends] says when the profile did. */
 @Composable
 internal fun rememberYou(core: Core, friends: FriendsView?): AccountState =
-    rememberKept(AccountKept.you, friends?.me?.person) { core.you() }
+    rememberKept(core, AccountKept.you, friends?.me?.person) { core.you() }
 
 /** Starts from the last answer, so a header drawn again (every tab has its
  *  own) keeps the picture up instead of loading it again. */
 @Composable
-private fun rememberKept(kept: AccountKept, key: Any? = null, ask: () -> Account?): AccountState {
-    val state by produceState(kept.last ?: AccountState.Loading, Prefs.version, key) {
-        value = withContext(Dispatchers.IO) { ask()?.let { AccountState.SignedIn(it) } ?: AccountState.SignedOut }
-            .also { kept.last = it }
+private fun rememberKept(core: Core, kept: AccountKept, key: Any? = null, ask: () -> Account?): AccountState {
+    val state by produceState(kept.last ?: AccountState.Loading, Prefs.version, key, Connection.online) {
+        value = withContext(Dispatchers.IO) {
+            ask()?.let { AccountState.SignedIn(it) } ?: if (core.signedIn()) AccountState.Unknown else AccountState.SignedOut
+        }.also { kept.last = it }
     }
     return state
 }
@@ -603,7 +607,7 @@ object YouTubeAsk {
 private fun AccountPage(core: Core, onOpen: (String) -> Unit) {
     val scope = rememberCoroutineScope()
     val account = rememberAccount(core)
-    val signedIn = account is AccountState.SignedIn
+    val signedIn = account is AccountState.SignedIn || account is AccountState.Unknown
     Section(
         title = "YouTube Music",
         logo = R.drawable.logo_youtubemusic,
@@ -621,7 +625,9 @@ private fun AccountPage(core: Core, onOpen: (String) -> Unit) {
                 val a = (account as? AccountState.SignedIn)?.account
                 AccountPhoto(account, 56.dp)
                 Column(Modifier.padding(start = 14.dp).weight(1f).height(46.dp), verticalArrangement = Arrangement.Center) {
-                    if (a == null) {
+                    if (account is AccountState.Unknown) {
+                        Dim(if (Connection.online) "Couldn't load your account." else "Your name and picture show once you're back online.", 14.sp, lines = 2)
+                    } else if (a == null) {
                         TextSkeleton(0.6f, 18.dp)
                         Spacer(Modifier.height(6.dp))
                         TextSkeleton(0.4f, 14.dp)
@@ -642,6 +648,7 @@ private fun AccountPage(core: Core, onOpen: (String) -> Unit) {
             title = when (account) {
                 is AccountState.SignedIn -> "Signed in as ${account.account.name}"
                 AccountState.SignedOut -> "Not signed in"
+                AccountState.Unknown -> "Signed in"
                 AccountState.Loading -> ""
             },
             linkText = "Sign in",

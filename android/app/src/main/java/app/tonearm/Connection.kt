@@ -4,8 +4,12 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 
 /**
@@ -52,8 +56,33 @@ object Connection {
 internal fun isNetworkFailure(message: String): Boolean {
     val m = message.lowercase()
     return listOf(
-        "network error", "dns", "resolve", "timed out", "timeout", "unreachable",
-        "connection refused", "connection reset", "could not reach", "couldn't reach",
+        "network error", "dns failed", "unable to resolve", "timed out", "timeout", "unreachable",
+        "connection refused", "connection reset", "could not reach", "couldn't reach", "can't reach",
         "no address associated", "failed to connect", "network is",
     ).any { it in m }
 }
+
+/** Runs [again] when the phone comes back online, for whatever [failed]
+ *  meanwhile. */
+@Composable
+internal fun RetryOnline(failed: Boolean, again: () -> Unit) {
+    val wanted by rememberUpdatedState(failed)
+    val latest by rememberUpdatedState(again)
+    val online = Connection.online
+    LaunchedEffect(online) { if (online && wanted) latest() }
+}
+
+/** What to say for a failure: that the phone is offline when it is, else
+ *  the failure's own words, else [otherwise]. */
+internal fun failureText(message: String?, otherwise: String): String = when {
+    !Connection.online && (message.isNullOrBlank() || isNetworkFailure(message)) -> OFFLINE
+    else -> message?.takeIf { it.isNotBlank() } ?: otherwise
+}
+
+/** A save or follow didn't go through: the buttons, which flip at once, go
+ *  back to how things are. */
+internal object Undone {
+    var count by mutableIntStateOf(0)
+}
+
+internal const val OFFLINE = "You're offline. Check your connection."
