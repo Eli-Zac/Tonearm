@@ -18,7 +18,7 @@
 //! Every request carries a visitor id, as yt-dlp's do. Without one,
 //! signed out, YouTube answers most songs with "Sign in to confirm you're
 //! not a bot". The id comes from the first reply, refused or not, and is
-//! kept for the rest of the run.
+//! kept for the rest of the run, unless YouTube takes it for a bot's.
 
 use super::challenge::{self, PlayerJs, Solved};
 use crate::resolver::Stream;
@@ -47,13 +47,16 @@ pub fn only_this_song(message: &str) -> bool {
     message == AGE_LIMIT || message == NOT_AVAILABLE
 }
 
+/// What a song says that YouTube only gives to someone signed in.
+pub const WANTS_SIGN_IN: &str = "YouTube wants a sign in for this song. Check you're signed in to YouTube Music.";
+
 impl Miss {
     /// What to tell the listener. Each client's own answer is in the log.
     pub fn in_words(&self) -> &'static str {
         match self {
             Miss::Network(_) => "Can't reach YouTube. Check your internet connection.",
             Miss::Unsupported(why) if why.contains("confirm your age") => AGE_LIMIT,
-            Miss::Unsupported(why) if why.contains("LOGIN_REQUIRED") => "YouTube wants a sign in for this song. Check you're signed in to YouTube Music.",
+            Miss::Unsupported(why) if why.contains("LOGIN_REQUIRED") => WANTS_SIGN_IN,
             Miss::Unsupported(why) if why.contains("UNPLAYABLE") || why.contains("ERROR") => NOT_AVAILABLE,
             Miss::Unsupported(_) | Miss::Failed(_) => "YouTube didn't send this song. Try again in a moment.",
         }
@@ -296,16 +299,19 @@ pub fn resolve_for(
     want: Want,
 ) -> Result<Stream, Miss> {
     let cookie = cookie.filter(|c| super::sapisid(c).is_some());
-    let had_visitor = visitor().is_some();
-    let result = resolve_once(http, cookie, video_id, want);
-    // The first resolve of a run goes out with no visitor id, and a
-    // signed out one is then mostly refused. The replies have handed one
-    // over by now, so ask again with it.
-    let result = match result {
-        Err(_) if !had_visitor && visitor().is_some() => resolve_once(http, cookie, video_id, want),
-        result => result,
+    let ask = || {
+        let had_visitor = visitor().is_some();
+        match resolve_once(http, cookie, video_id, want) {
+            // A resolve with no visitor id is mostly refused signed out.
+            // The replies have handed one over by now, so ask again with it.
+            Err(_) if !had_visitor && visitor().is_some() => resolve_once(http, cookie, video_id, want),
+            result => result,
+        }
     };
-    let result = again_while_doubted(result, cookie.is_some(), std::thread::sleep, || resolve_once(http, cookie, video_id, want));
+    let result = again_while_doubted(ask(), cookie.is_some(), std::thread::sleep, || {
+        forget_visitor();
+        ask()
+    });
     if want == Want::Audio {
         crate::play_status::finding(video_id, None);
     }
@@ -316,9 +322,9 @@ pub fn resolve_for(
 /// request for a bot's, and how long to wait before each.
 const DOUBTED_WAITS: [u64; 2] = [400, 1500];
 
-/// Signed out, YouTube refuses some requests at random with "confirm you're
-/// not a bot", and the very same song can play when asked
-/// again. A network it refuses every time gets the refusal in the end.
+/// Signed out, YouTube refuses some visitor ids with "confirm you're not a
+/// bot", and the very same song can play when asked with a new one, as
+/// `ask` does. A network it refuses every time gets the refusal in the end.
 fn again_while_doubted<T>(
     first: Result<T, Miss>,
     signed_in: bool,
@@ -487,6 +493,13 @@ fn keep_visitor(id: &str) {
         if kept.is_none() && !id.is_empty() {
             *kept = Some(id.to_string());
         }
+    }
+}
+
+/// The next request goes without one, and its answer brings a new one.
+fn forget_visitor() {
+    if let Ok(mut kept) = VISITOR.lock() {
+        *kept = None;
     }
 }
 

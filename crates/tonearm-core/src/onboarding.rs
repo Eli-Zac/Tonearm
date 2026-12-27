@@ -100,14 +100,9 @@ fn passed() -> Vec<Step> {
 /// what is missing.
 pub fn steps(state: State) -> Vec<Step> {
     let passed = passed();
-    let without_youtube = passed.contains(&Step::YouTube);
-    // Signed in after all: a sign in lost later asks again.
-    if state.youtube && without_youtube {
-        keep(WITHOUT_YOUTUBE, false);
-    }
     let state = State {
         account: state.account || passed.contains(&Step::Account),
-        youtube: state.youtube || without_youtube,
+        youtube: state.youtube || passed.contains(&Step::YouTube),
         ..state
     };
     steps_from(state, &done())
@@ -160,14 +155,35 @@ pub fn finish(step: Step) {
 }
 
 fn done() -> Vec<String> {
-    store::load(KEY)
-        .map(|text| text.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect())
-        .unwrap_or_default()
+    store::load(KEY).map(|text| listed(&text)).unwrap_or_default()
+}
+
+fn listed(text: &str) -> Vec<String> {
+    text.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect()
+}
+
+/// Takes in the steps another device of the account finished. One finished
+/// here stays so, whatever that device got to.
+pub(crate) fn take_synced(theirs: &str) {
+    store::save_soon(KEY, &merged(done(), theirs));
+}
+
+fn merged(mut ours: Vec<String>, theirs: &str) -> String {
+    ours.extend(listed(theirs));
+    ours.sort();
+    ours.dedup();
+    ours.join(",")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn another_device_never_takes_a_finished_step_away() {
+        assert_eq!(merged(done(&["setup", "spotify"]), "spotify"), "setup,spotify");
+        assert_eq!(merged(done(&[]), "spotify,setup"), "setup,spotify");
+    }
 
     fn done(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()

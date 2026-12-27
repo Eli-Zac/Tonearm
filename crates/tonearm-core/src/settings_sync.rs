@@ -204,6 +204,8 @@ fn write_local(key: &str, value: Option<&str>) {
             *slot = value.unwrap_or("").to_string();
             let _ = services.save();
         }
+    } else if key == crate::onboarding::KEY {
+        crate::onboarding::take_synced(value.unwrap_or_default());
     } else if KEYS.contains(&key) {
         // A sync that turns crossfade off keeps the length it had here.
         let crossfade = key == "crossfade";

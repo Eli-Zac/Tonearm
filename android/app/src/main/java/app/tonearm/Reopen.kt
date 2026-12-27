@@ -1,5 +1,12 @@
 package app.tonearm
 
+/** Every page kept in memory: signed in or out, they are another account's.
+ *  On the main thread. */
+fun forgetPages() {
+    PageCache.clear()
+    forgetLibrary()
+}
+
 /**
  * Swiping Tonearm off the recent apps closes it as far as you can see:
  * the music, Tonearm Connect, friends' alerts and Discord carry on in the
@@ -10,8 +17,7 @@ package app.tonearm
 object Reopen {
     /** From the service's `onTaskRemoved`, on the main thread. */
     fun taskRemoved() {
-        PageCache.clear()
-        forgetLibrary()
+        forgetPages()
         QuickAccess.shown = emptyList()
     }
 }

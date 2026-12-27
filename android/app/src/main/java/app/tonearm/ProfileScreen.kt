@@ -198,6 +198,7 @@ private fun ProfileHeader(account: AccountState, you: AccountState, core: Core, 
                     PillButton("Sign out", danger = true) {
                         scope.launch {
                             withContext(Dispatchers.IO) { core.signOut() }
+                            forgetPages()
                             Prefs.changed()
                         }
                     }

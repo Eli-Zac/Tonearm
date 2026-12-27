@@ -136,6 +136,7 @@ private fun SignInWeb(
             done = true
             said.onSuccess {
                 if (it != null) {
+                    forgetPages()
                     Prefs.changed()
                     onToast(it)
                 }

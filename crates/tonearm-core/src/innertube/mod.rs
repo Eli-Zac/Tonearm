@@ -732,7 +732,7 @@ impl Client {
                 "YouTube Music rejected the sign in. Sign in again in Settings.".into(),
             )),
             // No sign in left to send, as after one was refused.
-            Err(ureq::Error::Status(401, _)) => Err(Refused::Other("Sign in to YouTube Music again in Settings".into())),
+            Err(ureq::Error::Status(401, _)) => Err(Refused::Other("Sign in to YouTube Music in Settings".into())),
             Err(ureq::Error::Status(code, _)) => {
                 Err(Refused::Other(format!("YouTube Music answered with HTTP {code}")))
             }
@@ -1692,6 +1692,7 @@ impl Client {
             contains: false,
         };
         let mut list = match item.video_id.as_deref().filter(|id| is_video_id(id)) {
+            _ if !self.signed_in() => Vec::new(),
             Some(id) => self.save_targets(id)?,
             None => self.my_playlists()?.into_iter().map(|p| plain(p, "")).collect(),
         };
@@ -1715,6 +1716,9 @@ impl Client {
                 art: l.thumb,
                 contains: false,
             }));
+        }
+        if list.is_empty() && !self.signed_in() {
+            return Err("Sign in to YouTube Music to save songs".into());
         }
         crate::list_order::sort_choices(&mut list, |t| &t.id, |t| t.contains);
         Ok(list)

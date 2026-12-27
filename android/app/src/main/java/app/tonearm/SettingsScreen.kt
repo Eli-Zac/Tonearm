@@ -657,6 +657,7 @@ private fun AccountPage(core: Core, onOpen: (String) -> Unit) {
             onUnlink = {
                 scope.launch {
                     withContext(Dispatchers.IO) { core.signOut() }
+                    forgetPages()
                     Prefs.changed()
                 }
             },

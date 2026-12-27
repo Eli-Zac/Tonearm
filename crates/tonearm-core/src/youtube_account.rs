@@ -200,6 +200,8 @@ pub fn stayed() {
 /// nothing of theirs. Whether there is something to tell the account's
 /// devices. Blocks on files.
 pub fn arrived(account: &Account) -> bool {
+    // Only now, as an attempt YouTube turns away is no end to going without.
+    crate::onboarding::ask_again(crate::onboarding::Step::YouTube);
     let (before, changed, news) = known(|k| {
         let before = k.clone();
         let changed = k.arrived(account.into());
