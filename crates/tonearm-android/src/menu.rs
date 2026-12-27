@@ -42,8 +42,7 @@ pub enum MenuIcon {
     Speaker,
     /// Report last mix: a warning circle.
     Report,
-    /// Share: a link.
-    Link,
+    Share,
     /// Enhance vocals: the lyrics microphone.
     Vocals,
     More,
@@ -171,7 +170,7 @@ fn icon(icon: core::Icon) -> MenuIcon {
         I::Swap => MenuIcon::Swap,
         I::Speaker => MenuIcon::Speaker,
         I::Report => MenuIcon::Report,
-        I::Link => MenuIcon::Link,
+        I::Share => MenuIcon::Share,
         I::Vocals => MenuIcon::Vocals,
         I::More => MenuIcon::More,
     }

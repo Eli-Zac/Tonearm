@@ -363,7 +363,7 @@ fun MixSheet(
                     },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.shareNetwork, role = IconRole.Control, tone = IconTone.Idle, modifier = Modifier.alpha(if (sharing) 0.35f else 1f))
+                    Icon(Icons.share, role = IconRole.Control, tone = IconTone.Idle, modifier = Modifier.alpha(if (sharing) 0.35f else 1f))
                 }
                 Spacer(Modifier.weight(1f))
                 // A choice of the Save menu (`SaveAct`: 0 Save, 1 Save and

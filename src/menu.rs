@@ -221,7 +221,7 @@ impl Lines<'_> {
             I::Open => icons.get_open(),
             I::Library => icons.get_library(),
             I::Report => icons.get_warning_circle(),
-            I::Link => icons.get_link(),
+            I::Share => icons.get_share(),
             I::Vocals => icons.get_lyrics(),
             I::AddPlaylist => icons.get_add_circle(),
             I::Check => icons.get_check_circle(),
@@ -563,7 +563,7 @@ impl App {
         let link = core_menu::playlist_link(&open)
             .or_else(|| header.playlist_id.as_deref().and_then(|list| core_menu::playlist_link(&format!("VL{list}"))));
         if let Some(link) = link.filter(|_| header.kind == PageKind::Playlist || crate::spotify::is_playlist(&open)) {
-            let icon = lines.icons.get_link();
+            let icon = lines.icons.get_share();
             lines.glyph("Share", icon, Action::Share(link));
         }
         self.copy_line(lines, &open, &header.title);

@@ -72,8 +72,7 @@ pub enum Icon {
     Speaker,
     /// Reporting a mix: each app's warning circle.
     Report,
-    /// Sharing a link.
-    Link,
+    Share,
     /// A song's vocals: each app's lyrics microphone.
     Vocals,
     More,
@@ -312,7 +311,7 @@ fn song_menu(item: &Item, video_id: &str, context: &Context) -> Menu {
         more.push(Line::new("Sound sync", Icon::Speaker, Action::SoundSync));
     }
     if context.playing && context.mix {
-        more.push(Line::new("Share transition", Icon::Open, Action::ShareTransition));
+        more.push(Line::new("Share transition", Icon::Share, Action::ShareTransition));
     }
     if context.playing && context.last_mix {
         more.push(Line::new("Report last mix", Icon::Report, Action::ReportMix));
@@ -414,7 +413,7 @@ fn save_line(item: &Item) -> Option<Line> {
 }
 
 fn share_line(item: &Item) -> Option<Line> {
-    share_link(item).map(|link| Line::new("Share", Icon::Link, Action::Share(link)))
+    share_link(item).map(|link| Line::new("Share", Icon::Share, Action::Share(link)))
 }
 
 /// An artist's channel, from their page's id or the library's page of them.

@@ -202,7 +202,7 @@ fun LyricsPane(
                     .clickable(onClick = shareSung)
                     .semantics { contentDescription = "Share lyrics" },
                 contentAlignment = Alignment.Center,
-            ) { Icon(Icons.shareNetwork, role = IconRole.Secondary, tone = IconTone.Idle) }
+            ) { Icon(Icons.share, role = IconRole.Secondary, tone = IconTone.Idle) }
         }
     }
 }

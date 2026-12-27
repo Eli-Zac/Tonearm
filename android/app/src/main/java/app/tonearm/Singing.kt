@@ -145,7 +145,7 @@ fun SingingSheet(controller: MediaController) {
                 )
             }
             Singing.share?.let { share ->
-                MenuEntry(Icons.shareNetwork, "Share lyrics") {
+                MenuEntry(Icons.share, "Share lyrics") {
                     Singing.open = false
                     share()
                 }

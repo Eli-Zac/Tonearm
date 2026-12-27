@@ -388,7 +388,7 @@ private fun glyph(icon: MenuIcon) = when (icon) {
     MenuIcon.SWAP -> Icons.swap
     MenuIcon.SPEAKER -> Icons.speakerHigh
     MenuIcon.REPORT -> Icons.warningCircle
-    MenuIcon.LINK -> Icons.link
+    MenuIcon.SHARE -> Icons.share
     MenuIcon.VOCALS -> Icons.lyrics
     MenuIcon.MORE -> Icons.dots
 }

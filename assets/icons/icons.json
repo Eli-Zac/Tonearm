@@ -354,15 +354,12 @@
       ]
     },
     {
-      "name": "share-network",
-      "code": "e408",
+      "name": "share",
+      "code": "eaf0",
       "weights": [
         "regular"
       ],
-      "scale": {
-        "regular": 0.93
-      },
-      "note": "three dots joined: Share in the transition editor; Phosphor inks it at 88% of the size, against 81% for the undo and redo beside it, so it is shrunk to read as big as them"
+      "note": "an arrow up out of a box: Share, wherever it is"
     },
     {
       "name": "arrow-u-up-left",
