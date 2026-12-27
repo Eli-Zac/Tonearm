@@ -114,7 +114,7 @@ private fun wave(period: Long, after: Long) =
     0.5f - 0.5f * cos((SystemClock.uptimeMillis() + after) % period / period.toFloat() * 2f * PI.toFloat())
 
 /** Coming in with the lyrics: it brightens and sharpens. */
-private fun Modifier.arriving(come: () -> Float) = graphicsLayer {
+private fun Modifier.arriving(come: () -> Float) = roomyLayer {
     alpha = come()
     outOfFocus(6.dp * (1f - alpha))
 }
@@ -154,6 +154,8 @@ fun LyricsSwap(
             Modifier.fillMaxSize(),
             transitionSpec = {
                 if (handover()) ContentTransform(EnterTransition.None, ExitTransition.None, sizeTransform = null)
+                // The search fades itself in: a fade round it cuts its glow off.
+                else if (targetState == LyricsState.Loading) ContentTransform(EnterTransition.None, fadeOut(tween(300)), sizeTransform = null)
                 else ContentTransform(fadeIn(tween(300, delayMillis = 300)), fadeOut(tween(300)), sizeTransform = null)
             },
         ) { shown ->
@@ -167,8 +169,17 @@ fun LyricsSwap(
                 is LyricsState.Found ->
                     found(shown.lyrics, heldWhileLeaving(time, transition.targetState == EnterExitState.PostExit), arrival)
                 LyricsState.Loading -> {
+                    // Again from the start when a skip has it look anew while
+                    // the last song's lyrics were still coming in.
+                    val looking = state == LyricsState.Loading
+                    LaunchedEffect(looking) {
+                        if (!looking) return@LaunchedEffect
+                        seen = false
+                        delay(SONG_SKELETON_WAIT.toLong())
+                        seen = true
+                    }
                     DisposableEffect(Unit) { onDispose { seen = false } }
-                    LyricsFinding(arrival, state is LyricsState.Found, cover, seen, { seen = true }, place)
+                    LyricsFinding(arrival, state is LyricsState.Found, cover, seen, place)
                 }
                 else -> Text(
                     if (shown == LyricsState.Offline) "You're offline. Lyrics show once you're back online." else "No lyrics for this track",
@@ -254,13 +265,7 @@ private fun LyricsGhost(arrival: LyricsIn, top: () -> Dp, modifier: Modifier = M
             .fillMaxWidth()
             .height(with(LocalDensity.current) { style.lineHeight.toDp() })
             .graphicsLayer {
-                @Suppress("UNUSED_EXPRESSION") tick
                 translationY = if (text == null) 0f else (start - from).toPx() * (1f - arrival.met(number))
-                alpha = (0.49f - 0.07f * number) * fits * (0.6f + 0.4f * wave(4000, number * 350L)) *
-                    // With no lyrics to turn into, they all go together.
-                    (1f - arrival.come { if (text == null) 0.dp else from }) * (if (parts) arrival.met(number) else 1f) *
-                    // The search has faded its own in as a whole.
-                    (if (text == null) 1f else arrival.risen.value)
                 outOfFocus(em * (0.24f + 0.11f * number))
             }
             .drawWithCache {
@@ -272,12 +277,18 @@ private fun LyricsGhost(arrival: LyricsIn, top: () -> Dp, modifier: Modifier = M
                 val wide = lyric?.let { it.getLineRight(0) - left } ?: own
                 val tall = 0.7f * style.fontSize.toPx()
                 onDrawBehind {
+                    @Suppress("UNUSED_EXPRESSION") tick
+                    // Not the layer's alpha, which would cut the blur off at its edges.
+                    val alpha = (0.49f - 0.07f * number) * fits * (0.6f + 0.4f * wave(4000, number * 350L)) *
+                        // With no lyrics to turn into, they all go together.
+                        (1f - arrival.come { if (text == null) 0.dp else from }) * (if (parts) arrival.met(number) else 1f) *
+                        arrival.risen.value
                     val met = if (lyric == null) 0f else arrival.met(number)
                     val scale = 1f + (wide / own - 1f) * met
                     var x = left * met
                     for (word in words) {
                         val width = solid * word / words.sum() * scale
-                        drawRoundRect(Color.White, Offset(x, (size.height - tall) / 2f), Size(width, tall), CornerRadius(tall / 2f))
+                        drawRoundRect(Color.White, Offset(x, (size.height - tall) / 2f), Size(width, tall), CornerRadius(tall / 2f), alpha = alpha)
                         x += width + space * scale
                     }
                 }
@@ -290,11 +301,7 @@ private fun LyricsGhost(arrival: LyricsIn, top: () -> Dp, modifier: Modifier = M
  *  colours, and blurred lines where the next ones go. Once [found], the
  *  lyrics take those over. */
 @Composable
-private fun LyricsFinding(arrival: LyricsIn, found: Boolean, cover: String?, seen: Boolean, onSeen: () -> Unit, modifier: Modifier) {
-    LaunchedEffect(Unit) {
-        delay(SONG_SKELETON_WAIT.toLong())
-        onSeen()
-    }
+private fun LyricsFinding(arrival: LyricsIn, found: Boolean, cover: String?, seen: Boolean, modifier: Modifier) {
     val context = LocalContext.current
     var colours by remember { mutableStateOf<List<Color>?>(null) }
     LaunchedEffect(cover, seen) {
@@ -306,10 +313,11 @@ private fun LyricsFinding(arrival: LyricsIn, found: Boolean, cover: String?, see
     val tick by rememberTick()
     Box(
         modifier
-            .graphicsLayer { alpha = arrival.risen.value }
+            // Each part fades in by itself: a fading layer round them all would
+            // cut the glow off at its edges.
             .drawBehind {
                 @Suppress("UNUSED_EXPRESSION") tick
-                val left = 0.35f * (1f - arrival.part(700f))
+                val left = 0.35f * (1f - arrival.part(700f)) * arrival.risen.value
                 val em = arrival.em.toPx()
                 glow(near, Offset(3.95f, 0.75f) * em, Size(4.75f, 3.3f) * em, left, wave(5000, 0))
                 glow(far, Offset(6.5f, 1.7f) * em, Size(4.5f, 3.1f) * em, left, wave(5000, 2500))
@@ -323,7 +331,7 @@ private fun LyricsFinding(arrival: LyricsIn, found: Boolean, cover: String?, see
             style = lyricStyle(arrival.font, 0),
             modifier = Modifier
                 .graphicsLayer {
-                    alpha = 1f - arrival.part(220f)
+                    alpha = (1f - arrival.part(220f)) * arrival.risen.value
                     compositingStrategy = CompositingStrategy.Offscreen
                 }
                 .drawWithContent {

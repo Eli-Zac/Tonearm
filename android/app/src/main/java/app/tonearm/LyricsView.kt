@@ -38,8 +38,10 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
@@ -281,7 +283,7 @@ private fun PlainLyrics(lyrics: Lyrics, arrival: LyricsIn, onHold: (Int) -> Unit
     val list = rememberLazyListState()
     val density = LocalDensity.current
     val style = TextStyle(fontFamily = Tonearm.font, fontSize = 16.sp, lineHeight = 24.sp, color = Tonearm.text)
-    LazyColumn(modifier.fadeEdges(), list, contentPadding = PaddingValues(vertical = 24.dp)) {
+    LazyColumn(modifier.sideRoom().fadeEdges(), list, contentPadding = PaddingValues(horizontal = SIDE_ROOM, vertical = 24.dp)) {
         itemsIndexed(lyrics.lines) { i, line ->
             ArrivingLine(arrival, { with(density) { list.offsetOf(i).toDp() } + 24.dp - arrival.above }, line.text, style, above = 24.dp) {
                 Text(line.text.ifBlank { " " }, style = style, modifier = Modifier.fillMaxWidth().tapOrHold({}) { onHold(i) })
@@ -441,9 +443,9 @@ private fun SyncedLyrics(
             }
         }
         LazyColumn(
-            Modifier.fillMaxSize().fadeEdges(),
+            Modifier.fillMaxSize().sideRoom().fadeEdges(),
             state = list,
-            contentPadding = PaddingValues(top = top, bottom = maxHeight - top),
+            contentPadding = PaddingValues(SIDE_ROOM, top, SIDE_ROOM, maxHeight - top),
         ) {
             itemsIndexed(rows) { index, row ->
                 val ripple = Modifier.graphicsLayer {
@@ -826,11 +828,13 @@ fun LyricsPreview(lyrics: Lyrics, time: LongState, arrival: LyricsIn, height: Dp
         modifier
             .fillMaxWidth()
             .height(height)
+            .sideRoom()
             .clipToBounds()
             // The line under the sung one fades into the cut, and a line
             // rippling down from above comes in soft.
             .fadeEdges(top = 0.05f, bottom = 0.55f)
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onOpen),
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onOpen)
+            .padding(horizontal = SIDE_ROOM),
     ) {
         Column(
             Modifier
@@ -850,7 +854,7 @@ fun LyricsPreview(lyrics: Lyrics, time: LongState, arrival: LyricsIn, height: Dp
                             tops[i] = it.positionInParent().y.toInt()
                             heights[i] = it.size.height
                         }
-                        .graphicsLayer {
+                        .roomyLayer {
                             translationY = shiftOf(i, moves, clock)
                             // Lines fade out as they reach the bottom; the
                             // sung one stays whole.
@@ -958,6 +962,21 @@ fun VideoLyricLine(lyrics: Lyrics, time: LongState, size: TextUnit, modifier: Mo
             }
         }
     }
+}
+
+/** Room at each side for the blur of lyrics coming in, which [fadeEdges]
+ *  would cut off. */
+private val SIDE_ROOM = 16.dp
+
+/** A layer the blur of what is in it can reach out of at the sides. */
+internal fun Modifier.roomyLayer(block: GraphicsLayerScope.() -> Unit) =
+    sideRoom().graphicsLayer(block).padding(horizontal = SIDE_ROOM)
+
+/** Reaches [SIDE_ROOM] past each side; what is inside keeps that far in. */
+private fun Modifier.sideRoom() = layout { measurable, constraints ->
+    val more = SIDE_ROOM.roundToPx()
+    val placeable = measurable.measure(constraints.copy(minWidth = constraints.maxWidth + 2 * more, maxWidth = constraints.maxWidth + 2 * more))
+    layout(constraints.maxWidth, placeable.height) { placeable.place(-more, 0) }
 }
 
 /** Fades the content out at the top and bottom edges rather than cutting
