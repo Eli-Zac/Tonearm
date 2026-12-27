@@ -328,17 +328,11 @@ fun NowPlayingScreen(
                         )
                         // A few lines from where the song is, under the cover,
                         // as on the desktop. Tap them for the lyrics.
-                        // The room is kept from the start, with bars standing
-                        // in while they load, so the cover never shifts.
+                        // The room is kept from the start, while they load and
+                        // when there are none, so the cover never shifts.
                         Spacer(Modifier.height(20.dp))
-                        androidx.compose.animation.AnimatedContent(lyrics, transitionSpec = { lyricsSwap() }, label = "lyrics") { state ->
-                            val shownTime = heldWhileLeaving(time, transition.targetState == androidx.compose.animation.EnterExitState.PostExit)
-                            when (state) {
-                                is LyricsState.Found ->
-                                    LyricsPreview(state.lyrics, shownTime, height = lyricsHeight, felt = panel == Panel.Cover, onOpen = { onPanel(Panel.Lyrics) })
-                                LyricsState.Loading -> LyricsSkeleton(lyricsHeight)
-                                else -> Spacer(Modifier.height(lyricsHeight))
-                            }
+                        LyricsSwap(lyrics, time, cover, font = 18.sp, gap = 8.dp, lines = 2, Modifier.fillMaxWidth().height(lyricsHeight)) { found, shownTime, arrival ->
+                            LyricsPreview(found, shownTime, arrival, height = lyricsHeight, felt = panel == Panel.Cover, onOpen = { onPanel(Panel.Lyrics) })
                         }
                     }
                 }
@@ -350,7 +344,7 @@ fun NowPlayingScreen(
                 // Kept while fading out, so they leave as smoothly as they came.
                 if (lyricsT > 0f) {
                     LyricsPane(
-                        lyrics, controller, time,
+                        lyrics, cover, controller, time,
                         onShare = { lines, first ->
                             LyricsShare.open = LyricsToShare(playing?.title ?: title, playing?.artist ?: artist, cover, lines, first)
                         },
@@ -601,15 +595,6 @@ private fun bassPulse(hits: FloatArray, t: Float): Float {
     if (lo == 0) return 0f
     val at = hits[(lo - 1) * 2]
     return hits[(lo - 1) * 2 + 1] * kotlin.math.exp(-(t - at) / 0.09f)
-}
-
-/** Two faint lines, gently pulsing, where the lyrics preview will be. */
-@Composable
-private fun LyricsSkeleton(height: androidx.compose.ui.unit.Dp) {
-    Column(Modifier.fillMaxWidth().height(height), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        TextSkeleton(0.72f, 18.dp, SONG_SKELETON_WAIT)
-        TextSkeleton(0.46f, 18.dp, SONG_SKELETON_WAIT)
-    }
 }
 
 /** The app's one X, drawn by every close button through `CloseButton`. */

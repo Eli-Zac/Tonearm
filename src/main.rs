@@ -7956,7 +7956,7 @@ impl App {
         // The last song's lyrics fade out where they stand before the next
         // song's come in, as the phone's do.
         // One skipped while something fades starts the fade's wait again.
-        if self.ui.get_lyrics_state() == 2 || self.ui.get_lyrics_leaving() {
+        if self.ui.get_lyrics_state() >= 2 || self.ui.get_lyrics_leaving() {
             self.lyrics_clock.stop();
             self.lyrics_leave(generation);
         } else {
@@ -8072,7 +8072,7 @@ impl App {
         Timer::single_shot(LYRICS_SWAP, move || on_ui(move |app| app.lyrics_left(generation)));
     }
 
-    /// The last song's lyrics, or the skeleton, have faded out: the song's
+    /// The last song's lyrics have faded out: the song's
     /// come in, or wait for them.
     fn lyrics_left(&self, generation: u64) {
         let waiting = {
@@ -8096,14 +8096,9 @@ impl App {
             if state.generation != generation {
                 return;
             }
-            let leaving = self.ui.get_lyrics_leaving();
-            // The skeleton fades out first, as the last song's lyrics do.
-            if leaving || self.ui.get_lyrics_state() == 1 {
+            // The last song's fade out first.
+            if self.ui.get_lyrics_leaving() {
                 state.waiting = Some(found);
-                drop(state);
-                if !leaving {
-                    self.lyrics_leave(generation);
-                }
                 return;
             }
         }
@@ -10708,12 +10703,18 @@ fn probe(args: &[String]) {
             return;
         }
         "lyrics" => {
+            // With "video" for the language: a music video's, timed to it.
+            let video = arg(5) == "video";
+            let resolver = resolver::default();
+            if let Some(resolver) = &resolver {
+                resolver.set_cookie(client.cookie());
+            }
             let query = lyrics::Query {
                 video_id: arg(4),
                 title: arg(1),
                 artist: arg(2),
                 seconds: arg(3).parse().unwrap_or(0.0),
-                video: false,
+                video,
             };
             match lyrics::fetch(&client, &query) {
                 Some(found) => {
@@ -10741,7 +10742,7 @@ fn probe(args: &[String]) {
                         }
                     }
                     // --probe lyrics <title> <artist> <seconds> <videoId> <language>
-                    if !arg(5).is_empty() && !every {
+                    if !arg(5).is_empty() && !every && !video {
                         let texts: Vec<String> = found.lines.iter().map(|l| l.text.clone()).collect();
                         for line in found.lines.iter().take(3) {
                             println!("official {:?}", line.official);

@@ -2547,30 +2547,183 @@ component SkeletonDetail inherits Rectangle {
     }
 }
 
-// Stands in for lines of text, such as lyrics.
-component SkeletonLines inherits Rectangle {
-    in property <int> lines: 6;
-    in property <length> line-height: 22px;
-    in property <length> spacing: 14px;
-    // Shows only once this long has gone by, fading in, as the phone's
-    // skeletons do for what is often found at once (lyrics from the
-    // cache), so it never flashes up for a frame or two before them.
-    in property <duration> appear-after: 0ms;
-    property <bool> waited: root.appear-after <= 0ms;
-    Timer {
-        interval: max(1ms, root.appear-after);
-        running: !root.waited;
-        triggered => { root.waited = true; }
+// A shape wholly out of focus. Slint cannot blur, but a shadow is blurred:
+// this draws its shadow alone, as far out of focus as `drop-shadow-blur`.
+component Haze inherits Rectangle {
+    border-radius: self.height / 2;
+}
+
+// How lyrics come in once found: line by line from the top, each out of the
+// blurred line standing in for it (`LyricsGhost`). `now` is the milliseconds
+// since they were found, `line` how many lines down.
+global LyricsIn {
+    out property <float> whole: 1500;
+    // By now they have been scrolled to their place, and the blurred lines
+    // are theirs.
+    out property <float> settled: 120;
+    // How far a move is, begun at `from`, that eases off and to rest.
+    pure function part(now: float, from: float, over: float) -> float {
+        return clamp((now - from) / over, 0, 1) * clamp((now - from) / over, 0, 1) * (3 - 2 * clamp((now - from) / over, 0, 1));
     }
-    opacity: root.waited ? 1 : 0;
-    animate opacity { duration: 200ms; }
-    height: lines * (line-height + spacing);
-    for i in root.lines: Bone {
+    // How far in the line is: out of its blurred line halfway through that
+    // one's glide, or the first as the words before it go. The blurred line
+    // goes by as much.
+    public pure function come(now: float, line: float) -> float {
+        return self.part(now, 180 + 200 * clamp(line, 0, 1) + 60 * clamp(line, 0, 8), 600);
+    }
+    // How far the blurred line has taken its lyric's place and width.
+    public pure function met(now: float, line: float) -> float {
+        return self.part(now, self.settled + 60 * line, 520);
+    }
+    // A slow swell, 0 to 1 and back.
+    public pure function wave(period: duration, after: duration) -> float {
+        return 0.5 - 0.5 * cos(mod(animation-tick() + after, period) / period * 360deg);
+    }
+}
+
+// A blurred line standing in for one of the lyrics. `top` is where that sits
+// under the first line. Given a lyric, it starts from the blurred line
+// nearest it, and glides to its place and width as it turns into it.
+component LyricsGhost inherits Rectangle {
+    in property <float> now;
+    in property <length> top;
+    in property <length> font-size;
+    // A line's height, and the gap to the next.
+    in property <length> line;
+    in property <length> gap;
+    in property <int> lines;
+    // How far the line above is: one near enough comes out of the same
+    // blurred line, and this one fades in as the two part.
+    in property <length> above: root.line + root.gap;
+    in property <string> text;
+    in property <length> text-size: root.font-size;
+    in property <int> text-weight: 700;
+    in property <TextHorizontalAlignment> align;
+    // Which it is, from 1 under the first, and how far from there its lyric
+    // sits: as it was at the start, whatever scrolls after.
+    property <int> number;
+    property <length> off;
+    property <bool> parts;
+    init => {
+        root.number = round(root.top / (root.line + root.gap));
+        root.off = root.number * (root.line + root.gap) - root.top;
+        root.parts = round((root.top - root.above) / (root.line + root.gap)) == root.number;
+    }
+    property <[{sum: float, words: [float]}]> shapes: [
+        { sum: 128, words: [14, 48, 66] },
+        { sum: 154, words: [58, 24, 42, 30] },
+        { sum: 138, words: [34, 20, 58, 26] },
+        { sum: 140, words: [62, 30, 48] },
+        { sum: 118, words: [26, 54, 38] },
+    ];
+    property <{sum: float, words: [float]}> shape: root.shapes[max(0, root.number - 1)];
+    property <length> space: 0.35 * root.font-size;
+    property <length> own: root.shape.sum * min(root.width / 190, root.font-size * 0.08) + (root.shape.words.length - 1) * root.space;
+    measure := Text {
+        text: root.text;
+        font-family: "Figtree";
+        font-size: root.text-size;
+        font-weight: root.text-weight;
+        visible: false;
+    }
+    property <float> met: root.text == "" ? 0 : LyricsIn.met(root.now, root.number);
+    property <length> wide: root.own + (min(measure.preferred-width, root.width) - root.own) * root.met;
+    property <float> scale: root.wide / max(1px, root.own);
+    height: root.line;
+    if root.number > 0 && root.number <= root.lines: HorizontalLayout {
+        x: (root.width - root.wide) * root.met * (root.align == TextHorizontalAlignment.right ? 1 : root.align == TextHorizontalAlignment.center ? 0.5 : 0);
+        y: (root.height - self.height) / 2 + root.off * (1 - root.met);
+        width: root.wide;
+        height: 0.7 * root.text-size;
+        spacing: root.space * root.scale;
+        // With no lyric to turn into, they all go together.
+        opacity: (0.49 - 0.07 * root.number) * (0.6 + 0.4 * LyricsIn.wave(4s, root.number * 350ms))
+            * (1 - LyricsIn.come(root.now, root.text == "" ? 0 : root.top / (root.line + root.gap))) * (root.parts ? root.met : 1);
+        for word in root.shape.words: Haze {
+            width: word / root.shape.sum * (root.own - (root.shape.words.length - 1) * root.space) * root.scale;
+            drop-shadow-color: #ffffff;
+            drop-shadow-blur: (0.275 + 0.125 * root.number) * root.font-size;
+        }
+    }
+}
+
+// Stands in for lyrics being looked for: "Finding lyrics" where the first
+// line goes, light passing over it, on a faint glow in the cover's colour,
+// and blurred lines where the next ones go. Once `now` moves (`LyricsIn`)
+// they make way for the lyrics, which take the blurred lines over, or for
+// the word that there are none.
+component LyricsFinding inherits Rectangle {
+    in property <float> now;
+    in property <bool> found;
+    in property <length> font-size;
+    in property <length> line;
+    in property <length> gap;
+    in property <int> lines;
+    in property <color> glow;
+    in property <float> shown: 1;
+    property <float> up;
+    animate up { duration: 200ms; }
+    init => { root.up = 1; }
+    opacity: root.up * root.shown;
+    Rectangle {
         x: 0;
-        y: i * (root.line-height + root.spacing);
-        width: root.width * (0.82 - mod(i * 7, 5) * 0.09);
-        height: root.line-height;
-        corner: root.line-height / 3;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        opacity: 0.35 * (1 - clamp(root.now / 700, 0, 1));
+        for blob[i] in [
+            { x: 1.2, y: -0.55, width: 5.5, height: 2.6, tint: root.glow },
+            { x: 4, y: 0.6, width: 5, height: 2.2, tint: root.glow.mix(#ffffff, 0.8) },
+        ]: Rectangle {
+            property <float> pulse: LyricsIn.wave(5s, i * 2.5s);
+            x: blob.x * root.font-size;
+            y: blob.y * root.font-size;
+            width: blob.width * root.font-size;
+            height: blob.height * root.font-size;
+            opacity: 0.5 + 0.35 * self.pulse;
+            transform-scale: 0.92 + 0.18 * self.pulse;
+            Haze {
+                drop-shadow-color: blob.tint;
+                drop-shadow-blur: 2 * root.font-size;
+            }
+        }
+    }
+    if !root.found || root.now < LyricsIn.settled: Rectangle {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        for i in root.lines: LyricsGhost {
+            x: 0;
+            y: self.top;
+            width: 100%;
+            now: root.found ? 0 : root.now;
+            top: (i + 1) * (root.line + root.gap);
+            font-size: root.font-size;
+            line: root.line;
+            gap: root.gap;
+            lines: root.lines;
+        }
+    }
+    label := Text {
+        // Where the light is along the words, and how bright it leaves them.
+        property <float> light: mod(animation-tick(), 2200ms) / 2200ms * 1.8 - 0.4;
+        pure function shade(at: float) -> color {
+            return #ffffff.with-alpha(0.62 + 0.38 * max(0, 1 - abs(at - self.light) / 0.34));
+        }
+        property <float> from: clamp(self.light - 0.34, 0, 1);
+        property <float> peak: clamp(self.light, 0, 1);
+        property <float> to: clamp(self.light + 0.34, 0, 1);
+        x: 0;
+        y: 0;
+        width: self.preferred-width;
+        height: root.line;
+        opacity: 1 - clamp(root.now / 220, 0, 1);
+        text: "Finding lyrics";
+        color: @linear-gradient(100deg, self.shade(self.from) self.from * 100%, self.shade(self.peak) self.peak * 100%, self.shade(self.to) self.to * 100%);
+        font-size: root.font-size;
+        font-weight: 700;
+        vertical-alignment: center;
     }
 }
 
@@ -14238,6 +14391,27 @@ export component AppWindow inherits Window {
     // The last song's lyrics fading out, before the next song's fade in
     // (`LYRICS_SWAP` in main.rs).
     in property <bool> lyrics-leaving;
+    // The milliseconds since the lyrics looked for were found (`LyricsIn`).
+    property <float> lyrics-in: root.lyrics-state == 1 ? 0 : LyricsIn.whole;
+    animate lyrics-in { duration: root.lyrics-state == 1 ? 0ms : LyricsIn.whole * 1ms; }
+    // Until they have been scrolled to their place, out of sight, at once.
+    property <bool> lyrics-settling: root.lyrics-in < LyricsIn.settled;
+    // Whether what stands in for them is up, until they are in. Lyrics from
+    // the cache are there at once: it shows only for a longer look, the
+    // phone's SONG_SKELETON_WAIT.
+    property <bool> lyrics-sought;
+    changed lyrics-in => {
+        if root.lyrics-in >= LyricsIn.whole {
+            root.lyrics-sought = false;
+        }
+    }
+    Timer {
+        interval: 300ms;
+        running: root.lyrics-state == 1 && !root.lyrics-leaving && !root.lyrics-sought;
+        triggered => { root.lyrics-sought = true; }
+    }
+    // The cover's colour, more vivid: as it is, it glows grey.
+    property <color> lyrics-glow: hsv(root.shown-tint.to-hsv().hue, min(1, 2 * root.shown-tint.to-hsv().saturation), 0.95);
     in property <bool> lyrics-synced;
     in property <string> lyrics-source;
     in property <int> lyrics-time;
@@ -14255,7 +14429,7 @@ export component AppWindow inherits Window {
     property <length> preview-offset;
     // At once while a column's edge is dragged, so the sung line stays put
     // instead of chasing each new width.
-    animate preview-offset { duration: root.resizing ? 0ms : 500ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    animate preview-offset { duration: root.resizing || root.lyrics-settling ? 0ms : 500ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
 
     callback navigate(int);
     callback back();
@@ -15322,6 +15496,8 @@ export component AppWindow inherits Window {
     property <bool> lyrics-wide: np-shown;
     out property <length> lyrics-font: lyrics-wide ? 32px : 24px;
     property <length> lyrics-row: lyrics-font * 1.5;
+    // From one synced line to the next.
+    property <length> lyrics-pitch: lyrics-row + 18px;
     // The line being sung stands out larger. Rust breaks lines to fit
     // this size, so a line growing never runs out of room.
     // A touch: it is lit, not much larger.
@@ -15377,7 +15553,7 @@ export component AppWindow inherits Window {
     // When a row `line` follows the view, as the ripple below the rows
     // describes: rows the wave reaches first (rel under 0) move at once.
     pure function lyrics-wait(line: int) -> duration {
-        if root.lyrics-free {
+        if root.lyrics-free || root.lyrics-settling {
             return 0ms;
         }
         let rel = root.lyrics-back ? root.lyrics-line - line : line - root.lyrics-line;
@@ -19568,31 +19744,43 @@ export component AppWindow inherits Window {
                     changed loading => { self.slides = true; self.settle(); }
                     property <float> shown: self.open ? 1 : 0;
                     animate shown { duration: self.slides ? 320ms : 0ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
-                    // As the lyrics view's: bones and lines fade into each other.
+                    // As the lyrics view's.
                     property <float> swap: root.lyrics-leaving ? 0 : 1;
                     animate swap { duration: 300ms; easing: ease-in-out; }
                     height: 166px * self.shown;
                     opacity: self.shown * self.swap;
-                    clip: true;
-                    for k in (self.loading && self.open ? 4 : 0): Bone {
+                    if root.lyrics-sought && self.shown > 0: LyricsFinding {
                         x: 0;
-                        y: 4px + k * 30px;
-                        width: parent.width * (mod(k, 2) == 0 ? 0.6 : 0.4);
-                        height: 16px;
-                    }
-                    if self.ready: Rectangle {
                         y: 0;
-                        height: 150px;
+                        width: 100%;
+                        now: root.lyrics-in;
+                        found: root.lyrics-state == 2;
+                        font-size: 18px;
+                        line: 22px;
+                        gap: 8px;
+                        lines: 2;
+                        glow: root.lyrics-glow;
+                    }
+                    // To the panel's edges, so a blurred line isn't cut off.
+                    if self.ready: Rectangle {
+                        x: -20px;
+                        y: 0;
+                        width: parent.width + 40px;
+                        height: 100%;
+                        clip: true;
                         // Every line, wrapped, in a window that scrolls so the
                         // line being sung sits at its top.
                         preview-window := Rectangle {
+                            y: 0;
+                            height: 150px;
                             clip: true;
                             VerticalLayout {
+                                x: 20px;
                                 y: -root.preview-offset;
-                                width: parent.width;
+                                width: parent.width - 40px;
                                 height: self.preferred-height;
                                 spacing: 8px;
-                                for line[i] in root.lyrics-preview: Text {
+                                for line[i] in root.lyrics-preview: preview-line := Rectangle {
                                     property <bool> current: i == max(0, root.lyrics-line);
                                     // How far down the window the line ends.
                                     property <length> bottom: self.y - root.preview-offset + self.height;
@@ -19612,14 +19800,35 @@ export component AppWindow inherits Window {
                                             root.preview-offset = self.y;
                                         }
                                     }
-                                    text: line;
-                                    wrap: word-wrap;
-                                    color: !root.lyrics-synced || i == root.lyrics-line ? Theme.text : Theme.text.with-alpha(0.5);
-                                    animate color { duration: 300ms; }
-                                    // Lines fade out as they reach the bottom.
-                                    opacity: clamp(1 - (self.bottom - (preview-window.height - 30px)) / 50px, 0.15, 1);
-                                    font-size: 18px;
-                                    font-weight: 700;
+                                    // How many lines down the window it is.
+                                    property <float> place: (self.bottom - self.height) / 30px;
+                                    height: line-text.preferred-height;
+                                    if root.lyrics-sought && !root.lyrics-settling: LyricsGhost {
+                                        x: 0;
+                                        y: 0;
+                                        width: 100%;
+                                        now: root.lyrics-in;
+                                        top: preview-line.place * 30px;
+                                        font-size: 18px;
+                                        line: 22px;
+                                        gap: 8px;
+                                        lines: 2;
+                                        text: line;
+                                    }
+                                    line-text := Text {
+                                        x: 0;
+                                        y: 0;
+                                        width: 100%;
+                                        text: line;
+                                        wrap: word-wrap;
+                                        color: !root.lyrics-synced || i == root.lyrics-line ? Theme.text : Theme.text.with-alpha(0.5);
+                                        animate color { duration: 300ms; }
+                                        // Lines fade out as they reach the bottom.
+                                        opacity: clamp(1 - (preview-line.bottom - (preview-window.height - 30px)) / 50px, 0.15, 1)
+                                            * (root.lyrics-in >= LyricsIn.whole ? 1 : LyricsIn.come(root.lyrics-in, preview-line.place));
+                                        font-size: 18px;
+                                        font-weight: 700;
+                                    }
                                 }
                             }
                         }
@@ -22416,6 +22625,22 @@ export component AppWindow inherits Window {
         }
     }
 
+    // Behind the lyrics rather than in them, so it never scrolls and its
+    // glow has no cut edge.
+    if root.lyrics-sought && lyrics-view.visible: LyricsFinding {
+        x: lyrics-view.x + 20px;
+        y: lyrics-view.y + lines.padding-top;
+        width: lyrics-view.width - 40px;
+        opacity: lyrics-view.opacity * lines.shown;
+        now: root.lyrics-in;
+        found: root.lyrics-state == 2;
+        font-size: root.lyrics-font;
+        line: root.lyrics-row;
+        gap: root.lyrics-pitch - root.lyrics-row;
+        lines: 5;
+        glow: root.lyrics-glow;
+    }
+
     // Lyrics sit at window level so the scroll animation can reach them.
     lyrics-view := Scroller {
         property <bool> wide: root.expand-t > 0;
@@ -22440,29 +22665,23 @@ export component AppWindow inherits Window {
             alignment: start;
             padding-top: 8px;
             padding-bottom: 160px;
-            // One song's lyrics, or the skeleton, fade out, then the next's
-            // fade in.
+            // One song's lyrics fade out, then the next's fade in.
             property <float> shown: root.lyrics-leaving ? 0 : 1;
             animate shown { duration: 300ms; easing: ease-in-out; }
             opacity: self.shown;
-            if root.lyrics-state == 1: HorizontalLayout {
+            if root.lyrics-state == 0 || root.lyrics-state >= 3: HorizontalLayout {
                 padding-left: 20px;
-                padding-right: 40px;
-                padding-top: 8px;
-                SkeletonLines {
-                    lines: 8;
-                    line-height: 24px;
-                    // The phone's SONG_SKELETON_WAIT.
-                    appear-after: 300ms;
+                padding-right: 20px;
+                Text {
+                    min-height: root.lyrics-row;
+                    text: root.lyrics-state == 4 ? "You're offline. Lyrics show once you're back." : root.lyrics-state == 3 ? "No lyrics for this track" : "Play a song to see its lyrics";
+                    color: Theme.dim;
+                    opacity: LyricsIn.come(root.lyrics-in, 0);
+                    font-size: root.lyrics-font * 0.9;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
                 }
-            }
-            if root.lyrics-state == 0 || root.lyrics-state >= 3: Text {
-                x: 20px;
-                height: 40px;
-                text: root.lyrics-state == 4 ? "You're offline. Lyrics show once you're back." : root.lyrics-state == 3 ? "No lyrics for this track" : "Play a song to see its lyrics";
-                color: Theme.dim;
-                font-size: 16px;
-                vertical-alignment: center;
             }
             for row[index] in root.lyrics: lyric-row := Rectangle {
                 // A sung line stays lit through the quiet after it, until the
@@ -22511,7 +22730,7 @@ export component AppWindow inherits Window {
                 // line from the sung one down. Moving back up, it runs from the
                 // bottom, so no line overtakes the one it moves towards.
                 animate shift {
-                    duration: root.lyrics-free ? 0ms : 800ms;
+                    duration: root.lyrics-free || root.lyrics-settling ? 0ms : 800ms;
                     delay: root.lyrics-wait(row.line);
                     easing: cubic-bezier(0.228, 0.481, 0.069, 1.05);
                 }
@@ -22525,15 +22744,20 @@ export component AppWindow inherits Window {
                 property <length> top: self.y - self.scrolled;
                 property <length> half: max(1px, self.height / 2);
                 property <float> edge: clamp((self.top + self.half) / (self.half + clamp(self.scrolled, 0px, 28px)), 0, 1)
-                    * clamp((lyrics-view.height - self.top - self.height + self.half) / (self.half + 28px), 0, 1);
+                    * clamp((lyrics-view.height - self.top - self.height + self.half) / (self.half + 28px), 0, 1)
+                    * self.come;
+                // How far in the line is, by its place in the view.
+                property <float> come: root.lyrics-in >= LyricsIn.whole ? 1 : LyricsIn.come(root.lyrics-in, (self.top - lines.padding-top) / root.lyrics-pitch);
                 // Synced lines go out of focus with distance from the one
                 // being sung: 0 sharp, 1 a little, 2 a lot.
                 property <float> blur: root.lyrics-synced && !root.lyrics-free && (row.kind == 0 || row.kind == 4) && distance > 1 ? min(2, 0.6 * (distance - 1)) : 0;
                 animate blur { duration: 400ms; easing: ease-out; }
+                // And they sharpen as they come in.
+                property <float> level: max(self.blur, 2 * (1 - self.come));
                 // Drawn word by word: the sung line, and a line next to it
                 // once its blur has eased away (words can't blur). The rest
                 // draw whole, so they can blur.
-                property <bool> words: row.syllables.length > 0 && (distance == 0 || (distance == 1 && self.blur == 0));
+                property <bool> words: row.syllables.length > 0 && (distance == 0 || (distance == 1 && self.level == 0));
                 // The sung line grows. Scaled as it is drawn: a font size or
                 // a height changing each frame laid every line out again.
                 property <float> grow: active && row.kind == 0 ? root.lyrics-grow : 1;
@@ -22549,7 +22773,7 @@ export component AppWindow inherits Window {
                     : row.kind == 3 ? (active ? self.backing-font * 1.5 : 0px)
                     : row.kind == 4 ? (root.lyrics-synced ? self.backing-font * 1.45 : 20px)
                     : root.lyrics-synced ? root.lyrics-row : 24px;
-                animate height { duration: 300ms; easing: ease-out; }
+                animate height { duration: root.lyrics-settling ? 0ms : 300ms; easing: ease-out; }
                 // Its share of the box round the line under the mouse, which
                 // a click plays from: the line may be several rows. It fades
                 // away towards the view's top and bottom, by where in the view
@@ -22617,6 +22841,22 @@ export component AppWindow inherits Window {
                         font-size: lyric-row.backing-font;
                     }
                 }
+                if row.kind == 0 && root.lyrics-sought && !root.lyrics-settling: LyricsGhost {
+                    x: 20px;
+                    y: lyric-row.slip + (lyric-row.height - self.height) / 2;
+                    width: parent.width - 40px;
+                    now: root.lyrics-in;
+                    top: lyric-row.top - lines.padding-top + (lyric-row.height - self.height) / 2;
+                    font-size: root.lyrics-font;
+                    line: root.lyrics-row;
+                    gap: root.lyrics-pitch - root.lyrics-row;
+                    lines: 5;
+                    above: root.lyrics-synced && row.first ? root.lyrics-pitch : lyric-row.height;
+                    text: row.text;
+                    text-size: root.lyrics-synced ? root.lyrics-font : 16px;
+                    text-weight: root.lyrics-synced ? 700 : 400;
+                    align: lyric-row.side;
+                }
                 if row.kind == 0: Rectangle {
                     y: lyric-row.slip;
                     opacity: lyric-row.fade * lyric-row.edge;
@@ -22653,7 +22893,7 @@ export component AppWindow inherits Window {
                         font-weight: root.lyrics-synced ? 700 : 400;
                         font-family: "Figtree";
                         align: lyric-row.side;
-                        level: lyric-row.blur;
+                        level: lyric-row.level;
                         soft: row.soft;
                         softer: row.softer;
                         soft-pad: row.soft-pad;
@@ -22674,7 +22914,7 @@ export component AppWindow inherits Window {
                     font-size: root.lyrics-synced ? lyric-row.backing-font : 14px;
                     font-weight: 700;
                     align: lyric-row.side;
-                    level: lyric-row.blur;
+                    level: lyric-row.level;
                     soft: row.soft;
                     softer: row.softer;
                     soft-pad: row.soft-pad;

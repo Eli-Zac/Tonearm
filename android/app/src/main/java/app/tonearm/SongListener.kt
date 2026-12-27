@@ -58,6 +58,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.BlurEffect
+import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -67,6 +68,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -385,17 +387,22 @@ private val CAN_BLUR = Build.VERSION.SDK_INT >= 31
 private fun Blurred(radiusDp: () -> Float, draw: DrawScope.() -> Unit) {
     Canvas(
         Modifier.fillMaxSize().graphicsLayer {
-            val r = radiusDp().dp.toPx()
-            if (CAN_BLUR && r > 0.5f) renderEffect = BlurEffect(r, r, TileMode.Decal)
+            outOfFocus(radiusDp().dp)
         },
     ) { draw() }
 }
 
-/** Three glowing colours from a cover, for the light: its most vivid
+/** Blurs the layer by `radius`, where Android can. */
+internal fun GraphicsLayerScope.outOfFocus(radius: Dp) {
+    val r = radius.toPx()
+    renderEffect = if (CAN_BLUR && r > 0.5f) BlurEffect(r, r, TileMode.Decal) else null
+}
+
+/** Three glowing colours from a cover, to light with: its most vivid
  *  colour, the next most vivid hue apart from it, and a third between or
  *  beside them, each made bright enough to glow. A grey cover glows in
  *  silver and white. `null` when the cover can't be loaded. */
-private suspend fun coverColours(context: Context, cover: String): List<Color>? = withContext(Dispatchers.IO) {
+internal suspend fun coverColours(context: Context, cover: String): List<Color>? = withContext(Dispatchers.IO) {
     runCatching {
         val request = ImageRequest.Builder(context).data(cover).size(48).allowHardware(false).build()
         val bitmap = (SingletonImageLoader.get(context).execute(request) as? SuccessResult)?.image?.toBitmap()

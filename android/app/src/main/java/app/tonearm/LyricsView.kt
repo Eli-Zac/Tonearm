@@ -19,6 +19,7 @@ import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -175,6 +176,7 @@ fun rememberSongTime(controller: MediaController, playing: Boolean, song: String
 @Composable
 fun LyricsPane(
     state: LyricsState,
+    cover: String?,
     controller: MediaController,
     time: LongState,
     onShare: (lines: List<String>, first: Int) -> Unit,
@@ -190,7 +192,7 @@ fun LyricsPane(
         Column(Modifier.fillMaxSize()) {
             // Its room stays while a song nobody sings plays, so the lyrics never move.
             if (room != null) RoomLine(room, Modifier.fillMaxWidth().height(32.dp))
-            LyricsViews(state, controller, time, share, Modifier.weight(1f).fillMaxWidth())
+            LyricsViews(state, cover, controller, time, share, Modifier.weight(1f).fillMaxWidth())
         }
         val shareSung = lyrics?.let { { share(if (it.synced) lineAt(it, time.longValue) else 0) } }
         val singing = rememberSinging(controller)
@@ -256,76 +258,34 @@ private fun rememberRoomLine(): PartyRoomLine? {
     return line
 }
 
+/** How far down the view the sung line sits, and so the first. */
+private const val SUNG_AT = 0.2f
+
+/** The room over and under each line. */
+private val ROW_ROOM = 9.dp
+
 @Composable
-private fun LyricsViews(state: LyricsState, controller: MediaController, time: LongState, onHold: (Int) -> Unit, modifier: Modifier) {
-    androidx.compose.animation.AnimatedContent(state, modifier, transitionSpec = { lyricsSwap() }, label = "lyrics") { shown ->
-        val shownTime = heldWhileLeaving(time, transition.targetState == androidx.compose.animation.EnterExitState.PostExit)
-        when (shown) {
-            LyricsState.Loading -> LyricsSkeletonLines(Modifier.fillMaxSize())
-            LyricsState.None -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Dim("No lyrics for this track", 16.sp)
-            }
-            LyricsState.Offline -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Dim("You're offline. Lyrics show once you're back online.", 16.sp, lines = 3, modifier = Modifier.padding(horizontal = 32.dp))
-            }
-            is LyricsState.Found ->
-                if (shown.lyrics.synced) SyncedLyrics(shown.lyrics, controller, shownTime, onHold, Modifier.fillMaxSize())
-                else PlainLyrics(shown.lyrics, onHold, Modifier.fillMaxSize())
-        }
+private fun LyricsViews(state: LyricsState, cover: String?, controller: MediaController, time: LongState, onHold: (Int) -> Unit, modifier: Modifier) {
+    LyricsSwap(state, time, cover, lineFont, gap = ROW_ROOM * 2, lines = 5, modifier, top = SUNG_AT, inset = ROW_ROOM) { lyrics, shownTime, arrival ->
+        if (lyrics.synced) SyncedLyrics(lyrics, controller, shownTime, arrival, onHold, Modifier.fillMaxSize())
+        else PlainLyrics(lyrics, arrival, onHold, Modifier.fillMaxSize())
     }
 }
 
-/** The song's clock, standing still once `leaving`: lyrics fading out as
- *  the next song's come in stay where they were, rather than follow the
- *  new song's clock back to their top. */
-@Composable
-internal fun heldWhileLeaving(time: LongState, leaving: Boolean): LongState {
-    val held = remember(time) { HeldTime(time) }
-    SideEffect { held.leaving = leaving }
-    return held
-}
-
-private class HeldTime(private val live: LongState) : LongState {
-    var leaving by mutableStateOf(false)
-    private var last = 0L
-    override val longValue: Long
-        get() = if (leaving) last else live.longValue.also { last = it }
-}
-
-/** One song's lyrics fade out, then the next's fade in. */
-internal fun lyricsSwap(): androidx.compose.animation.ContentTransform {
-    val half = 300
-    return androidx.compose.animation.ContentTransform(
-        targetContentEnter = androidx.compose.animation.fadeIn(tween(half, delayMillis = half)),
-        initialContentExit = androidx.compose.animation.fadeOut(tween(half)),
-        sizeTransform = null,
-    )
-}
-
-/** While the lyrics are looked for: faint pulsing bars where the lines
- *  will be, starting where the sung line sits, the size of a line each. */
-@Composable
-private fun LyricsSkeletonLines(modifier: Modifier) {
-    BoxWithConstraints(modifier.fadeEdges()) {
-        Column(Modifier.fillMaxWidth().padding(top = maxHeight * 0.2f)) {
-            listOf(0.82f, 0.64f, 0.9f, 0.56f, 0.74f, 0.86f, 0.5f, 0.7f).forEach { width ->
-                Box(Modifier.padding(vertical = 9.dp + 4.dp)) {
-                    TextSkeleton(width, 26.dp, SONG_SKELETON_WAIT)
-                }
-            }
-        }
-    }
-}
+/** How far down the list the item is, in pixels, from where the first rests. */
+private fun LazyListState.offsetOf(index: Int): Int =
+    layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }?.offset ?: 0
 
 @Composable
-private fun PlainLyrics(lyrics: Lyrics, onHold: (Int) -> Unit, modifier: Modifier) {
-    LazyColumn(modifier.fadeEdges(), contentPadding = PaddingValues(vertical = 24.dp)) {
+private fun PlainLyrics(lyrics: Lyrics, arrival: LyricsIn, onHold: (Int) -> Unit, modifier: Modifier) {
+    val list = rememberLazyListState()
+    val density = LocalDensity.current
+    val style = TextStyle(fontFamily = Tonearm.font, fontSize = 16.sp, lineHeight = 24.sp, color = Tonearm.text)
+    LazyColumn(modifier.fadeEdges(), list, contentPadding = PaddingValues(vertical = 24.dp)) {
         itemsIndexed(lyrics.lines) { i, line ->
-            Text(
-                line.text.ifBlank { " " },
-                style = TextStyle(fontFamily = Tonearm.font, fontSize = 16.sp, lineHeight = 24.sp, color = Tonearm.text),
-                modifier = Modifier.fillMaxWidth().tapOrHold({}) { onHold(i) },
-            )
+            ArrivingLine(arrival, { with(density) { list.offsetOf(i).toDp() } + 24.dp - arrival.above }, line.text, style, above = 24.dp) {
+                Text(line.text.ifBlank { " " }, style = style, modifier = Modifier.fillMaxWidth().tapOrHold({}) { onHold(i) })
+            }
         }
         item { Credit(lyrics.source) }
     }
@@ -386,7 +346,14 @@ private fun shiftOf(line: Int, moves: List<Move>, clock: LongState): Float {
 }
 
 @Composable
-private fun SyncedLyrics(lyrics: Lyrics, controller: MediaController, time: LongState, onHold: (Int) -> Unit, modifier: Modifier) {
+private fun SyncedLyrics(
+    lyrics: Lyrics,
+    controller: MediaController,
+    time: LongState,
+    arrival: LyricsIn,
+    onHold: (Int) -> Unit,
+    modifier: Modifier,
+) {
     val rows = remember(lyrics) { rowsOf(lyrics) }
     val rowOfLine = remember(rows) {
         IntArray(lyrics.lines.size).also { index ->
@@ -413,6 +380,7 @@ private fun SyncedLyrics(lyrics: Lyrics, controller: MediaController, time: Long
     val clock = rememberRippleClock(moves)
 
     val list = rememberLazyListState()
+    val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     // Scrolled by hand: the lyrics stop following the song for a while,
     // the lines stay sharp and evenly faint.
@@ -447,7 +415,7 @@ private fun SyncedLyrics(lyrics: Lyrics, controller: MediaController, time: Long
     }
 
     BoxWithConstraints(modifier) {
-        val top = maxHeight * 0.2f
+        val top = maxHeight * SUNG_AT
         // The first placing jumps, so the lyrics open on the sung line.
         var placed by remember(lyrics) { mutableStateOf(false) }
         LaunchedEffect(target, free, lyrics) {
@@ -481,34 +449,41 @@ private fun SyncedLyrics(lyrics: Lyrics, controller: MediaController, time: Long
                 val ripple = Modifier.graphicsLayer {
                     translationY = shiftOf(row.line, moves, clock)
                 }
-                when (row) {
-                    is LyricRow.Gap -> Interlude(row, index == gap, time, ripple)
-                    is LyricRow.Line -> Line(
-                        row.text,
-                        // A line whose last word is held past the next
-                        // line's start stays lit until it ends, so that word
-                        // fills to its end instead of jumping full as the
-                        // focus moves on.
-                        active = row.number == sung || run {
-                            val line = row.text
-                            val singing by remember(line) {
-                                derivedStateOf {
-                                    line.syllables.isNotEmpty() &&
-                                        time.longValue >= line.start.toLong() && time.longValue < line.end.toLong()
+                ArrivingLine(
+                    arrival, { with(density) { list.offsetOf(index).toDp() } },
+                    text = (row as? LyricRow.Line)?.text?.text.orEmpty(),
+                    style = lyricStyle(lineFont, (row as? LyricRow.Line)?.text?.align?.toInt() ?: 0),
+                    inset = ROW_ROOM,
+                ) {
+                    when (row) {
+                        is LyricRow.Gap -> Interlude(row, index == gap, time, ripple)
+                        is LyricRow.Line -> Line(
+                            row.text,
+                            // A line whose last word is held past the next
+                            // line's start stays lit until it ends, so that word
+                            // fills to its end instead of jumping full as the
+                            // focus moves on.
+                            active = row.number == sung || run {
+                                val line = row.text
+                                val singing by remember(line) {
+                                    derivedStateOf {
+                                        line.syllables.isNotEmpty() &&
+                                            time.longValue >= line.start.toLong() && time.longValue < line.end.toLong()
+                                    }
                                 }
-                            }
-                            lyrics.synced && singing
-                        },
-                        distance = kotlin.math.abs(row.number - sung.coerceAtLeast(0)),
-                        free = free,
-                        time = time,
-                        modifier = ripple,
-                        onHold = { onHold(row.number) },
-                    ) { at ->
-                        // A word tapped plays from that word, anywhere else
-                        // on the line from the line's start.
-                        controller.seekTo(at)
-                        free = false
+                                lyrics.synced && singing
+                            },
+                            distance = kotlin.math.abs(row.number - sung.coerceAtLeast(0)),
+                            free = free,
+                            time = time,
+                            modifier = ripple,
+                            onHold = { onHold(row.number) },
+                        ) { at ->
+                            // A word tapped plays from that word, anywhere else
+                            // on the line from the line's start.
+                            controller.seekTo(at)
+                            free = false
+                        }
                     }
                 }
             }
@@ -616,7 +591,7 @@ private fun Line(
         modifier
             .fillMaxWidth()
             .tapOrHold({ onTap(line.start.toLong()) }, onHold)
-            .padding(vertical = 9.dp),
+            .padding(vertical = ROW_ROOM),
         horizontalAlignment = horizontal,
     ) {
         // Laid out narrower by the growth, so the sung line, drawn larger,
@@ -674,7 +649,7 @@ private fun Line(
 private fun Modifier.tapOrHold(onTap: () -> Unit, onHold: () -> Unit) =
     combinedClickable(remember { MutableInteractionSource() }, indication = null, onLongClick = onHold, onClick = onTap)
 
-private fun lyricStyle(size: TextUnit, align: Int, color: Color = Color.White) = TextStyle(
+internal fun lyricStyle(size: TextUnit, align: Int, color: Color = Color.White) = TextStyle(
     fontFamily = Tonearm.font,
     fontWeight = FontWeight.Bold,
     fontSize = size,
@@ -818,7 +793,7 @@ private fun Interlude(gap: LyricRow.Gap, active: Boolean, time: LongState, modif
  * it to open the lyrics.
  */
 @Composable
-fun LyricsPreview(lyrics: Lyrics, time: LongState, height: Dp, felt: Boolean, onOpen: () -> Unit, modifier: Modifier = Modifier) {
+fun LyricsPreview(lyrics: Lyrics, time: LongState, arrival: LyricsIn, height: Dp, felt: Boolean, onOpen: () -> Unit, modifier: Modifier = Modifier) {
     // The line being sung, -1 before the first starts: none is lit then,
     // as on the desktop. The window still sits at the first.
     val singing by remember(lyrics) { derivedStateOf { lineAt(lyrics, time.longValue) } }
@@ -884,15 +859,13 @@ fun LyricsPreview(lyrics: Lyrics, time: LongState, height: Dp, felt: Boolean, on
                             else (1f - (bottom - fadeFrom) / fadeOver).coerceIn(0.15f, 1f)
                         },
                 ) {
-                    if (sung && line.syllables.isNotEmpty()) {
-                        Words(line.syllables, 0, 18.sp, active = true, time = time)
-                    } else {
-                        Text(
-                            line.text,
-                            style = TextStyle(fontFamily = Tonearm.font, fontWeight = FontWeight.Bold, fontSize = 18.sp, lineHeight = 23.sp),
-                            color = color,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+                    val style = TextStyle(fontFamily = Tonearm.font, fontWeight = FontWeight.Bold, fontSize = 18.sp, lineHeight = 23.sp)
+                    ArrivingLine(arrival, { with(density) { ((tops[i] ?: 0) - (tops[current] ?: 0)).toDp() } }, line.text, style) {
+                        if (sung && line.syllables.isNotEmpty()) {
+                            Words(line.syllables, 0, 18.sp, active = true, time = time)
+                        } else {
+                            Text(line.text, style = style, color = color, modifier = Modifier.fillMaxWidth())
+                        }
                     }
                 }
             }
