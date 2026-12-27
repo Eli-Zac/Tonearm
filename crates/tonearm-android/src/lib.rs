@@ -199,7 +199,8 @@ impl std::error::Error for TonearmError {}
 
 impl From<String> for TonearmError {
     fn from(message: String) -> Self {
-        TonearmError::Failed { message }
+        // Kotlin shows it as it comes.
+        TonearmError::Failed { message: tonearm_core::plain::plain(&message) }
     }
 }
 
@@ -499,6 +500,8 @@ impl Tonearm {
         // YouTube Music has to know the account, else the cookie is no good.
         *self.account.lock().unwrap() = None;
         if self.account().is_none() {
+            // Not reached is no reason to call the sign in bad.
+            let unreached = self.client.account().err().filter(|why| innertube::unreachable(why));
             self.client.set_cookie(None);
             self.resolver.set_cookie(None);
             match old {
@@ -509,7 +512,7 @@ impl Tonearm {
                 }
                 None => store::clear("session"),
             }
-            return Ok(false);
+            return unreached.map_or(Ok(false), |why| Err(why.into()));
         }
         // The newest cookie, which checking the account may have refreshed.
         let cookie = self.client.cookie().unwrap_or(cookie);
@@ -1575,7 +1578,7 @@ impl Tonearm {
             }
         };
         let error = if note.is_empty() {
-            status.error.lock().map(|e| e.clone()).unwrap_or_default()
+            status.error.lock().map(|e| tonearm_core::plain::plain(&e)).unwrap_or_default()
         } else {
             note
         };

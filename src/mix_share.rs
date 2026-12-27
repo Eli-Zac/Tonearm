@@ -77,7 +77,7 @@ impl App {
                 let shared = match shared {
                     Ok(shared) => shared,
                     Err(e) => {
-                        app.ui.set_share_note(format!("Couldn't fetch the shared mixes: {e}").into());
+                        app.ui.set_share_note(crate::plain(&format!("Couldn't fetch the shared mixes: {e}")).into());
                         return;
                     }
                 };

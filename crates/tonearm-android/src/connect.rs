@@ -425,7 +425,7 @@ impl Tonearm {
                 }
                 note("The move fell through, so it plays on here");
             }
-            Todo::Refused(message) => note(message),
+            Todo::Refused(message) => note(tonearm_core::plain::plain(&message)),
             Todo::SignedOut => {
                 end();
                 crate::friends::clear();

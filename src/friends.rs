@@ -173,12 +173,12 @@ impl App {
                     state.fetching = false;
                     match &me {
                         Ok(me) => state.book.me = me.clone(),
-                        Err(message) => app.ui.set_friends_note(message.clone().into()),
+                        Err(message) => app.ui.set_friends_note(crate::plain(&message).into()),
                     }
                     match list {
                         Some(Ok(list)) => state.book.set_list(list),
                         Some(Err(message)) => {
-                            app.ui.set_friends_note(message.into());
+                            app.ui.set_friends_note(crate::plain(&message).into());
                             Vec::new()
                         }
                         None => Vec::new(),
@@ -573,7 +573,7 @@ impl App {
                         app.show_friends();
                         app.friends_refresh();
                     }
-                    Err(message) => app.ui.set_friends_note(message.into()),
+                    Err(message) => app.ui.set_friends_note(crate::plain(&message).into()),
                 }
             });
         });
@@ -604,7 +604,7 @@ impl App {
                 }
                 match result {
                     Ok(users) => app.friends.borrow_mut().results = users,
-                    Err(message) => app.ui.set_friends_note(message.into()),
+                    Err(message) => app.ui.set_friends_note(crate::plain(&message).into()),
                 }
                 app.show_friends();
             });
@@ -786,7 +786,7 @@ impl App {
                     app.show_friends();
                 }
                 Err(message) => {
-                    app.ui.set_friends_note(message.clone().into());
+                    app.ui.set_friends_note(crate::plain(&message).into());
                     app.toast(message);
                     app.show_friends();
                 }
@@ -832,7 +832,7 @@ impl App {
                         app.ui.set_profile_edit_open(false);
                         app.show_friends();
                     }
-                    Err(message) => app.ui.set_profile_edit_error(message.into()),
+                    Err(message) => app.ui.set_profile_edit_error(crate::plain(&message).into()),
                 }
             });
         });

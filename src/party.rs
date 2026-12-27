@@ -263,7 +263,7 @@ impl App {
                 app.ui.set_party_busy(false);
                 match result {
                     Ok(ticket) => app.party_enter(ticket, false),
-                    Err(e) => app.ui.set_party_note(e.into()),
+                    Err(e) => app.ui.set_party_note(crate::plain(&e).into()),
                 }
             });
         });
@@ -291,7 +291,7 @@ impl App {
                 app.ui.set_party_busy(false);
                 match result {
                     Ok(summary) => app.party_ask(summary),
-                    Err(e) => app.ui.set_party_note(e.into()),
+                    Err(e) => app.ui.set_party_note(crate::plain(&e).into()),
                 }
             });
         });
@@ -344,7 +344,7 @@ impl App {
                         app.party_enter(ticket, false);
                         app.party_listen(here);
                     }
-                    Err(e) => app.ui.set_party_ask_error(e.into()),
+                    Err(e) => app.ui.set_party_ask_error(crate::plain(&e).into()),
                 }
             });
         });

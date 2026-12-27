@@ -104,7 +104,7 @@ impl App {
             .iter()
             .map(|f| LocalMiss {
                 name: f.name().into(),
-                detail: format!("{} • {}", f.reason, f.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()).into(),
+                detail: format!("{} • {}", crate::plain(&f.reason), f.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()).into(),
             })
             .collect();
         self.ui.set_local_misses(ModelRc::new(VecModel::from(misses)));

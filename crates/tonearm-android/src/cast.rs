@@ -258,7 +258,7 @@ impl Tonearm {
             c.generation += 1;
             c.connecting = false;
             if c.session.is_some() {
-                c.note = note;
+                c.note = note.map(|n| tonearm_core::plain::plain(&n));
             }
             c.session.take()
         });

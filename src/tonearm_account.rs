@@ -120,7 +120,7 @@ impl App {
                     if tonearm_core::account::current().is_none() {
                         app.connect_end();
                     }
-                    app.ui.set_tonearm_note(message.into());
+                    app.ui.set_tonearm_note(crate::plain(&message).into());
                 }
             });
         });
@@ -142,7 +142,7 @@ impl App {
                         app.ui.set_tonearm_code_sent(true);
                         app.ui.set_tonearm_note("Code sent. It works for 10 minutes.".into());
                     }
-                    Err(message) => app.ui.set_tonearm_note(message.into()),
+                    Err(message) => app.ui.set_tonearm_note(crate::plain(&message).into()),
                 }
             });
         });
@@ -182,7 +182,7 @@ impl App {
                         app.friends_begin();
                         app.assistants_follow();
                     }
-                    Err(message) => app.ui.set_tonearm_note(message.into()),
+                    Err(message) => app.ui.set_tonearm_note(crate::plain(&message).into()),
                 }
             });
         });
@@ -349,7 +349,7 @@ impl App {
                         }
                     });
                 }
-                Err(message) => app.ui.set_tonearm_note(message.into()),
+                Err(message) => app.ui.set_tonearm_note(crate::plain(&message).into()),
             });
         });
     }
@@ -388,7 +388,7 @@ impl App {
             let result = account::remove_device(&id);
             on_ui(move |app| {
                 if let Err(message) = result {
-                    app.ui.set_tonearm_note(message.into());
+                    app.ui.set_tonearm_note(crate::plain(&message).into());
                 }
                 app.tonearm_refresh_devices();
             });

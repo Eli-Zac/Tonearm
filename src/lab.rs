@@ -453,7 +453,7 @@ impl App {
     /// Keeps why the song asked for has no better map, for `enhance_over`.
     fn enhance_refused(&self, why: &str) {
         if let Some(asked) = self.lab.borrow_mut().asked.front_mut() {
-            asked.problem = why.to_string();
+            asked.problem = crate::plain(why);
         }
     }
 
@@ -609,7 +609,7 @@ impl App {
 
     fn lab_note(&self, title: &str, detail: &str) {
         self.ui.set_lab_title(title.into());
-        self.ui.set_lab_detail(sentence(detail).into());
+        self.ui.set_lab_detail(sentence(&crate::plain(detail)).into());
     }
 
     fn lab_say(&self, title: &str, detail: &str, value: f32) {
@@ -667,7 +667,7 @@ impl App {
             }
             Err(e) => {
                 song.stage = LabStage::Failed;
-                song.problem = sentence(&e).into();
+                song.problem = sentence(&crate::plain(&e)).into();
             }
         });
         self.lab_count();

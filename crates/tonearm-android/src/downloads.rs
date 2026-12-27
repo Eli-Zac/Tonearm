@@ -62,7 +62,7 @@ pub fn listen() {
                 Ok(()) if total == 1 => note(format!("Downloaded {}", item.title)),
                 Ok(()) if n + 1 == total => note(format!("Downloaded {total} songs")),
                 Ok(()) => {}
-                Err(message) => note(format!("Couldn't download {}: {message}", item.title)),
+                Err(message) => note(format!("Couldn't download {}. {}", item.title, tonearm_core::plain::plain(&message))),
             },
         }
         VERSION.fetch_add(1, Ordering::SeqCst);

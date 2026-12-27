@@ -80,6 +80,7 @@ mod you;
 
 use tonearm_core::liked_by;
 use tonearm_core::now_panel;
+pub(crate) use tonearm_core::plain::plain;
 use tonearm_core::sleep;
 use tonearm_core::settings::{
     cover_choices as load_cover_choices, crossfade as load_crossfade, levelling as load_levelling,
@@ -1437,7 +1438,7 @@ impl App {
         action: Option<Box<dyn Fn(&Rc<App>)>>,
         lasts: Duration,
     ) {
-        self.ui.set_toast(message);
+        self.ui.set_toast(plain(&message).into());
         self.ui.set_toast_icon(icon as i32);
         self.ui.set_toast_shown(true);
         self.ui.set_toast_action(label.into());
@@ -3159,7 +3160,7 @@ impl App {
                 if self.page.borrow().items.is_empty() && self.page.borrow().header.is_none() {
                     self.ui.set_header(PageHeader::default());
                 }
-                self.toast(message)
+                self.toast_problem(message)
             }
         }
     }
@@ -8961,7 +8962,7 @@ impl App {
             let url = match tonearm_core::discord_link::begin() {
                 Ok(url) => url,
                 Err(message) => {
-                    on_ui(move |app| app.ui.set_services_note(message.into()));
+                    on_ui(move |app| app.ui.set_services_note(plain(&message).into()));
                     return;
                 }
             };
@@ -9012,7 +9013,7 @@ impl App {
                 app.show_services();
                 app.ui.set_services_note(match result {
                     Ok(()) => "Discord is unlinked from your Tonearm account".into(),
-                    Err(message) => message.into(),
+                    Err(message) => plain(&message).into(),
                 });
             });
         });
@@ -9089,7 +9090,7 @@ impl App {
             let (token, url) = match services::lastfm_begin(&key, &secret) {
                 Ok(begun) => begun,
                 Err(message) => {
-                    on_ui(move |app| app.ui.set_services_note(message.into()));
+                    on_ui(move |app| app.ui.set_services_note(plain(&message).into()));
                     return;
                 }
             };
@@ -9197,7 +9198,7 @@ impl App {
                         .into(),
                     );
                 }
-                Err(message) => app.ui.set_settings_note(message.into()),
+                Err(message) => app.ui.set_settings_note(plain(&message).into()),
             });
         });
     }
@@ -9303,7 +9304,7 @@ impl App {
                     }
                     Err(message) => {
                         if !quiet {
-                            app.ui.set_update_note(message.into());
+                            app.ui.set_update_note(plain(&message).into());
                         }
                     }
                 }
@@ -9350,8 +9351,8 @@ impl App {
                 Err(message) => {
                     app.ui.set_update_busy(false);
                     app.ui.set_update_downloading(false);
-                    app.ui.set_update_error(message.as_str().into());
-                    app.ui.set_update_note(message.into());
+                    app.ui.set_update_error(plain(&message).into());
+                    app.ui.set_update_note(plain(&message).into());
                 }
             });
         });
@@ -11923,7 +11924,7 @@ fn lastfm_view(result: Result<tonearm_core::lastfm_stats::Stats, String>) -> Las
     use tonearm_core::lastfm_stats::{plays_text, thousands, year_of, Stats, Top};
     let (stats, error) = match result {
         Ok(stats) => (stats, String::new()),
-        Err(message) => (Stats::default(), message),
+        Err(message) => (Stats::default(), plain(&message)),
     };
     let rows = |tops: &[Top]| {
         let rows: Vec<LastfmRow> = tops

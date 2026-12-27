@@ -194,7 +194,7 @@ impl App {
                 app.ui.set_fix_loading(false);
                 match list {
                     Ok(list) => app.show_fix_list(&list),
-                    Err(e) => app.ui.set_fix_note(format!("Couldn't fetch the reported mixes: {e}").into()),
+                    Err(e) => app.ui.set_fix_note(crate::plain(&format!("Couldn't fetch the reported mixes: {e}")).into()),
                 }
             });
         });

@@ -120,7 +120,7 @@ impl App {
             self.ui.set_swap_note(match &found {
                 Ok(_) if self.ui.get_swap_query().trim().is_empty() => "Search for any song on YouTube Music.".into(),
                 Ok(_) => "No songs found".into(),
-                Err(why) => format!("Couldn't search: {why}").into(),
+                Err(why) => crate::plain(&format!("Couldn't search: {why}")).into(),
             });
             let old = picker.old.as_ref().and_then(id).map(str::to_string);
             picker.found = found.unwrap_or_default();

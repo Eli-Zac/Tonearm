@@ -97,7 +97,7 @@ impl App {
         self.ui.set_studio_note(match &found {
             Ok(_) if self.ui.get_studio_query().trim().is_empty() => "Search for any song on YouTube Music.".into(),
             Ok(_) => "No songs found".into(),
-            Err(why) => format!("Couldn't search: {why}").into(),
+            Err(why) => crate::plain(&format!("Couldn't search: {why}")).into(),
         });
         let other = studio.songs[1 - studio.side].as_ref().and_then(|song| song.video_id.clone());
         studio.found = found.unwrap_or_default();

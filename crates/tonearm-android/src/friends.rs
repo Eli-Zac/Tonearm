@@ -266,12 +266,12 @@ pub(crate) fn refresh() {
                     state.loaded = true;
                     state.note.clear();
                 }
-                Err(message) => state.note = message.clone(),
+                Err(message) => state.note = tonearm_core::plain::plain(message),
             }
             match list {
                 Some(Ok(list)) => state.book.set_list(list),
                 Some(Err(message)) => {
-                    state.note = message;
+                    state.note = tonearm_core::plain::plain(&message);
                     Vec::new()
                 }
                 None => Vec::new(),
