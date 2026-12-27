@@ -116,8 +116,6 @@ export global Icons {
     // fill moved left a little, so the triangle looks centred in a disc
     out property <string> play: "\u{e3d0}";
     out property <string> pause: "\u{e39e}";
-    out property <string> prev: "\u{e5a4}";
-    out property <string> next: "\u{e5a6}";
     // two triangles each way, the transport's skip buttons; moved to look centred
     out property <string> rewind: "\u{e6a8}";
     out property <string> fast-forward: "\u{e6a6}";
@@ -149,9 +147,9 @@ export global Icons {
     // an arrow up out of a box: Share, wherever it is
     out property <string> share: "\u{eaf0}";
     // Undo in the transition editor
-    out property <string> arrow-u-up-left: "\u{e08a}";
+    out property <string> undo: "\u{e08a}";
     // Redo in the transition editor
-    out property <string> arrow-u-up-right: "\u{e08c}";
+    out property <string> redo: "\u{e08c}";
     out property <string> now-playing: "\u{e64c}";
     out property <string> expand: "\u{e0a6}";
     out property <string> collapse: "\u{e09e}";
@@ -205,8 +203,8 @@ export global Icons {
     // every close button; Phosphor draws its X at 62% of the size, against 81% for most icons, so it is grown to read as big as the icons beside it
     out property <string> close: "\u{e4f6}";
     out property <string> warning-circle: "\u{e4e2}";
-    out property <string> link: "\u{e2e2}";
-    out property <string> undo: "\u{e038}";
+    // a link: Link copied, and a playlist only its link opens
+    out property <string> link: "\u{e2ea}";
     out property <string> recent: "\u{e1a0}";
     // a list's own order, in the sort menu
     out property <string> list-numbers: "\u{e2f6}";
@@ -216,8 +214,8 @@ export global Icons {
     out property <string> flask: "\u{e79e}";
     // listening stats
     out property <string> chart: "\u{e150}";
-    // sliders
-    out property <string> equaliser: "\u{e432}";
+    // a wave, so it isn't taken for the mix sliders
+    out property <string> equaliser: "\u{ea9a}";
     // sorting by duration
     out property <string> clock: "\u{e19a}";
     // three solid dots: more
@@ -225,6 +223,16 @@ export global Icons {
     // the Tonearm account's devices
     out property <string> mobile: "\u{e1e0}";
     out property <string> desktop: "\u{e560}";
+    // the page's Mix button's two sliders, drawn into the font from `shapes`, for where an icon is a glyph
+    out property <string> mix: "\u{f100}";
+    out property <string> palette: "\u{e6c8}";
+    out property <string> robot: "\u{e762}";
+    out property <string> headphones: "\u{e2a6}";
+    out property <string> speaker-box: "\u{ea08}";
+    out property <string> view-grid: "\u{e464}";
+    out property <string> sort: "\u{e098}";
+    out property <string> globe: "\u{e288}";
+    out property <string> lock: "\u{e2fa}";
 }
 
 // Marks the icon font has none of: SVG paths, filled even-odd.

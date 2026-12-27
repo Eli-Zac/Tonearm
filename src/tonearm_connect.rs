@@ -821,6 +821,11 @@ impl App {
         self.with_remote(|link| link.remote_remove(index))
     }
 
+    /// Undoes `connect_remove`. Whether this computer is a remote.
+    pub(crate) fn connect_put_back(&self, item: Item, index: usize) -> bool {
+        self.with_remote(|link| link.remote_put_back(item, index))
+    }
+
     /// A drag in the queue while a remote: asks the active device to move
     /// the song too. Whether this computer is a remote.
     pub(crate) fn connect_move(&self, from: usize, to: usize) -> bool {

@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Phosphor "download", from the app's icon font, for Android Auto's tabs. -->
+<!-- The regular "download" glyph, made by tools/icon-pass/build_fonts.py:
+     change assets/icons/icons.json, not this. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"

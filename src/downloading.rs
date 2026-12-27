@@ -58,16 +58,37 @@ impl crate::App {
 
     /// Lets go of a downloaded album or playlist, and of its songs nothing
     /// else keeps.
-    pub fn remove_download_list(self: &Rc<Self>, page_id: String) {
+    pub fn remove_download_list(self: &Rc<Self>, page_id: String, title: String) {
         self.disk.run(move || {
-            let text = match lists::forget(&page_id) {
-                0 => "Removed from downloads".to_string(),
-                1 => "Removed 1 song from downloads".into(),
-                n => format!("Removed {n} songs from downloads"),
-            };
+            let gone = lists::forget(&page_id);
             crate::on_ui(move |app| {
-                app.toast_icon(crate::ToastIcon::Removed, text);
+                // Turned off rather than taken away: nothing to undo.
+                if page_id == offline::smart::ID {
+                    app.toast_icon(crate::ToastIcon::Removed, match gone {
+                        0 => "Removed from downloads".to_string(),
+                        1 => "Removed 1 song from downloads".into(),
+                        n => format!("Removed {n} songs from downloads"),
+                    });
+                } else {
+                    app.told_removed(title);
+                }
                 app.show_smart_downloads();
+            });
+        });
+    }
+
+    /// Says a download is gone, with an Undo that brings its files back.
+    fn told_removed(self: &Rc<Self>, title: String) {
+        self.toast_icon_with(crate::ToastIcon::Removed, format!("Removed {title} from downloads"), "Undo", |app| {
+            app.disk.run(|| {
+                let back = offline::undo::put_back();
+                crate::on_ui(move |app| {
+                    if !back {
+                        app.toast_problem("The files are gone already");
+                    }
+                    app.downloads_changed();
+                    app.show_smart_downloads();
+                });
             });
         });
     }
@@ -131,7 +152,7 @@ impl crate::App {
         self.disk.run(move || {
             offline::remove(&[video_id]);
             crate::on_ui(move |app| {
-                app.toast_icon(crate::ToastIcon::Removed, format!("Removed {title} from downloads"));
+                app.told_removed(title);
                 app.downloads_changed();
             });
         });

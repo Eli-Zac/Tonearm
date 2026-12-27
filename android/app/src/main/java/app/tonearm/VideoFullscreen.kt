@@ -321,7 +321,7 @@ private fun FullscreenControls(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 OverButton(enabled = canMove, onClick = { shown.poke(); controller?.seekToPrevious() }) {
-                    Icon(Icons.prev, role = IconRole.Control, tone = if (canMove) IconTone.Art else IconTone.Off, filled = true)
+                    Icon(Icons.rewind, role = IconRole.Control, tone = if (canMove) IconTone.Art else IconTone.Off, filled = true)
                 }
                 OverButton(size = 48.dp, enabled = canPause, onClick = {
                     shown.poke()
@@ -330,7 +330,7 @@ private fun FullscreenControls(
                     Icon(if (playing) Icons.pause else Icons.play, role = IconRole.Nav, tone = if (canPause) IconTone.Art else IconTone.Off, filled = true)
                 }
                 OverButton(enabled = canNext, onClick = { shown.poke(); controller?.seekToNext() }) {
-                    Icon(Icons.next, role = IconRole.Control, tone = if (canNext) IconTone.Art else IconTone.Off, filled = true)
+                    Icon(Icons.fastForward, role = IconRole.Control, tone = if (canNext) IconTone.Art else IconTone.Off, filled = true)
                 }
                 val at = dragging?.let { (it * duration).toLong() } ?: position
                 Text(clock(at), color = Color.White, fontSize = 13.sp)

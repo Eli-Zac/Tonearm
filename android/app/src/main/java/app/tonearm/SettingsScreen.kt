@@ -363,7 +363,7 @@ private fun AccountsPage(core: Core, onOpen: (String) -> Unit) {
         SubpageRow(
             title = "AI assistants",
             subtitle = if (core.assistantsOn()) "On" else "Off",
-            icon = Icons.sparkle,
+            icon = Icons.robot,
         ) { onOpen(SettingsPages.assistants) }
     }
 }
@@ -425,7 +425,7 @@ private fun RootPage(onOpen: (String) -> Unit) {
     SettingsPageRow(title = "Playback", icon = Icons.speakerHigh) {
         onOpen(SettingsPages.playback)
     }
-    SettingsPageRow(title = "Appearance", icon = Icons.sparkle) {
+    SettingsPageRow(title = "Appearance", icon = Icons.palette) {
         onOpen(SettingsPages.appearance)
     }
     SettingsPageRow(title = "Lyrics", icon = Icons.lyrics) {

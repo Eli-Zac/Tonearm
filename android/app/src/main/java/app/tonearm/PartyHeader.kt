@@ -682,9 +682,9 @@ fun PartyJoinSheet(look: PartyLook, busy: Boolean, onJoin: (here: Boolean, onErr
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
             )
             Spacer(Modifier.height(16.dp))
-            PartyListenRow(R.drawable.ic_party_headphones, "Play on this phone", "Choose if you're listening on your own", here) { here = true }
+            PartyListenRow(Icons.headphones, "Play on this phone", "Choose if you're listening on your own", here) { here = true }
             Spacer(Modifier.height(8.dp))
-            PartyListenRow(R.drawable.ic_party_speaker, "Play from ${host}'s speaker", "Choose if you're with $host", !here) { here = false }
+            PartyListenRow(Icons.speakerBox, "Play from ${host}'s speaker", "Choose if you're with $host", !here) { here = false }
             if (error.isNotEmpty()) {
                 Spacer(Modifier.height(10.dp))
                 Text(error, color = Color(0xFFFF8095), fontFamily = Tonearm.font, fontSize = 13.sp)
@@ -847,7 +847,7 @@ private fun PartyChoiceRow(icon: Int, title: String, subtitle: String, onPick: (
 /** One of the join sheet's two choices: an icon, a title and a line under
  *  it, and a radio circle. The one picked is in the accent colour. */
 @Composable
-private fun PartyListenRow(icon: Int, title: String, subtitle: String, selected: Boolean, onPick: () -> Unit) {
+private fun PartyListenRow(icon: String, title: String, subtitle: String, selected: Boolean, onPick: () -> Unit) {
     val tint = if (selected) Tonearm.accent else Tonearm.text
     Row(
         Modifier.fillMaxWidth().clip(Tonearm.panelShape)
@@ -857,10 +857,7 @@ private fun PartyListenRow(icon: Int, title: String, subtitle: String, selected:
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        androidx.compose.foundation.Image(
-            androidx.compose.ui.res.painterResource(icon), null,
-            Modifier.size(24.dp), colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(tint),
-        )
+        Icon(icon, tone = if (selected) IconTone.On else IconTone.Strong)
         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
             Text(title, color = tint, fontFamily = Tonearm.font, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
             Text(subtitle, color = if (selected) Tonearm.accent.copy(alpha = 0.8f) else Tonearm.dim, fontFamily = Tonearm.font, fontSize = 12.sp)

@@ -780,6 +780,12 @@ export struct SyncRowData {
 export struct MenuEntry {
     label: string,
     icon: string,
+    // What a click does, as Rust numbers it, or the list it opens beside the
+    // menu: one of `menu-lists`, from 1. 0 for none.
+    action: int,
+    opens: int,
+    // It is so already, as liked or pinned: the icon filled, in the accent.
+    on: bool,
     // A group's name over its lines, with a line above it after the first.
     heading: bool,
     // The choice made, in a menu of choices: in the accent, with a tick.
@@ -787,6 +793,11 @@ export struct MenuEntry {
     // Offered but not open now, as sorting while Edit order is open: faint,
     // and a click does nothing.
     greyed: bool,
+}
+
+// A list one of the menu's lines opens beside it.
+export struct MenuList {
+    lines: [MenuEntry],
 }
 
 // A row under the search bar. kind 0 is a completed search, shown as
@@ -804,10 +815,8 @@ export struct SyllableData {
     start: int,
     end: int,
     space: bool,
-    // When the word it is part of starts, which a click on it plays from,
-    // and ends: the word lifts as one.
+    // When the word it is part of starts, which a click on it plays from.
     word-start: int,
-    word-end: int,
 }
 
 export struct LyricRow {
@@ -1619,14 +1628,16 @@ global Menu {
     out property <length> pad: 6px;
     out property <length> gap: 2px;
     out property <length> row: 32px;
+    // The buttons over the rows, with the line under them.
+    out property <length> buttons: 67px;
     // The height of a menu of `rows`.
     public pure function height(rows: int) -> length {
         return rows * (self.row + self.gap) - self.gap + 2 * self.pad;
     }
-    // The top of a menu of `rows` in a window of `room`: at `below`, or
-    // ending at `above` when it would not fit there.
-    public pure function top(below: length, above: length, rows: int, room: length) -> length {
-        return below + self.height(rows) > room - 8px ? max(8px, above - self.height(rows)) : below;
+    // The top of a menu `tall` in a window of `room`: at `below`, or ending
+    // at `above` when it would not fit there.
+    public pure function top(below: length, above: length, tall: length, room: length) -> length {
+        return below + tall > room - 8px ? max(8px, above - tall) : below;
     }
 }
 
@@ -3150,6 +3161,10 @@ component PillButton inherits Rectangle {
     // Over a picture: the see-through grey of the fullscreen button, so it
     // reads on a dark picture and a light one.
     in property <bool> over-picture;
+    // The glyph over the label, for a row of big buttons, as a menu's. `on`:
+    // it is so already, as saved, the glyph filled in the accent.
+    in property <bool> stacked;
+    in property <bool> on;
     // Greyed out and not pressable, as Continue before a sign in is done.
     in property <bool> enabled: true;
     out property <bool> has-hover: touch.has-hover;
@@ -3165,9 +3180,10 @@ component PillButton inherits Rectangle {
     property <length> chevron: root.split ? IconSize.control + 20px : 0px;
     property <bool> hot: ((touch.has-hover || chevron-touch.has-hover) && !Scroll.active) || (root.split && Opener.lights(root.absolute-position.x + root.width - root.chevron, root.absolute-position.y));
     property <length> start: root.bars ? 36px : root.icon != "" || root.glyph != "" ? (root.small ? 38px : 42px) : root.small ? 14px : 18px;
-    height: small ? 32px : 36px;
+    height: stacked ? 54px : small ? 32px : 36px;
     width: label.preferred-width + self.start + (small ? 14px : 18px) + root.chevron;
-    border-radius: self.height / 4;
+    // Stacked, as round as a button of the usual height beside it.
+    border-radius: stacked ? 9px : self.height / 4;
     background: !root.enabled && !(root.split && root.menu-enabled) ? #ffffff0a
         : !root.enabled ? (root.hot ? #ffffff24 : #ffffff14)
         : primary && danger ? (touch.pressed ? #c8102a : root.hot ? #ff2a40 : #e91429)
@@ -3192,7 +3208,16 @@ component PillButton inherits Rectangle {
         stroke-line-cap: round;
         stroke-line-join: round;
     }
-    if root.glyph != "": IconBeside {
+    if root.stacked: Icon {
+        x: 0;
+        y: 9px;
+        width: parent.width;
+        height: IconSize.control;
+        text: root.glyph;
+        fill: root.on;
+        tone: !root.enabled ? IconTone.off : root.on ? IconTone.on : IconTone.strong;
+    }
+    if root.glyph != "" && !root.stacked: IconBeside {
         x: root.small ? 12px : 16px;
         label-size: root.small ? 13px : 14px;
         text: root.glyph;
@@ -3207,12 +3232,15 @@ component PillButton inherits Rectangle {
         tint: root.primary ? #08080a : Theme.text;
     }
     label := Text {
-        x: root.start;
-        width: self.preferred-width;
+        x: root.stacked ? 0px : root.start;
+        y: root.stacked ? 32px : 0px;
+        width: root.stacked ? root.width : self.preferred-width;
+        height: root.stacked ? 16px : root.height;
         text: root.text;
         color: !root.enabled ? Theme.faint : primary && danger ? #ffffff : primary ? #08080a : danger ? #ff8095 : Theme.text;
-        font-size: root.small ? 13px : 14px;
+        font-size: root.stacked ? 12px : root.small ? 13px : 14px;
         font-weight: 600;
+        overflow: root.stacked ? elide : clip;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
@@ -3696,7 +3724,7 @@ component PartyViewLabel inherits Text {
 }
 
 component PartyListenChoice inherits Rectangle {
-    in property <image> icon;
+    in property <string> icon;
     in property <string> title;
     in property <string> subtitle;
     in property <bool> selected;
@@ -3708,13 +3736,14 @@ component PartyListenChoice inherits Rectangle {
     border-width: 1px;
     border-color: root.selected ? Theme.accent : Theme.line;
     animate background, border-color { duration: Fade.hover; }
-    Image {
+    Icon {
         x: 16px;
         y: (parent.height - self.height) / 2;
         width: 24px;
         height: 24px;
-        source: root.icon;
-        colorize: root.tint;
+        text: root.icon;
+        role: IconRole.nav;
+        tone: root.selected ? IconTone.on : IconTone.strong;
     }
     Text {
         x: 56px;
@@ -4747,8 +4776,14 @@ component MenuRow inherits Rectangle {
     in property <bool> heading;
     // A line over it, parting it from the rows before.
     in property <bool> parted;
+    // It is so already, as liked: its icon filled, in the accent.
+    in property <bool> on;
+    // It opens a list beside the menu, and that is `open` now.
+    in property <bool> opens;
+    in property <bool> open;
+    out property <bool> over: touch.has-hover && !Scroll.active;
     callback clicked;
-    property <bool> hot: touch.has-hover && !Scroll.active;
+    property <bool> hot: root.over || root.open;
     height: Menu.row;
     border-radius: 8px;
     background: root.hot ? Theme.hover : transparent;
@@ -4778,8 +4813,10 @@ component MenuRow inherits Rectangle {
             width: 18px;
             label-size: 14px;
             text: root.icon;
+            // Only the fill weight has the dots.
+            fill: root.on || root.icon == Icons.dots;
             role: IconRole.small;
-            tone: root.chosen ? IconTone.on : !root.enabled ? IconTone.off : root.hot ? IconTone.strong : IconTone.idle;
+            tone: root.chosen || root.on ? IconTone.on : !root.enabled ? IconTone.off : root.hot ? IconTone.strong : IconTone.idle;
         }
         Text {
             text: root.text;
@@ -4796,6 +4833,13 @@ component MenuRow inherits Rectangle {
             text: Icons.check;
             role: IconRole.small;
             tone: IconTone.on;
+        }
+        if root.opens: IconBeside {
+            width: 18px;
+            label-size: 14px;
+            text: Icons.right;
+            role: IconRole.small;
+            tone: root.hot ? IconTone.strong : IconTone.idle;
         }
     }
     touch := TouchArea {
@@ -5173,6 +5217,12 @@ component Overlay inherits Rectangle {
     // Room between the content's children.
     in property <length> spacing: root.menu ? Menu.gap : 0px;
     in property <length> max-card-height: 600px;
+    // A menu's second list, beside it and level with the row that opened it,
+    // whose place in the content is `side-y`. Empty for none.
+    in property <[MenuEntry]> side;
+    in property <length> side-y;
+    callback side-over();
+    callback side-picked(int);
     // The footer's buttons, on the right under the content, which scrolls
     // above them: `secondary-text` (as Cancel) beside `primary-text` (as
     // Done). Either left empty has no button.
@@ -5365,6 +5415,34 @@ component Overlay inherits Rectangle {
             }
             // On its way out nothing in it can be clicked.
             if !root.open: TouchArea { }
+        }
+        if root.side.length > 0: RaisedCard {
+            menu: true;
+            width: card.width;
+            height: min(Menu.height(root.side.length), root.height - 16px);
+            // On the right, or the left where there is no room.
+            x: card.x + card.width * 2 + 4px <= root.width - 8px ? card.x + card.width + 4px : max(8px, card.x - card.width - 4px);
+            y: max(8px, min(root.height - self.height - 8px, card.y + body.y + body.content-y + root.side-y - Menu.pad));
+            opacity: min(1, root.pop * 3);
+            Scroller {
+                x: 0; // own edge
+                y: Menu.pad;
+                width: parent.width; // own edge
+                height: parent.height - 2 * Menu.pad;
+                content-height: Menu.height(root.side.length) - 2 * Menu.pad;
+                for entry[i] in root.side: MenuRow {
+                    x: Menu.pad;
+                    y: i * (Menu.row + Menu.gap);
+                    width: parent.width - 2 * Menu.pad;
+                    text: entry.label;
+                    icon: entry.icon;
+                    on: entry.on;
+                    changed over => {
+                        if self.over { root.side-over(); }
+                    }
+                    clicked => { root.side-picked(entry.action); }
+                }
+            }
         }
     }
 }
@@ -7911,7 +7989,7 @@ component SongRow inherits SongSource {
             if root.mix-label == "Auto" && !(chip-touch.has-hover && !Scroll.active): Icon {
                 x: 10px;
                 width: 14px;
-                text: Icons.sparkle;
+                text: Icons.mix;
                 fill: false;
                 tone: IconTone.on;
                 role: IconRole.mark;
@@ -12043,15 +12121,7 @@ component PinnedItem inherits ArtRow {
     }
     touch := DragTouch {
         enabled: !root.raised;
-        tapped => {
-            // Folded, the menu has no room to open a folder in, so a
-            // folder lists what is in it beside the menu instead.
-            if root.collapsed && root.kind.folder {
-                root.menu(self.absolute-position.x + self.width, self.absolute-position.y);
-            } else {
-                root.clicked();
-            }
-        }
+        tapped => { root.clicked(); }
         menu(x, y) => { root.menu(x, y); }
         begin => { root.begin(); }
         drag(offset, pressed-at) => { root.drag(offset, pressed-at); }
@@ -12101,20 +12171,6 @@ component SyllableView inherits Rectangle {
     // How bright words not yet sung are on the sung line.
     in property <float> unsung: 0.4;
     property <float> progress: !active || time <= syllable.start ? 0 : time >= syllable.end ? 1 : 1.0 * (time - syllable.start) / max(1, syllable.end - syllable.start);
-    // The word being sung lifts off the line and settles back once it is
-    // past, so the lift travels along the line. Worked out from `time`
-    // rather than an animation each: words overlapping their animations
-    // kept the window redrawing as fast as it could. A word rises over its
-    // own length (250 to 700 ms) and settles over 700 ms after its end, both
-    // eased at the ends; a quick one only nudges up, a held one goes the
-    // whole way, so patter doesn't jitter. `lyrics_clock::RISE_MS` matches.
-    property <int> held: syllable.word-end - syllable.word-start;
-    property <float> rising: clamp((time - syllable.word-start) / clamp(root.held, 250, 700), 0, 1);
-    property <float> falling: clamp(1 - (time - syllable.word-end) / 700, 0, 1);
-    property <float> along: min(root.rising, root.falling);
-    property <float> hold: clamp((root.held - 150) / 750, 0, 1);
-    property <float> peak: 0.25 + 0.75 * root.hold * root.hold * (3 - 2 * root.hold);
-    property <length> lift: time <= syllable.word-start ? 0px : -2px * root.peak * root.along * root.along * (3 - 2 * root.along);
     width: base.preferred-width + (syllable.space ? root.font-size * root.space : 0px);
     height: root.font-size * 1.5;
     property <color> waiting: #ffffff.with-alpha(root.unsung);
@@ -12123,7 +12179,7 @@ component SyllableView inherits Rectangle {
     property <float> reach: root.progress * (1 + root.feather);
     base := Text {
         x: 0;
-        y: root.lift;
+        y: 0;
         width: self.preferred-width;
         height: 100%;
         text: syllable.text;
@@ -13176,6 +13232,34 @@ export component AppWindow inherits Window {
     // 3 the page itself, 6 the seek bar's mix band, 7 a list's sort button,
     // 8 the sleep timer.
     in property <[MenuEntry]> menu-entries;
+    // The big buttons over them, and the lists some of them open.
+    in property <[MenuEntry]> menu-buttons;
+    in property <[MenuList]> menu-lists;
+    // The list open beside the menu, 0 for none, and the row it is level
+    // with. The one the mouse asks for opens or closes it after a moment, so
+    // the mouse can cross other rows on its way into the list.
+    property <int> menu-side;
+    property <length> menu-side-y;
+    property <int> menu-want;
+    property <length> menu-want-y;
+    Timer {
+        interval: 160ms;
+        running: root.context-open && root.menu-want != root.menu-side;
+        triggered => { root.open-menu-side(); }
+    }
+    function open-menu-side() {
+        root.menu-side = root.menu-want;
+        root.menu-side-y = root.menu-want-y;
+    }
+    // Does what a line or button of the open menu says.
+    function pick-menu(action: int) {
+        // It happens on the page, which the search list would still cover.
+        if root.menu-source == 5 {
+            search.close-from-menu();
+        }
+        root.context-open = false;
+        root.menu-picked(action);
+    }
     callback item-menu(int, int);
     callback menu-picked(int);
     property <length> menu-x;
@@ -13187,6 +13271,8 @@ export component AppWindow inherits Window {
     // Opens the menu again where it last was, with new entries, such as
     // the list of playlists after "Add to playlist".
     public function reopen-menu() {
+        root.menu-side = 0;
+        root.menu-want = 0;
         if root.menu-entries.length > 0 {
             root.context-open = true;
         }
@@ -14765,7 +14851,9 @@ export component AppWindow inherits Window {
     function show-menu(source: int, id: int, x: length, y: length) {
         root.menu-source = source;
         root.item-menu(source, id);
-        if root.menu-entries.length > 0 {
+        root.menu-side = 0;
+        root.menu-want = 0;
+        if root.menu-entries.length > 0 || root.menu-buttons.length > 0 {
             root.menu-x = x;
             root.menu-y = y;
             // Right clicked, it opens from the mouse.
@@ -15130,8 +15218,9 @@ export component AppWindow inherits Window {
                         // them: each piece covers its pin and the gap above
                         // it, so it runs unbroken from the folder down.
                         for kind in root.pinned-kinds: Rectangle {
-                            visible: kind.depth > 0 && !root.menu-collapsed && self.opacity > 0;
-                            x: Edge.row + 4px;
+                            visible: kind.depth > 0 && self.opacity > 0;
+                            // Folded, past the covers' left edge.
+                            x: root.menu-collapsed ? 0px : Edge.row + 4px;
                             y: kind.slot * 64px - 4px;
                             animate y { duration: root.pins-folding ? 260ms : 0ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
                             opacity: kind.shown ? 1 : 0;
@@ -16196,7 +16285,7 @@ export component AppWindow inherits Window {
                                     IconButton {
                                         width: 32px;
                                         height: 32px;
-                                        icon: Icons.arrow-u-up-left;
+                                        icon: Icons.undo;
                                         tone: IconTone.idle;
                                         tip: "Undo";
                                         enabled: root.ro-can-undo && !root.ro-saving;
@@ -16208,7 +16297,7 @@ export component AppWindow inherits Window {
                                     IconButton {
                                         width: 32px;
                                         height: 32px;
-                                        icon: Icons.arrow-u-up-right;
+                                        icon: Icons.redo;
                                         tone: IconTone.idle;
                                         tip: "Redo";
                                         enabled: root.ro-can-redo && !root.ro-saving;
@@ -16278,7 +16367,7 @@ export component AppWindow inherits Window {
                         clicked => { root.settings-page = 4; }
                     }
                     SettingsPageRow {
-                        icon: Icons.sparkle;
+                        icon: Icons.palette;
                         title: "Appearance";
                         clicked => { root.settings-page = 3; }
                     }
@@ -18073,7 +18162,7 @@ export component AppWindow inherits Window {
                         clicked => { root.settings-page = 10; }
                     }
                     SubpageRow {
-                        icon: Icons.sparkle;
+                        icon: Icons.robot;
                         title: "AI assistants";
                         subtitle: root.assistants-on ? "On" : "Off";
                         clicked => { root.settings-page = 11; }
@@ -20728,7 +20817,7 @@ export component AppWindow inherits Window {
                     IconButton {
                         width: 32px;
                         height: 32px;
-                        icon: Icons.arrow-u-up-left;
+                        icon: Icons.undo;
                         tone: IconTone.idle;
                         tip: "Undo";
                         enabled: root.mix-can-undo;
@@ -20740,7 +20829,7 @@ export component AppWindow inherits Window {
                     IconButton {
                         width: 32px;
                         height: 32px;
-                        icon: Icons.arrow-u-up-right;
+                        icon: Icons.redo;
                         tone: IconTone.idle;
                         tip: "Redo";
                         enabled: root.mix-can-redo;
@@ -21358,7 +21447,7 @@ export component AppWindow inherits Window {
                                     x: (parent.width - parent.content) / 2;
                                     label-size: 14px;
                                     width: 14px;
-                                    text: Icons.sparkle;
+                                    text: Icons.mix;
                                     fill: false;
                                     tone: i == root.mix-preset ? IconTone.dark : IconTone.on;
                                     role: IconRole.mark;
@@ -23115,7 +23204,7 @@ export component AppWindow inherits Window {
                 : root.toast-icon == 6 ? Icons.download
                 : root.toast-icon == 7 ? Icons.trash
                 : root.toast-icon == 8 ? Icons.link
-                : root.toast-icon == 9 ? Icons.sparkle
+                : root.toast-icon == 9 ? Icons.mix
                 : root.toast-icon == 10 ? Icons.undo
                 : Icons.library;
             fill: root.toast-icon == 3;
@@ -23490,7 +23579,7 @@ export component AppWindow inherits Window {
         }
         Rectangle { height: 14px; }
         PartyListenChoice {
-            icon: @image-url("headphones.svg");
+            icon: Icons.headphones;
             title: "Play on this computer";
             subtitle: "Choose if you're listening on your own";
             selected: root.party-ask-here;
@@ -23498,7 +23587,7 @@ export component AppWindow inherits Window {
         }
         Rectangle { height: 8px; }
         PartyListenChoice {
-            icon: @image-url("speaker.svg");
+            icon: Icons.speaker-box;
             title: root.party-ask-host == "" ? "Play from the host's speaker" : "Play from " + root.party-ask-host + "'s speaker";
             subtitle: root.party-ask-host == "" ? "Choose if you're with the host" : "Choose if you're with " + root.party-ask-host;
             selected: !root.party-ask-here;
@@ -25853,7 +25942,7 @@ export component AppWindow inherits Window {
             animate opacity { duration: 200ms; }
             IconButton {
                 width: 40px;
-                icon: Icons.prev;
+                icon: Icons.rewind;
                 fill: true;
                 role: IconRole.transport;
                 tone: IconTone.art;
@@ -25873,7 +25962,7 @@ export component AppWindow inherits Window {
             }
             IconButton {
                 width: 40px;
-                icon: Icons.next;
+                icon: Icons.fast-forward;
                 fill: true;
                 role: IconRole.transport;
                 tone: IconTone.art;
@@ -26016,7 +26105,7 @@ export component AppWindow inherits Window {
         anchored: true;
         drop: true;
         anchor-x: OpenMenu.right - self.card-width;
-        anchor-y: Menu.top(OpenMenu.below + 6px, OpenMenu.above - 6px, OpenMenu.options.length, root.height) - 8px;
+        anchor-y: Menu.top(OpenMenu.below + 6px, OpenMenu.above - 6px, Menu.height(OpenMenu.options.length), root.height) - 8px;
         card-width: OpenMenu.width;
         closed => { root.button-menu-open = false; }
         for option[i] in OpenMenu.options: MenuRow {
@@ -26050,24 +26139,63 @@ export component AppWindow inherits Window {
         anchored: true;
         drop: true;
         anchor-x: root.menu-x;
-        anchor-y: Menu.top(root.menu-y, root.menu-y, root.menu-entries.length, root.height) - 8px;
+        property <length> tall: Menu.height(root.menu-entries.length) + (root.menu-buttons.length > 0 ? Menu.buttons + Menu.gap : 0px);
+        anchor-y: Menu.top(root.menu-y, root.menu-y, self.tall, root.height) - 8px;
         card-width: Menu.width;
+        side: root.menu-side > 0 ? root.menu-lists[root.menu-side - 1].lines : [];
+        side-y: root.menu-side-y;
+        side-over => { root.menu-want = root.menu-side; }
+        side-picked(action) => { root.pick-menu(action); }
         closed => { root.context-open = false; }
+        if root.menu-buttons.length > 0: Rectangle {
+            height: Menu.buttons;
+            property <length> each: (self.width - (root.menu-buttons.length - 1) * 4px) / root.menu-buttons.length;
+            for button[i] in root.menu-buttons: PillButton {
+                x: i * (parent.each + 4px);
+                y: 0;
+                width: parent.each;
+                stacked: true;
+                text: button.label;
+                glyph: button.icon;
+                on: button.on;
+                enabled: !button.greyed;
+                changed has-hover => {
+                    if self.has-hover { root.menu-want = 0; }
+                }
+                clicked => { root.pick-menu(button.action); }
+            }
+            Rectangle {
+                x: 0;
+                y: 62px;
+                width: parent.width;
+                height: 1px;
+                background: Theme.line;
+            }
+        }
         for entry[i] in root.menu-entries: MenuRow {
             text: entry.label;
             icon: entry.icon;
             chosen: entry.chosen;
+            on: entry.on;
             enabled: !entry.greyed;
             heading: entry.heading;
             parted: entry.heading && i > 0;
-            clicked => {
-                // What a line does happens on the page, which the list
-                // would otherwise still cover.
-                if root.menu-source == 5 {
-                    search.close-from-menu();
+            opens: entry.opens > 0;
+            open: entry.opens > 0 && entry.opens == root.menu-side;
+            changed over => {
+                if self.over {
+                    root.menu-want = entry.opens;
+                    root.menu-want-y = self.y;
                 }
-                root.context-open = false;
-                root.menu-picked(i);
+            }
+            clicked => {
+                if entry.opens > 0 {
+                    root.menu-want = entry.opens;
+                    root.menu-want-y = self.y;
+                    root.open-menu-side();
+                } else {
+                    root.pick-menu(entry.action);
+                }
             }
         }
     }

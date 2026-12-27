@@ -1,9 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The fill "fast-forward" glyph, made by tools/icon-pass/build_fonts.py:
+     change assets/icons/icons.json, not this. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"
-    android:viewportWidth="24"
-    android:viewportHeight="24">
-    <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M5.58,17.55l6.92,-4.73c0.58,-0.4 0.58,-1.25 0,-1.65L5.58,6.45C4.92,6 4,6.47 4,7.27v9.46C4,17.53 4.92,18 5.58,17.55zM13,7.27v9.46c0,0.8 0.92,1.27 1.58,0.82l6.92,-4.73c0.58,-0.4 0.58,-1.25 0,-1.65l-6.92,-4.72C13.92,6 13,6.47 13,7.27z" />
+    android:viewportWidth="1024"
+    android:viewportHeight="1024">
+    <group android:scaleY="-1" android:translateY="960">
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M960 448Q960 448 960.0 448.0Q960 448 960 448Q960 431 952.0 417.0Q944 403 931 395L578 170Q571 165 562.0 162.5Q553 160 544 160Q517 160 498.5 178.5Q480 197 480 223V373L162 170Q155 165 146.0 162.5Q137 160 128 160Q101 160 82.5 178.5Q64 197 64 223V673Q64 699 82.5 717.5Q101 736 128 736Q137 736 146.0 733.5Q155 731 162 726L480 523V673Q480 699 498.5 717.5Q517 736 544 736Q553 736 562.0 733.5Q571 731 578 726L931 501Q944 493 952.0 479.0Q960 465 960 448Q960 448 960.0 448.0Q960 448 960 448Z" />
+    </group>
 </vector>

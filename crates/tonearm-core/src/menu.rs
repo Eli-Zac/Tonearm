@@ -187,28 +187,13 @@ pub struct Menu {
 }
 
 impl Menu {
-    /// Every line in one list, for a menu drawn without buttons or lists
-    /// that open.
-    pub fn flat(self) -> Vec<Line> {
-        let (share, mut out): (Vec<Line>, Vec<Line>) =
-            self.buttons.into_iter().partition(|line| matches!(line.action, Action::Share(_)));
-        out.retain(|line| line.action != Action::Finding);
-        // What can go from the queue leads.
-        let lead = self.lines.iter().take_while(|line| matches!(line.action, Action::RemoveFromQueue | Action::SwapSong)).count();
-        out.splice(0..0, self.lines[..lead].iter().cloned());
-        for line in self.lines.into_iter().skip(lead) {
-            match line.action {
-                Action::Artists => out.extend(self.artists.iter().map(|artist| {
-                    let label = format!("Go to {}", artist.label);
-                    Line { short: label.clone(), label, ..artist.clone() }
-                })),
-                Action::More => out.extend(self.more.iter().cloned()),
-                _ => out.push(line),
-            }
+    /// The heart as a line, just above the download, for a menu without the
+    /// song's name to put it beside.
+    pub fn like_in_lines(&mut self) {
+        if let Some(like) = self.like.take() {
+            let at = self.lines.iter().position(|line| matches!(line.action, Action::Download | Action::RemoveDownload | Action::More));
+            self.lines.insert(at.unwrap_or(self.lines.len()), like);
         }
-        out.extend(self.like);
-        out.extend(share);
-        out
     }
 
     /// Adds the lines that aren't used much behind More, or the only one of
@@ -661,7 +646,6 @@ mod tests {
         let menu = menu(&song(), &Context { queued: true, swap: true, party_now: true, ..signed_in() });
         assert_eq!(buttons(&menu), ["Play next", "Playlist", "Share"]);
         assert_eq!(labels(&menu.lines)[..5], ["Remove from queue", "Swap song", "Start radio", "Add to queue", "Play now for everyone"]);
-        assert_eq!(labels(&menu.flat())[..3], ["Remove from queue", "Swap song", "Play next"]);
     }
 
     #[test]
@@ -670,9 +654,14 @@ mod tests {
         let menu = menu(&Item { artists, ..song() }, &signed_in());
         assert!(menu.lines.iter().any(|l| l.action == Action::Artists));
         assert_eq!(labels(&menu.artists), ["B", "A"]);
-        let flat = menu.flat();
-        assert!(labels(&flat).windows(2).any(|two| two == ["Go to B", "Go to A"]), "one list has no list to open");
-        assert!(!flat.iter().any(|l| matches!(l.action, Action::Artists | Action::More | Action::Finding)));
+    }
+
+    #[test]
+    fn the_heart_can_be_a_line_above_the_download() {
+        let mut menu = menu(&song(), &Context { downloads: true, ..signed_in() });
+        menu.like_in_lines();
+        assert_eq!(menu.like, None);
+        assert!(labels(&menu.lines).windows(2).any(|two| two == ["Like", "Download"]));
     }
 
     #[test]

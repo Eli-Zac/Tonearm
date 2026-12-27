@@ -196,10 +196,7 @@ private fun VotingSheet(
                     }
                     Box(Modifier.size(26.dp)) {
                         if (choice.value == picked) {
-                            androidx.compose.foundation.Image(
-                                androidx.compose.ui.res.painterResource(R.drawable.ic_check), null, Modifier.size(26.dp),
-                                colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(Tonearm.text),
-                            )
+                            Icon(Icons.check)
                         }
                     }
                 }

@@ -1,9 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The fill "play" glyph, made by tools/icon-pass/build_fonts.py:
+     change assets/icons/icons.json, not this. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"
-    android:viewportWidth="24"
-    android:viewportHeight="24">
-    <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M8,5.14v13.72c0,0.79 0.87,1.27 1.54,0.84l10.29,-6.86c0.6,-0.4 0.6,-1.28 0,-1.68L9.54,4.3C8.87,3.87 8,4.35 8,5.14z" />
+    android:viewportWidth="1024"
+    android:viewportHeight="1024">
+    <group android:scaleY="-1" android:translateY="960">
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M896 448Q896 448 896.0 448.0Q896 448 896 448Q896 431 887.5 416.5Q879 402 866 394L289 41Q282 37 273.5 34.5Q265 32 256 32Q247 32 239.0 34.0Q231 36 224 40Q210 48 201.0 63.0Q192 78 192 95V801Q192 818 201.0 832.5Q210 847 224 856Q231 860 239.0 862.0Q247 864 256 864Q265 864 273.5 861.5Q282 859 290 854L289 855L866 502Q879 494 887.5 479.5Q896 465 896 448Q896 448 896.0 448.0Q896 448 896 448Z" />
+    </group>
 </vector>

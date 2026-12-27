@@ -527,9 +527,9 @@ fun MixSheet(
                                 .padding(horizontal = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            // Auto carries the sparkle, as on the desktop.
+                            // Auto carries the Mix sliders, as on the desktop.
                             if (index == 0) {
-                                Icon(Icons.sparkle, role = IconRole.Mark, tone = if (selected) IconTone.Dark else IconTone.On)
+                                Icon(Icons.mix, role = IconRole.Mark, tone = if (selected) IconTone.Dark else IconTone.On)
                                 Spacer(Modifier.width(6.dp))
                             }
                             Title(

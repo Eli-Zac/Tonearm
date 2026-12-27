@@ -3,7 +3,9 @@
 Each weight keeps exactly the glyphs assets/icons/icons.json lists in it,
 moved sideways where the file says (`shift`, in 1/256ths of the size) and
 grown about its middle where its ink is far smaller than the rest
-(`scale`), and the Windows and Android builds get the same files.
+(`scale`), and the Windows and Android builds get the same files. A glyph
+with a `shape` is one of our own marks, drawn in from `shapes`. The
+Android pictures under `drawables` are written from the glyphs too.
 
     python tools/icon-pass/build_fonts.py
 
@@ -16,6 +18,11 @@ import json
 from pathlib import Path
 
 from fontTools import subset
+from fontTools.pens.cu2quPen import Cu2QuPen
+from fontTools.pens.svgPathPen import SVGPathPen
+from fontTools.pens.transformPen import TransformPen
+from fontTools.pens.ttGlyphPen import TTGlyphPen
+from fontTools.svgLib.path import parse_path
 from fontTools.ttLib import TTFont
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -24,12 +31,32 @@ OUT = {
     "regular": [ROOT / "ui" / "phosphor.ttf", ROOT / "android/app/src/main/res/font/phosphor.ttf"],
     "fill": [ROOT / "ui" / "phosphor-fill.ttf", ROOT / "android/app/src/main/res/font/phosphor_fill.ttf"],
 }
+DRAWABLES = ROOT / "android/app/src/main/res/drawable"
 FULL = {"regular": SOURCE / "Phosphor.ttf", "fill": SOURCE / "Phosphor-Fill.ttf"}
 
 
-def cut(weight: str, glyphs: list[dict]) -> TTFont:
+def draw_in(font: TTFont, g: dict, shape: dict) -> None:
+    """Adds a mark of our own to the font, filling its em as Phosphor's do."""
+    upm = font["head"].unitsPerEm
+    scale = upm / shape["box"]
+    pen = TTGlyphPen(None)
+    top = font["hhea"].ascent
+    parse_path(shape["path"], TransformPen(Cu2QuPen(pen, 1.0), (scale, 0, 0, -scale, 0, top)))
+    name = g["name"]
+    font.setGlyphOrder(font.getGlyphOrder() + [name])
+    font["glyf"][name] = pen.glyph()
+    font["hmtx"][name] = (upm, 0)
+    for table in font["cmap"].tables:
+        if table.isUnicode():
+            table.cmap[int(g["code"], 16)] = name
+
+
+def cut(weight: str, glyphs: list[dict], shapes: dict) -> TTFont:
     wanted = [g for g in glyphs if weight in g["weights"]]
     font = TTFont(FULL[weight])
+    for g in wanted:
+        if "shape" in g:
+            draw_in(font, g, shapes[g["shape"]])
     options = subset.Options()
     options.layout_features = []
     options.name_IDs = ["*"]
@@ -73,13 +100,44 @@ def cut(weight: str, glyphs: list[dict]) -> TTFont:
     return font
 
 
+def write_drawable(name: str, glyph: str, weight: str, fonts: dict, codes: dict) -> None:
+    font = fonts[weight]
+    pen = SVGPathPen(font.getGlyphSet())
+    font.getGlyphSet()[font.getBestCmap()[codes[glyph]]].draw(pen)
+    upm, top = font["head"].unitsPerEm, font["hhea"].ascent
+    (DRAWABLES / f"{name}.xml").write_text(
+        f"""<?xml version="1.0" encoding="utf-8"?>
+<!-- The {weight} "{glyph}" glyph, made by tools/icon-pass/build_fonts.py:
+     change assets/icons/icons.json, not this. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="{upm}"
+    android:viewportHeight="{upm}">
+    <group android:scaleY="-1" android:translateY="{top}">
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="{pen.getCommands()}" />
+    </group>
+</vector>
+""",
+        encoding="utf-8",
+    )
+
+
 def main() -> None:
-    glyphs = json.loads((SOURCE / "icons.json").read_text(encoding="utf-8"))["glyphs"]
+    sheet = json.loads((SOURCE / "icons.json").read_text(encoding="utf-8"))
+    glyphs = sheet["glyphs"]
+    fonts = {}
     for weight, paths in OUT.items():
-        font = cut(weight, glyphs)
+        font = fonts[weight] = cut(weight, glyphs, sheet["shapes"])
         for path in paths:
             font.save(path)
         print(f"{weight}: {len(font.getBestCmap())} glyphs -> " + ", ".join(str(p.relative_to(ROOT)) for p in paths))
+    codes = {g["name"]: int(g["code"], 16) for g in glyphs}
+    for name, spec in sheet["drawables"].items():
+        if name != "about":
+            write_drawable(name, *spec, fonts, codes)
 
 
 if __name__ == "__main__":

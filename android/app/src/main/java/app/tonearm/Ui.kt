@@ -1997,7 +1997,7 @@ private fun MixRowLine(row: MixRow?, starting: Boolean, onPreview: (MixRow) -> U
                         .padding(start = 10.dp, end = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (row.transition == "Auto") Icon(Icons.sparkle, role = IconRole.Mark, tone = IconTone.On)
+                    if (row.transition == "Auto") Icon(Icons.mix, role = IconRole.Mark, tone = IconTone.On)
                     else WaveMark(Tonearm.text)
                     Spacer(Modifier.width(6.dp))
                     Title(row.transition, size = 13.sp, weight = FontWeight.SemiBold, color = Tonearm.text)
@@ -2724,7 +2724,7 @@ fun UndoRedo(canUndo: Boolean, canRedo: Boolean, step: (back: Boolean) -> Unit) 
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                if (back) Icons.arrowUUpLeft else Icons.arrowUUpRight,
+                if (back) Icons.undo else Icons.redo,
                 role = IconRole.Control,
                 tone = IconTone.Idle,
                 modifier = Modifier.alpha(if (can) 1f else 0.35f),
@@ -3343,7 +3343,7 @@ private fun PageViewBody(
                             // Each sort has an icon of what it sorts by, as on the desktop,
                             // and the order that mixes best the Mix mark.
                             val marks = sortNames.indices.associateWith { i ->
-                                if (uniffi.tonearm_android.songSortIsMix(i.toUInt())) Icons.sparkle
+                                if (uniffi.tonearm_android.songSortIsMix(i.toUInt())) Icons.mix
                                 else when (sortNames[i]) {
                                     "Title" -> Icons.text
                                     "Artist" -> Icons.artist

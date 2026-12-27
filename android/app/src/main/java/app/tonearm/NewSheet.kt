@@ -103,12 +103,12 @@ private fun Drawn(icon: Int) {
 }
 
 /** Who may see a playlist, in YouTube Music's words. */
-internal class Visibility(val value: PlaylistPrivacy, val title: String, val line: String, val icon: Int)
+internal class Visibility(val value: PlaylistPrivacy, val title: String, val line: String, val icon: String)
 
 internal val VISIBILITIES = listOf(
-    Visibility(PlaylistPrivacy.PUBLIC, "Public", "Anyone can search for and view", R.drawable.ic_visibility_public),
-    Visibility(PlaylistPrivacy.UNLISTED, "Unlisted", "Anyone with the link can view", R.drawable.ic_visibility_unlisted),
-    Visibility(PlaylistPrivacy.PRIVATE, "Private", "Only you can view", R.drawable.ic_visibility_private),
+    Visibility(PlaylistPrivacy.PUBLIC, "Public", "Anyone can search for and view", Icons.globe),
+    Visibility(PlaylistPrivacy.UNLISTED, "Unlisted", "Anyone with the link can view", Icons.link),
+    Visibility(PlaylistPrivacy.PRIVATE, "Private", "Only you can view", Icons.lock),
 )
 
 internal val FIELD_SHAPE = Tonearm.fieldShape
@@ -286,13 +286,13 @@ internal fun VisibilitySheet(picked: Visibility, onDismiss: () -> Unit, onPick: 
                     Modifier.fillMaxWidth().clickable { onPick(choice) }.padding(horizontal = 20.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Drawn(choice.icon)
+                    Icon(choice.icon)
                     Column(Modifier.weight(1f).padding(horizontal = 20.dp)) {
                         Title(choice.title, size = 16.sp, weight = FontWeight.Medium)
                         Dim(choice.line, 13.sp)
                     }
                     // Keeps its room on the rows not picked.
-                    Box(Modifier.size(26.dp)) { if (choice === picked) Drawn(R.drawable.ic_check) }
+                    Box(Modifier.size(26.dp)) { if (choice === picked) Icon(Icons.check) }
                 }
             }
         }

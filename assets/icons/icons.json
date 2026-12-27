@@ -155,20 +155,6 @@
       ]
     },
     {
-      "name": "prev",
-      "code": "e5a4",
-      "weights": [
-        "fill"
-      ]
-    },
-    {
-      "name": "next",
-      "code": "e5a6",
-      "weights": [
-        "fill"
-      ]
-    },
-    {
       "name": "rewind",
       "code": "e6a8",
       "weights": [
@@ -362,7 +348,7 @@
       "note": "an arrow up out of a box: Share, wherever it is"
     },
     {
-      "name": "arrow-u-up-left",
+      "name": "undo",
       "code": "e08a",
       "weights": [
         "regular"
@@ -370,7 +356,7 @@
       "note": "Undo in the transition editor"
     },
     {
-      "name": "arrow-u-up-right",
+      "name": "redo",
       "code": "e08c",
       "weights": [
         "regular"
@@ -648,19 +634,11 @@
     },
     {
       "name": "link",
-      "code": "e2e2",
+      "code": "e2ea",
       "weights": [
-        "regular",
-        "fill"
-      ]
-    },
-    {
-      "name": "undo",
-      "code": "e038",
-      "weights": [
-        "regular",
-        "fill"
-      ]
+        "regular"
+      ],
+      "note": "a link: Link copied, and a playlist only its link opens"
     },
     {
       "name": "recent",
@@ -703,11 +681,11 @@
     },
     {
       "name": "equaliser",
-      "code": "e432",
+      "code": "ea9a",
       "weights": [
         "regular"
       ],
-      "note": "sliders"
+      "note": "a wave, so it isn't taken for the mix sliders"
     },
     {
       "name": "clock",
@@ -739,6 +717,71 @@
       "weights": [
         "fill"
       ]
+    },
+    {
+      "name": "mix",
+      "code": "f100",
+      "weights": [
+        "regular"
+      ],
+      "shape": "mix",
+      "note": "the page's Mix button's two sliders, drawn into the font from `shapes`, for where an icon is a glyph"
+    },
+    {
+      "name": "palette",
+      "code": "e6c8",
+      "weights": [
+        "regular"
+      ]
+    },
+    {
+      "name": "robot",
+      "code": "e762",
+      "weights": [
+        "regular"
+      ]
+    },
+    {
+      "name": "headphones",
+      "code": "e2a6",
+      "weights": [
+        "regular"
+      ]
+    },
+    {
+      "name": "speaker-box",
+      "code": "ea08",
+      "weights": [
+        "regular"
+      ]
+    },
+    {
+      "name": "view-grid",
+      "code": "e464",
+      "weights": [
+        "regular"
+      ]
+    },
+    {
+      "name": "sort",
+      "code": "e098",
+      "weights": [
+        "regular"
+      ]
+    },
+    {
+      "name": "globe",
+      "code": "e288",
+      "weights": [
+        "regular"
+      ]
+    },
+    {
+      "name": "lock",
+      "code": "e2fa",
+      "weights": [
+        "regular"
+      ]
     }
   ],
   "shapes": {
@@ -768,5 +811,40 @@
       "note": "a rounded panel with one side divided off and a chevron the way it goes, at the icon font's line weight, cut out: Hide Now playing view, its panel going to the right",
       "path": "M 5.25 2.25 L 18.75 2.25 A 3 3 0 0 1 21.75 5.25 L 21.75 18.75 A 3 3 0 0 1 18.75 21.75 L 5.25 21.75 A 3 3 0 0 1 2.25 18.75 L 2.25 5.25 A 3 3 0 0 1 5.25 2.25 Z M 5.25 3.75 A 1.5 1.5 0 0 0 3.75 5.25 L 3.75 18.75 A 1.5 1.5 0 0 0 5.25 20.25 L 18.75 20.25 A 1.5 1.5 0 0 0 20.25 18.75 L 20.25 5.25 A 1.5 1.5 0 0 0 18.75 3.75 Z M 14.25 3.75 L 15.75 3.75 L 15.75 20.25 L 14.25 20.25 Z M 7.73 8.47 L 11.26 12 L 7.73 15.53 L 6.67 14.47 L 9.14 12 L 6.67 9.53 Z"
     }
+  },
+  "drawables": {
+    "about": "Android pictures made from the glyphs by tools/icon-pass/build_fonts.py, for what the icon font can't reach: the car's tabs and the home screen widget. Name, glyph and weight.",
+    "ic_tab_home": [
+      "home",
+      "regular"
+    ],
+    "ic_tab_explore": [
+      "explore",
+      "regular"
+    ],
+    "ic_tab_library": [
+      "library",
+      "regular"
+    ],
+    "ic_tab_downloads": [
+      "download",
+      "regular"
+    ],
+    "ic_widget_play": [
+      "play",
+      "fill"
+    ],
+    "ic_widget_pause": [
+      "pause",
+      "fill"
+    ],
+    "ic_widget_previous": [
+      "rewind",
+      "fill"
+    ],
+    "ic_widget_next": [
+      "fast-forward",
+      "fill"
+    ]
   }
 }

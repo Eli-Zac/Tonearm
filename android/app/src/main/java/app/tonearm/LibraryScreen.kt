@@ -24,6 +24,8 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import uniffi.tonearm_android.Item
@@ -283,7 +285,7 @@ fun LibraryScreen(
                         .padding(horizontal = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Image(painterResource(R.drawable.ic_sort), null, Modifier.size(20.dp), colorFilter = ColorFilter.tint(Tonearm.text))
+                    Icon(Icons.sort, role = IconRole.Small)
                     Title(orders[sort], size = 14.sp, weight = FontWeight.SemiBold, modifier = Modifier.padding(start = 8.dp))
                 }
                 Spacer(Modifier.weight(1f))
@@ -291,11 +293,8 @@ fun LibraryScreen(
                     Modifier.size(40.dp).clip(Tonearm.iconShape).clickable { grid = !grid },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Image(
-                        painterResource(if (grid) R.drawable.ic_view_list else R.drawable.ic_view_grid),
-                        if (grid) "Show as a list" else "Show as a grid",
-                        Modifier.size(22.dp), colorFilter = ColorFilter.tint(Tonearm.text),
-                    )
+                    val says = if (grid) "Show as a list" else "Show as a grid"
+                    Icon(if (grid) Icons.viewList else Icons.viewGrid, Modifier.semantics { contentDescription = says })
                 }
             }
         }

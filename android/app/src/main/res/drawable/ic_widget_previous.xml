@@ -1,9 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The fill "rewind" glyph, made by tools/icon-pass/build_fonts.py:
+     change assets/icons/icons.json, not this. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"
-    android:viewportWidth="24"
-    android:viewportHeight="24">
-    <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M18.42,6.45l-6.92,4.73c-0.58,0.4 -0.58,1.25 0,1.65l6.92,4.72C19.08,18 20,17.53 20,16.73V7.27C20,6.47 19.08,6 18.42,6.45zM11,16.73V7.27c0,-0.8 -0.92,-1.27 -1.58,-0.82l-6.92,4.73c-0.58,0.4 -0.58,1.25 0,1.65l6.92,4.72C10.08,18 11,17.53 11,16.73z" />
+    android:viewportWidth="1024"
+    android:viewportHeight="1024">
+    <group android:scaleY="-1" android:translateY="960">
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M960 673V223Q960 197 941.5 178.5Q923 160 896 160Q887 160 878.0 162.5Q869 165 862 170L544 373V223Q544 197 525.5 178.5Q507 160 480 160Q471 160 462.0 162.5Q453 165 446 170L93 395Q80 403 72.0 417.0Q64 431 64 448Q64 465 72.0 479.0Q80 493 93 501L446 726Q453 731 462.0 733.5Q471 736 480 736Q507 736 525.5 717.5Q544 699 544 673V523L862 726Q869 731 878.0 733.5Q887 736 896 736Q923 736 941.5 717.5Q960 699 960 673Z" />
+    </group>
 </vector>

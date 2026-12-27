@@ -1481,7 +1481,7 @@ private fun toastIcon(text: String): Pair<String, IconTone>? {
         t.startsWith("download") -> Icons.download to IconTone.Dark
         t.startsWith("removed") || t.startsWith("deleted") -> Icons.trash to IconTone.Dark
         t.contains("copied") -> Icons.link to IconTone.Dark
-        t.startsWith("mix mode") -> Icons.sparkle to IconTone.Mix
+        t.startsWith("mix mode") -> Icons.mix to IconTone.Mix
         t.startsWith("undid") -> Icons.undo to IconTone.Dark
         t.startsWith("added") || t.startsWith("saved") || t.startsWith("made") ||
             t.startsWith("invited") || t.contains("request sent") || t.contains("cleared") ->
