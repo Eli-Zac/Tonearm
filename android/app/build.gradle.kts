@@ -105,7 +105,8 @@ android {
 androidComponents {
     for (type in listOf("release", "play")) {
         onVariants(selector().withBuildType(type)) {
-            it.packaging.jniLibs.excludes.add("**/x86_64/**")
+            // -Pemulator: a release build for an emulator, the other way round.
+            it.packaging.jniLibs.excludes.add(if (project.hasProperty("emulator")) "**/arm64-v8a/**" else "**/x86_64/**")
         }
     }
     onVariants {
