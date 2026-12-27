@@ -60,6 +60,13 @@ impl Miss {
     }
 }
 
+impl Miss {
+    /// YouTube took the request for a bot's.
+    fn doubted(&self) -> bool {
+        matches!(self, Miss::Unsupported(why) | Miss::Failed(why) if why.contains("not a bot"))
+    }
+}
+
 impl std::fmt::Display for Miss {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -298,8 +305,33 @@ pub fn resolve_for(
         Err(_) if !had_visitor && visitor().is_some() => resolve_once(http, cookie, video_id, want),
         result => result,
     };
+    let result = again_while_doubted(result, cookie.is_some(), std::thread::sleep, || resolve_once(http, cookie, video_id, want));
     if want == Want::Audio {
         crate::play_status::finding(video_id, None);
+    }
+    result
+}
+
+/// How often a song is asked for again, signed out, while YouTube takes the
+/// request for a bot's, and how long to wait before each.
+const DOUBTED_WAITS: [u64; 2] = [400, 1500];
+
+/// Signed out, YouTube refuses some requests at random with "confirm you're
+/// not a bot", and the very same song can play when asked
+/// again. A network it refuses every time gets the refusal in the end.
+fn again_while_doubted<T>(
+    first: Result<T, Miss>,
+    signed_in: bool,
+    wait: impl Fn(std::time::Duration),
+    mut ask: impl FnMut() -> Result<T, Miss>,
+) -> Result<T, Miss> {
+    let mut result = first;
+    for ms in DOUBTED_WAITS {
+        if signed_in || !matches!(&result, Err(miss) if miss.doubted()) {
+            break;
+        }
+        wait(std::time::Duration::from_millis(ms));
+        result = ask();
     }
     result
 }
@@ -872,6 +904,28 @@ mod tests {
         assert!(only_this_song(words("LOGIN_REQUIRED", "Sign in to confirm your age")));
         assert!(!only_this_song(words("LOGIN_REQUIRED", "Sign in to confirm you\u{2019}re not a bot")));
         assert!(!only_this_song(Miss::Network(String::new()).in_words()));
+    }
+
+    #[test]
+    fn a_doubted_song_is_asked_for_again_only_signed_out() {
+        let doubted = || Miss::Unsupported("visionos: LOGIN_REQUIRED: Sign in to confirm you’re not a bot".into());
+        let asked = std::cell::Cell::new(0);
+        let run = |first: Result<(), Miss>, signed_in, plays_at| {
+            asked.set(0);
+            again_while_doubted(first, signed_in, |_| {}, || {
+                asked.set(asked.get() + 1);
+                if asked.get() == plays_at { Ok(()) } else { Err(doubted()) }
+            })
+        };
+        assert!(run(Err(doubted()), false, 2).is_ok());
+        assert_eq!(asked.get(), 2);
+        // Never for good, and it still says it wants a sign in.
+        let gave_up = run(Err(doubted()), false, 99).unwrap_err();
+        assert_eq!(asked.get(), DOUBTED_WAITS.len());
+        assert!(gave_up.in_words().contains("sign in"));
+        assert!(run(Err(doubted()), true, 1).is_err());
+        assert!(run(Err(Miss::Unsupported("UNPLAYABLE".into())), false, 1).is_err());
+        assert_eq!(asked.get(), 0);
     }
 
     #[test]
