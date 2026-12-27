@@ -44,7 +44,7 @@ if (-not $env:TONEARM_CAST_APP) { $env:TONEARM_CAST_APP = '79497171' }
 if (-not $env:TONEARM_ANDROID_TARGET) { $env:TONEARM_ANDROID_TARGET = 'C:\Android\target' }
 $target = $env:TONEARM_ANDROID_TARGET
 
-$abis = if ($Emulator) { @('x86_64') } elseif ($Arm64) { @('arm64-v8a') } else { @('x86_64', 'arm64-v8a') }
+$abis = @(if ($Emulator) { 'x86_64' } elseif ($Arm64) { 'arm64-v8a' } else { 'x86_64', 'arm64-v8a' })
 $flags = $abis | ForEach-Object { '-t', $_ }
 $jni = Join-Path $PSScriptRoot 'app\src\main\jniLibs'
 # Day to day the `fast` profile: optimized, but quick to build. -Release
