@@ -176,8 +176,18 @@ fun LibraryScreen(
     }
     var spotify by remember { mutableStateOf(LibraryStore.spotify) }
     var spotifyError by remember { mutableStateOf<String?>(null) }
+    // Each try to load: Try again, or the phone coming back online, makes
+    // another.
+    var attempt by remember { mutableIntStateOf(0) }
+    val retry = {
+        error = null
+        spotifyError = null
+        attempt++
+    }
+    val online = Connection.online
+    LaunchedEffect(online) { if (online && (error != null || spotifyError != null)) retry() }
     // Read only once its chip is chosen. The core keeps it a few minutes.
-    LaunchedEffect(onSpotify) {
+    LaunchedEffect(onSpotify, attempt) {
         if (!onSpotify) return@LaunchedEffect
         try {
             spotify = withContext(Dispatchers.IO) { core.spotifyLibrary() }.also { LibraryStore.spotify = it }
@@ -186,8 +196,9 @@ fun LibraryScreen(
             spotifyError = e.message ?: "Couldn't load your Spotify library"
         }
     }
-    LaunchedEffect(epoch) {
-        if (LibraryStore.fresh(epoch)) return@LaunchedEffect
+    LaunchedEffect(epoch, attempt) {
+        // Signed out there is no library to read: the banner asks instead.
+        if (!signedIn || LibraryStore.fresh(epoch)) return@LaunchedEffect
         try {
             items = LibraryStore.load(core, epoch)
             error = null
@@ -291,7 +302,14 @@ fun LibraryScreen(
         if (onDownloads) item(contentType = "smart") { SmartDownloadsRow(core, onOpenSettings) }
         when {
             !signedIn && !onSpotify && !onDownloads -> {}
-            failure != null -> item { Message(failure) }
+            failure != null -> item {
+                LoadFailed(
+                    failure,
+                    offline = !online || isNetworkFailure(failure),
+                    onDownloads = { shown = Shown.Downloads },
+                    onRetry = retry,
+                )
+            }
             loaded == null -> items(8) { RowSkeleton(it + 2) }
             rows.isEmpty() -> item {
                 Dim(
