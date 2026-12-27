@@ -8,6 +8,7 @@ fn main() {
     check_centred("../../ui/app.slint");
     check_hover_fades("../../ui/app.slint");
     check_scrollers("../../ui/app.slint");
+    check_song_columns("../../ui/app.slint");
     let config = slint_build::CompilerConfiguration::new().with_style("fluent-dark".into());
     slint_build::compile_with_config("../../ui/app.slint", config).expect("slint build failed");
 }
@@ -257,6 +258,33 @@ fn check_list_edges(path: &str) {
             "scrolling lists placed by hand; take x and width from the Edge global, or mark the line `// own edge`:\n{}",
             wrong.join("\n")
         );
+    }
+}
+
+/// Stops the build when a song's row decides its columns by its own song:
+/// a part of `SongRow`'s line there only `if` its `item` has something, or a
+/// row given `columns` from its item. The columns before one left out move
+/// into its place, out of line with their titles and the other rows. A column
+/// is there for the whole list, and empty where a song has nothing for it.
+fn check_song_columns(path: &str) {
+    let text = std::fs::read_to_string(path).expect("ui/app.slint");
+    let mut wrong = Vec::new();
+    let (mut inside, mut found) = (false, 0);
+    for (i, line) in text.lines().enumerate() {
+        if line.starts_with("component ") {
+            inside = line.starts_with("component SongRow ");
+        }
+        // The line's parts sit two levels in.
+        let part = inside && line.starts_with("        if ");
+        let given = line.trim_start().starts_with("columns: ");
+        found += usize::from(part || given);
+        if (part || given) && line.contains("item.") {
+            wrong.push(format!("  ui/app.slint:{}: {}", i + 1, line.trim()));
+        }
+    }
+    assert!(found > 3, "ui/app.slint: SongRow's columns were not found");
+    if !wrong.is_empty() {
+        panic!("a song's row decides its columns for itself, so they don't line up; ask the list (`columns-of`):\n{}", wrong.join("\n"));
     }
 }
 

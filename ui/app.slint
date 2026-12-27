@@ -1669,10 +1669,30 @@ global Menu {
     }
 }
 
-// A song list's columns that take a share of its width.
+// The columns a song list has after the title. The list decides them, for its
+// titles and every row alike (`AppWindow.columns-of`), never a row by its own
+// song: one without an album then moved the columns before it out of line. The
+// UI crate's build refuses that.
+struct SongColumns {
+    tempo: bool,
+    votes: bool,
+    plays: bool,
+    album: bool,
+    added-by: bool,
+    actions: bool,
+}
+
+// How wide a song list's columns are, for its titles and its rows. The first
+// two are shares of its width.
 global ListColumns {
     // The artist's, in the Compact view.
     out property <float> artist: 0.2;
+    out property <float> album: 0.24;
+    out property <length> gap: 12px;
+    out property <length> tempo: 52px;
+    out property <length> key: 44px;
+    out property <length> votes: 82px;
+    out property <length> added-by: 96px;
     // Plays, on an album and an artist's Popular songs.
     out property <length> plays: 96px;
     // `RowActions`' two buttons, after the length.
@@ -5184,6 +5204,155 @@ component Pop {
 
 enum OverlaySide { below, above, beside }
 
+// The window's own frame, on Windows: src/frame.rs takes the title bar off,
+// and the top bar has minimise, maximise and close at its end. Not `own` on a
+// Mac, which keeps its title bar.
+export global Frame {
+    in property <bool> own;
+    in property <bool> maximised;
+    // The mouse on the maximise button, from Rust: Windows takes it there, to
+    // offer its snap layouts.
+    in property <bool> maximise-over;
+    in property <bool> maximise-down;
+    // The three buttons, each this square and this far apart, clear of the
+    // window's edges and of the page under the bar.
+    out property <length> button: 40px;
+    out property <length> gap: 4px;
+    out property <length> side: 12px;
+    out property <length> top: 12px;
+    out property <length> maximise-right: side + button + gap;
+    // The end of the top bar they take.
+    out property <length> room: own ? side + 3 * button + 2 * gap - 4px : 0px;
+    callback minimise();
+    callback maximise();
+    callback close();
+    // The window goes with the mouse, whose button is down.
+    callback drag();
+    callback menu();
+}
+
+// What the window is moved by, as a title bar: dragged, double clicked to
+// maximise, right clicked for the window's menu. `tapped` is a plain click.
+component BarGrip inherits TouchArea {
+    callback tapped();
+    property <bool> dragged;
+    enabled: Frame.own;
+    moved => {
+        if !root.dragged && root.pressed && (abs(root.mouse-x - root.pressed-x) > 4px || abs(root.mouse-y - root.pressed-y) > 4px) {
+            root.dragged = true;
+            Frame.drag();
+        }
+    }
+    clicked => {
+        if !root.dragged {
+            root.tapped();
+        }
+    }
+    double-clicked => { Frame.maximise(); }
+    pointer-event(event) => {
+        if event.kind == PointerEventKind.down {
+            root.dragged = false;
+        } else if event.kind == PointerEventKind.up && event.button == PointerEventButton.right {
+            Frame.menu();
+        }
+    }
+}
+
+// Minimise, maximise or close, a rounded square as every icon button. Its
+// sign is as Windows draws it, thinner than the app's icons.
+component FrameButton inherits Rectangle {
+    in property <bool> over;
+    in property <bool> down;
+    in property <bool> danger;
+    width: Frame.button;
+    height: Frame.button;
+    border-radius: self.height / 4;
+    background: root.danger ? (root.down ? #c42b1c : root.over ? #e81123 : #e8112300)
+        : root.down ? #ffffff24 : root.over ? #ffffff1c : #ffffff00;
+    animate background { duration: Fade.hover; }
+}
+
+component FrameButtons inherits Rectangle {
+    width: Frame.side + 3 * Frame.button + 2 * Frame.gap;
+    height: 64px;
+    FrameButton {
+        x: 0;
+        y: Frame.top;
+        over: minimise.has-hover;
+        down: minimise.pressed;
+        Rectangle {
+            x: 15px;
+            y: 20px;
+            width: 10px;
+            height: 1px;
+            background: Theme.text;
+        }
+        minimise := TouchArea {
+            accessible-role: button;
+            accessible-label: "Minimise";
+            clicked => { Frame.minimise(); }
+        }
+    }
+    FrameButton {
+        x: Frame.button + Frame.gap;
+        y: Frame.top;
+        over: Frame.maximise-over;
+        down: Frame.maximise-down;
+        accessible-role: button;
+        accessible-label: Frame.maximised ? "Restore" : "Maximise";
+        accessible-action-default => { Frame.maximise(); }
+        if !Frame.maximised: Rectangle {
+            x: 15px;
+            y: 15px;
+            width: 10px;
+            height: 10px;
+            border-width: 1px;
+            border-color: Theme.text;
+        }
+        // Two windows, one behind the other.
+        if Frame.maximised: Path {
+            x: 15px;
+            y: 15px;
+            width: 10px;
+            height: 10px;
+            viewbox-width: 10;
+            viewbox-height: 10;
+            stroke: Theme.text;
+            stroke-width: 1px;
+            commands: "M 0.5 2.5 H 7.5 V 9.5 H 0.5 Z M 2.5 2.5 V 0.5 H 9.5 V 7.5 H 7.5";
+        }
+    }
+    FrameButton {
+        x: 2 * (Frame.button + Frame.gap);
+        y: Frame.top;
+        danger: true;
+        over: close.has-hover;
+        down: close.pressed;
+        Path {
+            x: 15px;
+            y: 15px;
+            width: 10px;
+            height: 10px;
+            viewbox-width: 10;
+            viewbox-height: 10;
+            stroke: Theme.text;
+            stroke-width: 1px;
+            commands: "M 0.2 0.2 L 9.8 9.8 M 9.8 0.2 L 0.2 9.8";
+        }
+    }
+    // Maximised, close takes the screen's corner too, where the mouse is
+    // thrown to without aiming.
+    close := TouchArea {
+        x: 2 * (Frame.button + Frame.gap);
+        y: Frame.maximised ? 0px : Frame.top;
+        width: Frame.button + (Frame.maximised ? Frame.side : 0px);
+        height: Frame.button + (Frame.maximised ? Frame.top : 0px);
+        accessible-role: button;
+        accessible-label: "Close";
+        clicked => { Frame.close(); }
+    }
+}
+
 // A card over the window, framed the same way for every overlay: the page
 // dimmed under it, the card's corners, border and shadow, the title and
 // what it is about on `Edge.overlay-text`, and the content (its children)
@@ -5345,6 +5514,14 @@ component Overlay inherits Rectangle {
                 root.closed();
             }
         }
+    }
+    // Over a dialog's dimmed page the window still moves by its top.
+    if root.open && !root.anchored: BarGrip {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: 64px;
+        tapped => { root.closed(); }
     }
     keys := FocusScope {
         // Otherwise, once it has lost focus, it takes the next press
@@ -6440,6 +6617,12 @@ component PanelTitle inherits LinkText {
     rest-color: Theme.text;
     font-size: 16px;
     font-weight: 700;
+    // A longer one fades out at its end.
+    property <float> fade-from: 1 - 32px / max(33px, self.width);
+    overflow: clip;
+    color: self.preferred-width > root.most + 0.5px
+        ? @linear-gradient(90deg, root.rest-color 0%, root.rest-color root.fade-from * 100%, root.rest-color.transparentize(1) 100%)
+        : root.rest-color;
 }
 
 // Now playing's About the artist: their picture under the card's title,
@@ -7533,16 +7716,11 @@ component SongRow inherits SongSource {
     // A chart: the number column is wider, for the up or down mark.
     in property <bool> wide-number;
     property <length> num-w: root.wide-number ? 46px : 28px;
-    // The album in a column before the length, for playlists on a wide window.
-    in property <bool> show-album;
-    // Plays in a column before the album, on an album and an artist's
-    // Popular songs.
-    in property <bool> show-plays;
+    // Which columns it keeps room for, filled or not.
+    in property <SongColumns> columns;
     // The Compact view: no art, the title alone on its line, and the
     // artist in a column of its own after it.
     in property <bool> dense;
-    // Mix mode: BPM and key columns, and the transition chip under the row.
-    in property <bool> mixing;
     in property <string> bpm;
     in property <string> camelot;
     in property <color> key-color;
@@ -7557,18 +7735,8 @@ component SongRow inherits SongSource {
     callback analyse-now;
     // A suggestion: an Add button where the length would be.
     in property <bool> addable;
-    // Room after the length for `RowActions`, off where the page is too
-    // narrow, and while the order is edited.
-    in property <bool> fit-actions;
     // Its Add to playlist was clicked.
     callback save();
-    // A collaborative playlist's columns, kept on every row so they line up
-    // under their titles: who added it, and the votes while voting is on.
-    in property <bool> added-by-column;
-    in property <bool> vote-column;
-    // Off on a page too narrow for them, as the column titles go.
-    in property <bool> fit-votes: true;
-    in property <bool> fit-added-by: true;
     callback add;
     callback edit-mix;
     // Plays the end of this song into the next, through the transition.
@@ -7669,7 +7837,7 @@ component SongRow inherits SongSource {
         height: root.base;
         padding-left: 8px;
         padding-right: 14px;
-        spacing: 12px;
+        spacing: ListColumns.gap;
         if root.number > 0: Rectangle {
             width: root.num-w;
             // A chart's mark: up green, down red, level a grey dot.
@@ -7796,7 +7964,7 @@ component SongRow inherits SongSource {
                 if item.explicit || item.version != "": SongBadges { item: root.item; }
                 RunLine {
                     text: item.subtitle;
-                    runs: root.show-album ? item.short-runs : item.runs;
+                    runs: root.columns.album ? item.short-runs : item.runs;
                     changed hovered => { root.sub-hot = self.hovered; }
                     open(b) => { root.open(b); }
                     menu => { root.menu(); }
@@ -7809,22 +7977,22 @@ component SongRow inherits SongSource {
             RunLine {
                 height: 18px;
                 text: item.subtitle;
-                runs: root.show-album ? item.short-runs : item.runs;
+                runs: root.columns.album ? item.short-runs : item.runs;
                 changed hovered => { root.sub-hot = self.hovered; }
                 open(b) => { root.open(b); }
                 menu => { root.menu(); }
             }
         }
-        if root.mixing && root.analysis == 0: Text {
-            width: 52px;
+        if root.columns.tempo && root.analysis == 0: Text {
+            width: ListColumns.tempo;
             text: root.bpm;
             color: Theme.dim;
             font-size: 14px;
             vertical-alignment: center;
         }
         // Not known yet: the tempo and key columns say why, as one.
-        if root.mixing && root.analysis != 0: Rectangle {
-            width: 52px + 12px + 44px;
+        if root.columns.tempo && root.analysis != 0: Rectangle {
+            width: ListColumns.tempo + ListColumns.gap + ListColumns.key;
             // Queued or not yet analyzed: hovering offers to do it now. The
             // label and the button take the same room, so nothing moves.
             analyse-area := TouchArea {
@@ -7854,8 +8022,8 @@ component SongRow inherits SongSource {
                 overflow: elide;
             }
         }
-        if root.mixing && root.analysis == 0: VerticalLayout {
-            width: 44px;
+        if root.columns.tempo && root.analysis == 0: VerticalLayout {
+            width: ListColumns.key;
             alignment: center;
             if root.camelot != "": KeyChip {
                 text: root.camelot;
@@ -7864,8 +8032,8 @@ component SongRow inherits SongSource {
         }
         // Its vote while voting is on: up, the count, down. The one cast
         // is lit; pressing it again takes it back.
-        if (root.vote-column || item.can-vote) && root.fit-votes: HorizontalLayout {
-            width: 82px;
+        if root.columns.votes: HorizontalLayout {
+            width: ListColumns.votes;
             spacing: 2px;
             VerticalLayout {
                 alignment: center;
@@ -7907,7 +8075,7 @@ component SongRow inherits SongSource {
                 }
             }
         }
-        if root.show-plays: Text {
+        if root.columns.plays: Text {
             width: ListColumns.plays;
             text: item.plays;
             color: Theme.dim;
@@ -7915,8 +8083,8 @@ component SongRow inherits SongSource {
             vertical-alignment: center;
             overflow: elide;
         }
-        if root.show-album: LinkText {
-            width: root.width * 0.24;
+        if root.columns.album: LinkText {
+            width: root.width * ListColumns.album;
             text: item.album;
             browse: item.album-browse;
             changed hovered => { root.album-hot = self.hovered; }
@@ -7926,8 +8094,8 @@ component SongRow inherits SongSource {
         // Added by: who added it, or who a Blend has it for, as Spotify's
         // column after the album: their faces, each a little over the
         // last. A click says who they are.
-        if (root.added-by-column || item.has-added-by) && root.fit-added-by: VerticalLayout {
-            width: 96px;
+        if root.columns.added-by: VerticalLayout {
+            width: ListColumns.added-by;
             alignment: center;
             if item.has-added-by: Rectangle {
                 height: 24px;
@@ -8009,7 +8177,7 @@ component SongRow inherits SongSource {
             horizontal-alignment: right;
             vertical-alignment: center;
         }
-        if root.fit-actions && !root.editing: VerticalLayout {
+        if root.columns.actions && !root.editing: VerticalLayout {
             width: ListColumns.actions;
             alignment: center;
             if root.song && !root.item.pending: RowActions {
@@ -11004,44 +11172,36 @@ component TrackColumns inherits Rectangle {
     // A chart: the number column is wider, as in SongRow.
     in property <bool> wide-number;
     property <length> num-w: root.wide-number ? 46px : 28px;
-    in property <bool> show-album;
-    in property <bool> show-plays;
-    property <length> plays-w: root.show-plays ? ListColumns.plays + 12px : 0px;
-    in property <bool> mixing;
+    // The same the rows under it have.
+    in property <SongColumns> columns;
+    property <length> plays-w: root.columns.plays ? ListColumns.plays + 12px : 0px;
     // The Compact view: the artist in a column of its own, as SongRow has.
     in property <bool> dense;
     // The list mixes: its order is the mix's, so no title sorts.
     in property <bool> locked;
-    // A collaborative playlist's columns, as SongRow keeps them: its votes
-    // (82px, before the album) and Added by (96px, after it), each with
-    // the row's 12px gap.
-    in property <bool> added-by;
-    in property <bool> voting;
-    property <length> added-w: root.added-by ? 96px + 12px : 0px;
-    property <length> votes-w: root.voting ? 82px + 12px : 0px;
+    property <length> added-w: root.columns.added-by ? ListColumns.added-by + 12px : 0px;
+    property <length> votes-w: root.columns.votes ? ListColumns.votes + 12px : 0px;
     // Edit order: the rows' "was 4" and handle, with their gaps, at the
     // right, and where the other columns end before them.
     in property <bool> editing;
-    // The rows' `RowActions`, in the same place.
-    in property <bool> actions;
-    property <length> right: root.width - (root.editing ? 12px + 56px + 12px + 22px : root.actions ? 12px + ListColumns.actions : 0px);
+    property <length> right: root.width - (root.editing ? 12px + 56px + 12px + 22px : root.columns.actions ? 12px + ListColumns.actions : 0px);
     // Where the BPM and key columns start: before the collaborative ones
     // and the album, or before the download slot and the length.
-    property <length> key-x: root.right - 14px - 40px - 12px - 14px - 12px - (root.show-album ? root.width * 0.24 + 12px : 0px) - root.plays-w - root.votes-w - root.added-w - 44px;
+    property <length> key-x: root.right - 14px - 40px - 12px - 14px - 12px - (root.columns.album ? root.width * ListColumns.album + 12px : 0px) - root.plays-w - root.votes-w - root.added-w - ListColumns.key;
     // The artist's column ends before the tempo, or where the key would.
-    property <length> artist-end: root.mixing ? root.key-x - 12px - 52px - 12px : root.key-x + 44px;
+    property <length> artist-end: root.columns.tempo ? root.key-x - 12px - ListColumns.tempo - 12px : root.key-x + ListColumns.key;
     // The column the list is sorted by: 0 #, 1 title, 2 album, 5 length,
     // 6 artist (the title column's second click pair, or its own column).
     in property <int> sort-column;
     in property <bool> sort-descending;
     callback sort(int);
     property <length> artist-x: root.artist-end - ListColumns.artist * root.width;
-    property <length> bpm-x: root.key-x - 12px - 52px;
-    property <length> votes-x: root.key-x + 44px + 12px;
+    property <length> bpm-x: root.key-x - 12px - ListColumns.tempo;
+    property <length> votes-x: root.key-x + ListColumns.key + 12px;
     // padding, length, the download slot and the gaps between them.
-    property <length> album-x: root.right - 14px - 40px - 12px - 14px - 12px - root.added-w - root.width * 0.24;
-    property <length> added-x: root.right - 14px - 40px - 12px - 14px - 12px - 96px;
-    property <length> plays-x: root.album-x - root.plays-w + (root.show-album ? 0px : root.width * 0.24);
+    property <length> album-x: root.right - 14px - 40px - 12px - 14px - 12px - root.added-w - root.width * ListColumns.album;
+    property <length> added-x: root.right - 14px - 40px - 12px - 14px - 12px - ListColumns.added-by;
+    property <length> plays-x: root.album-x - root.plays-w + (root.columns.album ? 0px : root.width * ListColumns.album);
     property <length> length-x: root.right - 14px - 40px;
     pure function order(column: int) -> int {
         return root.sort-column == column ? (root.sort-descending ? 2 : 1) : 0;
@@ -11051,12 +11211,12 @@ component TrackColumns inherits Rectangle {
     // column after the title.
     property <bool> hot: area.has-hover && !Scroll.active;
     if root.hot && root.dense: ColumnRule { x: root.artist-x - 6px; }
-    if root.hot && root.mixing: ColumnRule { x: root.bpm-x - 6px; }
-    if root.hot && root.mixing: ColumnRule { x: root.key-x - 6px; }
-    if root.hot && root.voting: ColumnRule { x: root.votes-x - 6px; }
-    if root.hot && root.show-plays: ColumnRule { x: root.plays-x - 6px; }
-    if root.hot && root.show-album: ColumnRule { x: root.album-x - 6px; }
-    if root.hot && root.added-by: ColumnRule { x: root.added-x - 6px; }
+    if root.hot && root.columns.tempo: ColumnRule { x: root.bpm-x - 6px; }
+    if root.hot && root.columns.tempo: ColumnRule { x: root.key-x - 6px; }
+    if root.hot && root.columns.votes: ColumnRule { x: root.votes-x - 6px; }
+    if root.hot && root.columns.plays: ColumnRule { x: root.plays-x - 6px; }
+    if root.hot && root.columns.album: ColumnRule { x: root.album-x - 6px; }
+    if root.hot && root.columns.added-by: ColumnRule { x: root.added-x - 6px; }
     if root.hot: ColumnRule { x: root.length-x - 6px; }
     // Holds the titles, so it keeps the mouse while they have it.
     area := TouchArea {
@@ -11090,35 +11250,35 @@ component TrackColumns inherits Rectangle {
             clicked => { root.sort(6); }
         }
         // Shown only while the list mixes, when it can't be sorted.
-        if root.mixing: ColumnTitle {
+        if root.columns.tempo: ColumnTitle {
             x: root.bpm-x;
-            width: 52px;
+            width: ListColumns.tempo;
             height: parent.height;
             text: "BPM";
             locked: true;
         }
-        if root.mixing: ColumnTitle {
+        if root.columns.tempo: ColumnTitle {
             x: root.key-x;
-            width: 44px;
+            width: ListColumns.key;
             height: parent.height;
             text: "Key";
             locked: true;
         }
-        if root.voting: ColumnTitle {
+        if root.columns.votes: ColumnTitle {
             x: root.votes-x;
-            width: 82px;
+            width: ListColumns.votes;
             height: parent.height;
             text: "Votes";
             centred: true;
         }
-        if root.show-plays: ColumnTitle {
+        if root.columns.plays: ColumnTitle {
             x: root.plays-x;
             width: ListColumns.plays;
             height: parent.height;
             text: "Plays";
             locked: true;
         }
-        if root.show-album: ColumnTitle {
+        if root.columns.album: ColumnTitle {
             x: root.album-x;
             width: 160px;
             height: parent.height;
@@ -11127,9 +11287,9 @@ component TrackColumns inherits Rectangle {
             order: root.order(2);
             clicked => { root.sort(2); }
         }
-        if root.added-by: ColumnTitle {
+        if root.columns.added-by: ColumnTitle {
             x: root.added-x;
-            width: 96px;
+            width: ListColumns.added-by;
             height: parent.height;
             text: "Added by";
         }
@@ -14848,6 +15008,9 @@ export component AppWindow inherits Window {
     // the hide button fades in (second); unhovered, the button fades out
     // before the heading slides back, so the heading never runs over it.
     animate np-head-t { duration: 260ms; easing: ease-in-out; }
+    property <length> np-head-x: 20px + 32px * min(1, np-head-t * 2);
+    // Clear of More and Expand at the other end too, which show with it.
+    property <length> np-head-most: panel-width - np-head-x - 20px - 76px * min(1, np-head-t * 2);
     property <float> peek-t: rail-hovered && panel == 0 ? 1 : 0;
     animate peek-t { duration: 200ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
     // How much of the panel shows: the rail, the peek, or all of it.
@@ -14859,7 +15022,7 @@ export component AppWindow inherits Window {
     // halfway through the slide.
     property <length> settled-width: root.width - side - gap * 4 - (panel != 0 ? panel-width : rail);
     // The search box lives at window level; the header keeps a gap for it.
-    property <length> search-width: min(480px, max(220px, root.width - 440px));
+    property <length> search-width: min(480px, max(220px, min(root.width - 440px, root.width - gap * 2 - 360px - Frame.room)));
     // Narrow windows get a smaller hero.
     property <bool> compact: settled-width < 700px;
     // A song row's columns, each shown only while the title keeps 200 px:
@@ -14867,20 +15030,32 @@ export component AppWindow inherits Window {
     // Beside the title: the number, art, length, download slot and gaps.
     property <bool> fit-actions: settled-width - 100px - 92px - 200px >= 12px + ListColumns.actions;
     property <length> column-room: settled-width - 100px - 92px - 200px - (fit-actions ? 12px + ListColumns.actions : 0px);
-    property <length> votes-w: header.voting ? 94px : 0px;
-    property <length> mixing-w: header.mixing ? 120px : 0px;
-    property <length> added-w: header.collaborative || header.people ? 108px : 0px;
+    property <length> votes-w: header.voting ? ListColumns.votes + ListColumns.gap : 0px;
+    property <length> mixing-w: header.mixing ? ListColumns.tempo + ListColumns.key + 2 * ListColumns.gap : 0px;
+    property <length> added-w: header.collaborative || header.people ? ListColumns.added-by + ListColumns.gap : 0px;
     property <bool> fit-votes: column-room >= votes-w;
     property <bool> fit-mixing: column-room >= votes-w + mixing-w;
     property <bool> fit-added-by: column-room >= votes-w + mixing-w + added-w;
-    // Playlists show the album in its own column when there is room.
-    property <bool> show-album: settled-width >= 760px
-        && column-room >= votes-w + mixing-w + (fit-added-by ? added-w : 0px) + settled-width * 0.24 + 12px;
+    // Playlists show the album in its own column when there is room, and any
+    // of their songs has one.
+    property <bool> show-album: list-albums && settled-width >= 760px
+        && column-room >= votes-w + mixing-w + (fit-added-by ? added-w : 0px) + settled-width * ListColumns.album + ListColumns.gap;
     // Plays in their own column, before the album's, when there is room:
     // a row beside the artist's column has that much less.
     property <length> plays-need: votes-w + mixing-w + (fit-added-by ? added-w : 0px)
-        + (show-album ? settled-width * 0.24 + 12px : 0px) + ListColumns.plays + 12px;
+        + (show-album ? settled-width * ListColumns.album + ListColumns.gap : 0px) + ListColumns.plays + 12px;
     property <bool> show-plays: list-plays && settled-width >= 760px && column-room >= plays-need;
+    // The columns of a list of this style, with so much of its width taken.
+    pure function columns-of(style: int, taken: length) -> SongColumns {
+        return {
+            tempo: style >= 2 && header.mixing && fit-mixing,
+            votes: header.voting && fit-votes,
+            plays: style >= 1 && show-plays && column-room - taken >= plays-need,
+            album: style >= 2 && show-album,
+            added-by: (header.collaborative || header.people) && fit-added-by,
+            actions: fit-actions,
+        };
+    }
     // A banner page pulled down past its top (see the page list).
     property <bool> banner-lifted: page-pull > 0 && rows.length > 0 && rows[0].kind == 4 && header.banner && header.has-art;
     property <length> hero-height: Hero.height(header, compact);
@@ -15002,6 +15177,8 @@ export component AppWindow inherits Window {
     in property <int> aside-row: -1;
     // A row on the page has its plays in a column of their own.
     in property <bool> list-plays;
+    // Any of the list's songs has an album to show in its column.
+    in property <bool> list-albums;
     in property <int> aside-rows;
     in property <length> aside-beside;
     // Scrolls the page list to a row: Rust sets the row, then counts the ask.
@@ -15258,6 +15435,14 @@ export component AppWindow inherits Window {
 
     // The page is scrolled to its top: a newer copy of it may take its place.
     out property <bool> page-at-top: true;
+
+    // The bar's empty parts, under everything on it.
+    BarGrip {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: top-bar;
+    }
 
     // Every island has a fixed place. Nothing here feeds the window's own
     // size, so opening a panel never resizes the window.
@@ -15847,19 +16032,9 @@ export component AppWindow inherits Window {
                                     wide-number: root.chart;
                                     number: row.number;
                                     show-art: row.style != 1 && !self.dense;
-                                    // A song with no album lets its title take the
-                                    // room, except beside the tempo and key, which
-                                    // stand before the album and would move right.
-                                    show-album: row.style >= 2 && root.show-album && (row.item.album != "" || root.header.mixing);
-                                    show-plays: row.style >= 1 && root.show-plays && root.column-room - parent.column-room >= root.plays-need;
-                                    mixing: root.header.mixing && row.style >= 2 && root.fit-mixing;
+                                    columns: root.columns-of(row.style, parent.column-room);
                                     addable: row.style == 3;
-                                    fit-actions: root.fit-actions;
                                     save => { root.save-item(row.item.id); }
-                                    added-by-column: root.header.collaborative || root.header.people;
-                                    vote-column: root.header.voting;
-                                    fit-votes: root.fit-votes;
-                                    fit-added-by: root.fit-added-by;
                                     add => { root.recommend-add(row.item.id); }
                                     bpm: row.bpm;
                                     camelot: row.camelot;
@@ -16156,16 +16331,11 @@ export component AppWindow inherits Window {
                                     x: Edge.page - Edge.row;
                                     width: parent.width - 2 * (Edge.page - Edge.row);
                                     show-art: row.style == 2 && !root.list-dense;
-                                    show-album: row.style == 2 && root.show-album;
-                                    show-plays: row.style >= 1 && root.show-plays;
-                                    mixing: root.header.mixing && root.fit-mixing;
-                                    added-by: (root.header.collaborative || root.header.people) && root.fit-added-by;
-                                    voting: root.header.voting && root.fit-votes;
+                                    columns: root.columns-of(row.style, 0px);
                                     sort-column: root.sort-column;
                                     sort-descending: root.sort-descending;
                                     dense: root.list-dense;
                                     editing: root.ro-open;
-                                    actions: root.fit-actions;
                                     locked: root.header.mixing;
                                     sort(c) => { root.sort-by(c); }
                                 }
@@ -16303,16 +16473,11 @@ export component AppWindow inherits Window {
                             y: 2px;
                             width: parent.width - 32px;
                             show-art: page-box.columns == 2 && !root.list-dense;
-                            show-album: page-box.columns == 2 && root.show-album;
-                            show-plays: root.show-plays;
-                            mixing: root.header.mixing && root.fit-mixing;
-                            added-by: (root.header.collaborative || root.header.people) && root.fit-added-by;
-                            voting: root.header.voting && root.fit-votes;
+                            columns: root.columns-of(page-box.columns, 0px);
                             sort-column: root.sort-column;
                             sort-descending: root.sort-descending;
                             dense: root.list-dense;
                             editing: root.ro-open;
-                            actions: root.fit-actions;
                             locked: root.header.mixing;
                             sort(c) => { root.sort-by(c); }
                         }
@@ -19671,12 +19836,12 @@ export component AppWindow inherits Window {
         // Drawn over the cover, so it comes after it. Moves over for the hide
         // button while the panel is hovered.
         if root.sheet-t < 1: PanelTitle {
-            x: 20px + 32px * min(1, root.np-head-t * 2);
+            x: root.np-head-x;
             y: 14px;
             opacity: root.expand-t > 0 ? 0 : 1;
             text: Now.from-name != "" ? Now.from-name : "Now playing";
             browse: Now.from-page;
-            most: root.panel-width - self.x - 20px;
+            most: root.np-head-most;
             open(b) => { root.open-browse(b); }
         }
         // Hides Now playing, back to the rail. Only while the panel is
@@ -22059,11 +22224,11 @@ export component AppWindow inherits Window {
         }
         // The panel's heading and Add to playlist fade as it leaves.
         PanelTitle {
-            x: root.panel-x + 20px + 32px * min(1, root.np-head-t * 2);
+            x: root.panel-x + root.np-head-x;
             y: top-bar + 14px;
             opacity: 1 - parent.t;
             text: Now.from-name != "" ? Now.from-name : "Now playing";
-            most: root.panel-width - 52px;
+            most: root.np-head-most;
         }
         Rectangle {
             x: root.panel-x + panel-width - 52px;
@@ -23967,7 +24132,7 @@ export component AppWindow inherits Window {
     // The account, at the right of the top bar as Spotify has it: the
     // picture in a dark ring, or a person until there is one.
     Rectangle {
-        x: root.width - gap - 6px - self.width;
+        x: root.width - gap - 6px - Frame.room - self.width;
         y: (top-bar - self.height) / 2;
         width: 48px;
         height: 48px;
@@ -24005,7 +24170,7 @@ export component AppWindow inherits Window {
     // Settings, an icon beside the account, as the side menu no longer
     // lists it.
     Rectangle {
-        x: root.width - gap - 6px - 48px - 8px - self.width;
+        x: root.width - gap - 6px - Frame.room - 48px - 8px - self.width;
         y: (top-bar - self.height) / 2;
         width: 40px;
         height: 40px;
@@ -24038,7 +24203,7 @@ export component AppWindow inherits Window {
     // Friend activity, beside Settings, as Spotify keeps it at the top. A
     // red dot while a friend request waits.
     Rectangle {
-        x: root.width - gap - 6px - 48px - 8px - 40px - 4px - self.width;
+        x: root.width - gap - 6px - Frame.room - 48px - 8px - 40px - 4px - self.width;
         y: (top-bar - self.height) / 2;
         width: 40px;
         height: 40px;
@@ -24074,7 +24239,8 @@ export component AppWindow inherits Window {
     }
 
     search := SearchBox {
-        x: (root.width - root.search-width) / 2 + 26px;
+        // In the middle, or left of there where the buttons need the room.
+        x: min((root.width - root.search-width) / 2 + 26px, root.width - gap - 162px - Frame.room - root.search-width);
         y: (top-bar - 48px) / 2;
         // It stays over expanded Now playing too. A search puts that back.
         width: root.search-width;
@@ -25420,6 +25586,12 @@ export component AppWindow inherits Window {
         background: Theme.bg;
         // Nothing under it takes a click or a scroll.
         TouchArea { }
+        BarGrip {
+            x: 0;
+            y: 0;
+            width: root.width;
+            height: root.top-bar;
+        }
         HorizontalLayout {
             // The steps, as Settings lists its pages.
             Rectangle {
@@ -26355,6 +26527,13 @@ export component AppWindow inherits Window {
                 }
             }
         }
+    }
+
+    // Over everything, dialogs too, as a title bar's are. A fullscreen video
+    // has none.
+    if Frame.own && !root.video-full: FrameButtons {
+        x: root.width - self.width;
+        y: 0;
     }
 }
 

@@ -53,6 +53,8 @@ mod sign_in;
 mod single;
 mod song_drag;
 #[cfg(windows)]
+mod frame;
+#[cfg(windows)]
 mod fullscreen;
 mod full_screen;
 #[cfg(windows)]
@@ -2002,6 +2004,7 @@ impl App {
         self.ui.set_list_dense(false);
         self.ui.set_aside_row(-1);
         self.ui.set_list_plays(false);
+        self.ui.set_list_albums(false);
         self.ui.set_artist_aside(ArtistAside::default());
         // The last album's moving cover stops with its page.
         self.page_motion.borrow_mut().take();
@@ -3689,6 +3692,9 @@ impl App {
                         data.runs = ModelRc::new(VecModel::from(runs));
                         data.short_runs = ModelRc::new(VecModel::from(short));
                         self.ui.set_list_plays(true);
+                    }
+                    if style >= 2 && !data.album.is_empty() {
+                        self.ui.set_list_albums(true);
                     }
                     // On an album every track is by the album's artist.
                     // Saying so on each row is noise, so only other artists show.
@@ -8696,6 +8702,7 @@ impl App {
         if self.attached.get() {
             return;
         }
+        frame::attach(&self.ui);
         placement::restore(self.ui.window());
         let attached = taskbar::attach(self.ui.window(), |action| {
             on_ui(move |app| match action {
@@ -11774,6 +11781,7 @@ translate: Cell::new(load_translate()),
         let ui = app.ui.as_weak();
         slint::Timer::single_shot(Duration::ZERO, move || {
             if let Some(ui) = ui.upgrade() {
+                frame::attach(&ui);
                 placement::restore(ui.window());
             }
         });
