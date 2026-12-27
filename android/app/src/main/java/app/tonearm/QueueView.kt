@@ -307,22 +307,18 @@ private fun QueuePane(core: Core, party: PartyUi, onAsk: (PartyAsk?) -> Unit, on
             ) {
                 // LEAD counts these two.
                 item(key = "now-label") {
-                    Row(Modifier.fillMaxWidth().padding(horizontal = SIDE), verticalAlignment = Alignment.CenterVertically) {
+                    // Room for a button, there or not, so the list stays where it is.
+                    Row(Modifier.fillMaxWidth().padding(horizontal = SIDE).height(34.dp), verticalAlignment = Alignment.CenterVertically) {
                         SectionLabel("Now playing")
                         Spacer(Modifier.weight(1f))
                         votes?.takeIf { it.skip.isNotEmpty() }?.let { v ->
-                            // The heading's own height, so the list stays where it is.
-                            Box(Modifier.height(28.dp).wrapContentHeight(unbounded = true)) {
-                                PillButton("Vote to skip • ${v.skip}", primary = v.skipMine, small = true) { vote(songs[index].videoId, true) }
-                            }
+                            PillButton("Vote to skip • ${v.skip}", primary = v.skipMine, small = true, modifier = Modifier.padding(bottom = 4.dp)) { vote(songs[index].videoId, true) }
                         }
                         // Never in a Party, so never beside the vote.
                         if (putBack) {
-                            Box(Modifier.height(28.dp).wrapContentHeight(unbounded = true)) {
-                                PillButton("Put my queue back", small = true) {
-                                    putBack = false
-                                    scope.launch(Dispatchers.IO) { core.putQueueBack() }
-                                }
+                            PillButton("Restore queue", small = true, modifier = Modifier.padding(bottom = 4.dp)) {
+                                putBack = false
+                                scope.launch(Dispatchers.IO) { core.putQueueBack() }
                             }
                         }
                     }

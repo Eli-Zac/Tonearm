@@ -1,4 +1,4 @@
-//! Put my queue back, after a play replaced it (`tonearm_core::put_back`).
+//! Restore queue, after a play replaced it (`tonearm_core::put_back`).
 
 use crate::mix::Held;
 use crate::playing_from::PlayingFrom;
@@ -35,7 +35,7 @@ impl Tonearm {
         NOTE.lock().unwrap().take().is_some_and(|at| at.elapsed() < NEWS)
     }
 
-    /// Whether Put my queue back shows.
+    /// Whether Restore queue shows.
     pub fn can_put_queue_back(&self) -> bool {
         self.put_back.lock().unwrap().offered(Instant::now()) && party::ticket().is_none() && self.remote_view().is_none()
     }

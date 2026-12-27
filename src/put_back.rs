@@ -1,4 +1,4 @@
-//! Put my queue back, after a play replaced it (`tonearm_core::put_back`).
+//! Restore queue, after a play replaced it (`tonearm_core::put_back`).
 
 use crate::mixing::Held;
 use crate::party::Own;
@@ -42,7 +42,7 @@ impl App {
         }
     }
 
-    /// Whether Put my queue back shows.
+    /// Whether Restore queue shows.
     fn can_put_back(&self) -> bool {
         self.put_back.borrow_mut().offered(Instant::now()) && self.party.borrow().is_none() && !self.connect_showing()
     }
