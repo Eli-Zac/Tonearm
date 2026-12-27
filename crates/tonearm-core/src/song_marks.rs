@@ -88,8 +88,8 @@ fn is_remix(note: &[&str], bracketed: bool) -> bool {
     // The song made slower or faster by someone else, or into another.
     let says = |phrase: &[&str]| note.windows(phrase.len()).any(|w| w == phrase);
     const WORDS: [&str; 7] = ["slowed", "nightcore", "mashup", "bootleg", "refix", "refixed", "choppednotslopped"];
-    const PHRASES: [&[&str]; 5] =
-        [&["sped", "up"], &["speed", "up"], &["chopped", "screwed"], &["chopped", "and", "screwed"], &["chopped", "not", "slopped"]];
+    const PHRASES: [&[&str]; 6] =
+        [&["mash", "up"], &["sped", "up"], &["speed", "up"], &["chopped", "screwed"], &["chopped", "and", "screwed"], &["chopped", "not", "slopped"]];
     if WORDS.iter().any(|w| note.contains(w)) || PHRASES.iter().any(|p| says(p)) {
         return true;
     }
@@ -179,6 +179,7 @@ mod tests {
             "Sweater Weather (Sped Up)",
             "Nightcore - Angel With A Shotgun",
             "Bad Guy x Blue (Mashup)",
+            "Too many nights + Ransom (Mash-up)",
             "Hide and Seek (Fred Falke Edit)",
             "Glue (DJ Seinfeld Flip)",
             "Too Many Nights (ChoppedNotSlopped) (feat. Don Toliver)",

@@ -19568,8 +19568,11 @@ export component AppWindow inherits Window {
                     changed loading => { self.slides = true; self.settle(); }
                     property <float> shown: self.open ? 1 : 0;
                     animate shown { duration: self.slides ? 320ms : 0ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+                    // As the lyrics view's: bones and lines fade into each other.
+                    property <float> swap: root.lyrics-leaving ? 0 : 1;
+                    animate swap { duration: 300ms; easing: ease-in-out; }
                     height: 166px * self.shown;
-                    opacity: self.shown;
+                    opacity: self.shown * self.swap;
                     clip: true;
                     for k in (self.loading && self.open ? 4 : 0): Bone {
                         x: 0;
@@ -22437,7 +22440,8 @@ export component AppWindow inherits Window {
             alignment: start;
             padding-top: 8px;
             padding-bottom: 160px;
-            // One song's lyrics fade out, then the next's fade in.
+            // One song's lyrics, or the skeleton, fade out, then the next's
+            // fade in.
             property <float> shown: root.lyrics-leaving ? 0 : 1;
             animate shown { duration: 300ms; easing: ease-in-out; }
             opacity: self.shown;

@@ -7955,15 +7955,10 @@ impl App {
         }
         // The last song's lyrics fade out where they stand before the next
         // song's come in, as the phone's do.
-        if self.ui.get_lyrics_state() == 2 {
+        // One skipped while something fades starts the fade's wait again.
+        if self.ui.get_lyrics_state() == 2 || self.ui.get_lyrics_leaving() {
             self.lyrics_clock.stop();
-            self.ui.set_lyrics_leaving(true);
-            let app = Rc::downgrade(self);
-            Timer::single_shot(LYRICS_SWAP, move || {
-                if let Some(app) = app.upgrade() {
-                    app.lyrics_left(generation);
-                }
-            });
+            self.lyrics_leave(generation);
         } else {
             self.clear_lyrics();
         }
@@ -8071,8 +8066,14 @@ impl App {
         self.ui.set_lyrics_synced(false);
     }
 
-    /// The last song's lyrics have faded out: the song's come in, or wait
-    /// for them.
+    /// Fades out what the lyrics' place shows, for the song's to fade in.
+    fn lyrics_leave(&self, generation: u64) {
+        self.ui.set_lyrics_leaving(true);
+        Timer::single_shot(LYRICS_SWAP, move || on_ui(move |app| app.lyrics_left(generation)));
+    }
+
+    /// The last song's lyrics, or the skeleton, have faded out: the song's
+    /// come in, or wait for them.
     fn lyrics_left(&self, generation: u64) {
         let waiting = {
             let mut state = self.lyrics.borrow_mut();
@@ -8084,18 +8085,34 @@ impl App {
         self.ui.set_lyrics_leaving(false);
         self.clear_lyrics();
         if let Some(found) = waiting {
-            self.show_lyrics(generation, found);
+            self.put_lyrics(generation, found);
             self.translate_lyrics();
         }
     }
 
     fn show_lyrics(&self, generation: u64, found: Option<lyrics::Lyrics>) {
+        {
+            let mut state = self.lyrics.borrow_mut();
+            if state.generation != generation {
+                return;
+            }
+            let leaving = self.ui.get_lyrics_leaving();
+            // The skeleton fades out first, as the last song's lyrics do.
+            if leaving || self.ui.get_lyrics_state() == 1 {
+                state.waiting = Some(found);
+                drop(state);
+                if !leaving {
+                    self.lyrics_leave(generation);
+                }
+                return;
+            }
+        }
+        self.put_lyrics(generation, found);
+    }
+
+    fn put_lyrics(&self, generation: u64, found: Option<lyrics::Lyrics>) {
         let mut state = self.lyrics.borrow_mut();
         if state.generation != generation {
-            return;
-        }
-        if self.ui.get_lyrics_leaving() {
-            state.waiting = Some(found);
             return;
         }
         let Some(found) = found.filter(|l| !l.lines.is_empty()) else {
