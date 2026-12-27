@@ -7158,28 +7158,22 @@ component StatList inherits VerticalLayout {
     }
 }
 
-// The round tick at a row's end or start: empty until it is on.
+// The round tick at a row's end or start: an empty ring until it is on, then
+// the same tick as `SaveMark`'s. As wide as the ring itself, so that it is
+// the ring which meets a row's edge.
 component Tick inherits Rectangle {
     in property <bool> on;
-    width: 24px;
-    height: 24px;
-    border-radius: 12px;
-    border-width: root.on ? 0px : 1.5px;
-    border-color: Theme.dim;
-    background: root.on ? Theme.accent : transparent;
-    animate background { duration: Fade.hover; }
-    if root.on: Path {
-        x: 6px;
-        y: 6px;
-        width: 12px;
-        height: 12px;
-        viewbox-width: 10;
-        viewbox-height: 10;
-        commands: "M 1.5 5.2 L 4 7.6 L 8.6 2.6";
-        fill: transparent;
-        stroke: #ffffff;
-        stroke-width: 1.8px;
-        stroke-line-cap: round;
+    width: IconSize.nav * 0.8125;
+    height: self.width;
+    Icon {
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        width: IconSize.nav;
+        height: IconSize.nav;
+        text: root.on ? Icons.check-circle : Icons.circle;
+        fill: root.on;
+        role: IconRole.nav;
+        tone: root.on ? IconTone.on : IconTone.idle;
     }
 }
 
