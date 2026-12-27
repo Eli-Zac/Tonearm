@@ -989,6 +989,9 @@ struct App {
     /// switch goes back to audio: songs that follow play as their music
     /// video, where a sure one is found, so the video carries on.
     video_mode: Cell<bool>,
+    /// The songs `video_mode` put a music video in the place of, by the
+    /// video's id, to put back if the mode ends before the video plays.
+    video_swaps: RefCell<HashMap<String, Item>>,
     /// While a Party guest or a Tonearm Connect remote: the other device's
     /// time into the song, whether it plays, and when that was read, for a
     /// music video to keep to. Set each tick; None otherwise.
@@ -5312,6 +5315,13 @@ impl App {
         if !innertube::wide_art(&item) {
             return self.swap_for_video(index, item, then);
         }
+        if !self.videos_follow() {
+            let song = self.video_swaps.borrow_mut().remove(&video_id);
+            if let Some(song) = song {
+                self.put_song_in(index, &video_id, song);
+                return false;
+            }
+        }
         if offline::is_kept(&video_id) {
             return false;
         }
@@ -5339,6 +5349,23 @@ impl App {
         true
     }
 
+    /// Whether songs that follow play as their music video. Full screen video
+    /// carries on as video whatever the video mode says: it was chosen by
+    /// being there, even when a song was picked meanwhile.
+    fn videos_follow(&self) -> bool {
+        self.video_mode.get() || self.ui.get_video_full()
+    }
+
+    /// Puts `video` in the place of `song` at `index`, to be undone if the
+    /// video mode ends before it plays.
+    fn put_video_in(self: &Rc<Self>, index: usize, song: Item, video: Item) {
+        let Some(song_id) = song.video_id.clone() else { return };
+        if let Some(video_id) = video.video_id.clone() {
+            self.video_swaps.borrow_mut().insert(video_id, song);
+        }
+        self.put_song_in(index, &song_id, video);
+    }
+
     /// In video mode, puts a song's music video in its place at `index` as
     /// `swap_for_song` puts a song in a video's: at once when known, else
     /// looked up on a worker with `then` run after. True only while it looks.
@@ -5346,17 +5373,15 @@ impl App {
         let Some(song_id) = item.video_id.clone() else { return false };
         tonearm_core::song_version::set_metered(music_video::metered());
         // Downloaded songs play as they are, with no network; one only
-        // cached ahead still swaps. Full screen video carries on as video
-        // whatever the Music videos setting and the video mode say: it was
-        // chosen by being there, even when a song was picked meanwhile.
-        let full = self.ui.get_video_full();
-        let shown = tonearm_core::song_version::videos_show() || full;
-        if !(self.video_mode.get() || full) || !shown || offline::is_kept(&song_id) {
+        // cached ahead still swaps. Full screen video goes over the Music
+        // videos setting too.
+        let shown = tonearm_core::song_version::videos_show() || self.ui.get_video_full();
+        if !self.videos_follow() || !shown || offline::is_kept(&song_id) {
             return false;
         }
         if let Some(known) = tonearm_core::song_version::known_counterpart(&item) {
             if let Some(video) = known {
-                self.put_song_in(index, &song_id, video);
+                self.put_video_in(index, item, video);
             }
             return false;
         }
@@ -5364,8 +5389,9 @@ impl App {
         self.api.run(move || {
             let found = tonearm_core::song_version::counterpart(&client, &item);
             on_ui(move |app| {
-                if let Some(video) = found {
-                    app.put_song_in(index, &song_id, video);
+                // Switched back to audio while it looked: it stays the song.
+                if let Some(video) = found.filter(|_| app.videos_follow()) {
+                    app.put_video_in(index, item, video);
                 }
                 then(app);
             });
@@ -7555,6 +7581,10 @@ impl App {
         self.ui.set_video_full(full);
         if !full {
             self.hide_pointer(false);
+            // The next song may have been got ready as its video.
+            if !self.videos_follow() {
+                self.prefetch_next();
+            }
         }
         #[cfg(windows)]
         {
@@ -11079,6 +11109,7 @@ fn main() -> Result<(), slint::PlatformError> {
         latest_pick: Arc::new(AtomicU64::new(0)),
         artist_about: RefCell::default(),
         video_mode: Cell::new(false),
+        video_swaps: RefCell::default(),
         remote_time: Arc::new(Mutex::new(None)),
         page_motion: RefCell::new(None),
         cover_choices: Cell::new(load_cover_choices()),

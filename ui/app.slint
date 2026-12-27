@@ -2300,7 +2300,7 @@ component SongGap inherits DropArea {
 }
 
 // Lies over a list, which scrolls while a song is dragged near its top or
-// bottom.
+// bottom, or on past it, as over the player bar.
 component DragScroll inherits Rectangle {
     in-out property <length> scroll;
     in property <length> view;
@@ -2308,7 +2308,14 @@ component DragScroll inherits Rectangle {
     property <length> edge: 48px;
     property <length> across: Pointer.x - self.absolute-position.x;
     property <length> down: Pointer.y - self.absolute-position.y;
-    property <int> pull: !SongDrag.on || root.across < 0 || root.across > self.width || root.down < 0 || root.down > self.height ? 0
+    property <bool> beside: SongDrag.on && root.across >= 0 && root.across <= self.width;
+    property <bool> inside: root.beside && root.down >= 0 && root.down <= self.height;
+    // Dragged over the list and not off its side since: a song only passing
+    // above or under the list on its way elsewhere doesn't scroll it.
+    property <bool> aimed;
+    changed inside => { if root.inside { root.aimed = true; } }
+    changed beside => { if !root.beside { root.aimed = false; } }
+    property <int> pull: !root.beside || (!root.inside && !root.aimed) ? 0
         : root.down < root.edge ? -1
         : root.down > self.height - root.edge ? 1 : 0;
     Timer {
@@ -12031,6 +12038,24 @@ component Bar inherits Rectangle {
     }
 }
 
+// What a row of the side menu wears while its page is the one open.
+component SideLit inherits Rectangle {
+    in property <bool> lit;
+    border-radius: 10px;
+    background: root.lit ? #ffffff18 : transparent;
+    animate background { duration: Fade.hover; }
+    Rectangle {
+        x: 0;
+        y: (root.height - self.height) / 2;
+        width: 3px;
+        height: round(root.height * 0.43 / 2px) * 2px;
+        border-radius: 2px;
+        background: Theme.accent;
+        opacity: root.lit ? 1 : 0;
+        animate opacity { duration: 150ms; }
+    }
+}
+
 component NavItem inherits Rectangle {
     in property <string> icon;
     in property <string> label;
@@ -12047,8 +12072,9 @@ component NavItem inherits Rectangle {
     height: 42px;
     clip: true;
     border-radius: 10px;
-    background: selected ? #ffffff18 : (touch.has-hover && !Scroll.active) ? Theme.hover : transparent;
+    background: !selected && touch.has-hover && !Scroll.active ? Theme.hover : transparent;
     animate background { duration: Fade.hover; }
+    SideLit { lit: root.selected; }
     TipSource {
         tip: root.collapsed ? root.label : "";
         // Above or under would cover the next item in the menu.
@@ -12059,16 +12085,6 @@ component NavItem inherits Rectangle {
     touch := TouchArea {
         mouse-cursor: Scroll.active ? default : pointer;
         clicked => { root.clicked(); }
-    }
-    Rectangle {
-        x: 0;
-        y: 12px;
-        width: 3px;
-        height: 18px;
-        border-radius: 2px;
-        background: Theme.accent;
-        opacity: selected ? 1 : 0;
-        animate opacity { duration: 150ms; }
     }
     // On the centre line of Quick access's covers, so folding the menu
     // leaves it where it is.
@@ -15267,6 +15283,18 @@ export component AppWindow inherits Window {
                             width: 2px;
                             height: 64px;
                             background: Theme.line;
+                        }
+                        // Under the pins, the one whose page is open is lit. In
+                        // a closed folder that is the folder's own row.
+                        for entry[i] in root.pinned: SideLit {
+                            property <int> slot: root.pinned-kinds[i].slot;
+                            lit: root.nav < 0 && entry.key != "" && entry.key == Now.page && self.slot != pin-drag.from;
+                            visible: self.lit;
+                            x: root.menu-collapsed ? SideMenu.snug : 0;
+                            y: self.slot * 64px;
+                            animate y { duration: root.pins-folding ? 260ms : 0ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+                            width: pinned-view.width - 2 * self.x;
+                            height: SideMenu.pin;
                         }
                         for entry[i] in root.pinned: PinnedItem {
                             kind: root.pinned-kinds[i];
