@@ -253,7 +253,7 @@ async function devices(env: AdminEnv): Promise<Response> {
     env.DB.prepare(`SELECT ${SYSTEM_OF} AS system, COUNT(*) AS n FROM devices WHERE last_seen > ? GROUP BY system ORDER BY n DESC, system`)
       .bind(since).all(),
     env.DB.prepare(
-      `SELECT ${SYSTEM_OF} AS system, version, COUNT(*) AS n FROM devices WHERE last_seen > ? GROUP BY system, version ORDER BY system, n DESC, version DESC`,
+      `SELECT ${SYSTEM_OF} AS system, version, COUNT(*) AS n FROM devices WHERE last_seen > ? AND (version IS NULL OR version NOT GLOB '*[^0-9.]*') GROUP BY system, version ORDER BY system, n DESC, version DESC`,
     ).bind(since).all(),
   ]);
   return data({ systems: systems.results, versions: versions.results });

@@ -842,7 +842,7 @@ const VIEWS = {
       '<section class="section">' + sectionHead("Now") + '<div class="tiles" id="tiles"></div></section>' +
       '<section class="section">' + sectionHead("Over time") + '<div class="charts" id="charts"></div></section>' +
       '<div class="pair"><section class="section">' + sectionHead("Systems", "seen in 30 days") + '<div class="table-card" id="systems"></div></section>' +
-      '<section class="section">' + sectionHead("Versions", "seen in 30 days") + '<div class="table-card" id="versions"></div></section></div>',
+      '<section class="section">' + sectionHead("Versions", "releases seen in 30 days") + '<div class="table-card" id="versions"></div></section></div>',
     fill(c, [s, h, d]) {
       const n = s.data, hist = h.data, dv = d.data;
       byId("tiles").innerHTML = [

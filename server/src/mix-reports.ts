@@ -223,7 +223,8 @@ export async function settleFromApp(s: MixSession, env: MixReportsEnv, input: an
   return answer({ settled: true });
 }
 
-/** Reports per 100 mixes for each app version, newest first, over the last `days`. */
+/** Reports per 100 mixes for each release, newest first, over the last `days`.
+ *  Test builds ("0.35.0-test4") are left out. */
 export async function perRelease(env: MixReportsEnv, days = 90): Promise<any[]> {
   const since = new Date(Date.now() - days * DAY_MS).toISOString().slice(0, 10);
   const mixes: any[] = (
@@ -245,7 +246,8 @@ export async function perRelease(env: MixReportsEnv, days = 90): Promise<any[]> 
     byVersion.set(r.version, row);
   }
   const parts = (v: string) => v.split(/[.+-]/).map((x) => Number(x) || 0);
-  return [...byVersion.values()].sort((a, b) => {
+  const released = (v: string) => /^\d+(\.\d+)*$/.test(v);
+  return [...byVersion.values()].filter((row) => released(row.version)).sort((a, b) => {
     const x = parts(a.version), y = parts(b.version);
     for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (y[i] ?? 0) - (x[i] ?? 0);
     return 0;
