@@ -89,6 +89,12 @@ pub trait Resolver: Send + Sync {
         Err("No other link here".into())
     }
 
+    /// The best audio there is of a song, however long it takes to find.
+    /// Blocks.
+    fn resolve_better(&self, _video_id: &str) -> Result<Stream, String> {
+        Err("Nothing better here".into())
+    }
+
     /// Gets a track ready ahead of time. Blocks, so run it on a worker.
     fn prefetch(&self, _video_id: &str) {}
 
@@ -137,6 +143,9 @@ impl<T: Resolver + ?Sized> Resolver for std::sync::Arc<T> {
     }
     fn resolve_same(&self, video_id: &str, stale: &str) -> Result<Stream, String> {
         (**self).resolve_same(video_id, stale)
+    }
+    fn resolve_better(&self, video_id: &str) -> Result<Stream, String> {
+        (**self).resolve_better(video_id)
     }
     fn prefetch(&self, video_id: &str) {
         (**self).prefetch(video_id)
@@ -188,6 +197,22 @@ pub fn afresh(url: &str) -> Option<Stream> {
     let resolver = LIVE.lock().unwrap().upgrade()?;
     resolver.resolve(&id).ok().filter(|fresh| fresh.url != url)
 }
+
+/// A link for the song `url` was handed out for to a file at a higher rate
+/// than `url`'s, at High alone. Blocks.
+pub fn better(url: &str) -> Option<Stream> {
+    if crate::settings::quality_now() != crate::settings::QUALITY_HIGH || kbps(url) >= Some(256) {
+        return None;
+    }
+    let id = LINKS.lock().unwrap().iter().rev().find(|(u, _)| u == url).map(|(_, id)| id.clone())?;
+    let resolver = LIVE.lock().unwrap().upgrade()?;
+    resolver.resolve_better(&id).ok().filter(|better| kbps(&better.url) > kbps(url))
+}
+
+/// Held by a test that makes a resolver the app's: there is one app's at a
+/// time.
+#[cfg(test)]
+pub(crate) static ONE_LIVE: Mutex<()> = Mutex::new(());
 
 /// Makes `resolver` the app's, for a test, for as long as what it gives back
 /// is kept.
@@ -289,6 +314,10 @@ impl Resolver for Native {
         crate::innertube::player::url_refused(video_id, stale);
         let want = Want::file_of(stale).ok_or("the link doesn't say which file it is")?;
         self.attempt(video_id, want).map_err(|miss| miss.to_string())
+    }
+
+    fn resolve_better(&self, video_id: &str) -> Result<Stream, String> {
+        self.attempt(video_id, Want::Better).map_err(|miss| miss.to_string())
     }
 
     fn forget(&self, video_id: &str) {
@@ -406,6 +435,12 @@ impl Resolver for Cached {
     fn resolve_same(&self, video_id: &str, stale: &str) -> Result<Stream, String> {
         self.state.lock().unwrap().ready.retain(|_, (stream, _)| stream.url != stale);
         let stream = self.inner.resolve_same(video_id, stale)?;
+        handed_out(&stream.url, video_id);
+        Ok(stream)
+    }
+
+    fn resolve_better(&self, video_id: &str) -> Result<Stream, String> {
+        let stream = self.fetch_as(&format!("audiobetter:{video_id}"), video_id, |id| self.inner.resolve_better(id))?;
         handed_out(&stream.url, video_id);
         Ok(stream)
     }

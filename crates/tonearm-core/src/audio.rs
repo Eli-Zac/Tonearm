@@ -1280,8 +1280,8 @@ fn open_from_head(source: HttpSource, rate: u32) -> Result<crate::decode::Track,
     track
 }
 
-/// What finds a playing song another file, once YouTube has stopped serving
-/// its own partway and no client has that one.
+/// What finds a playing song another file: once YouTube has stopped serving
+/// its own partway and no client has that one, or for better sound.
 struct Rescue {
     stand_in: Arc<crate::decode::StandIn>,
     rate: u32,
@@ -1326,24 +1326,91 @@ impl Rescue {
         let length = Some(fresh.duration as f64).filter(|d| *d > 0.0).or(old.total_duration().map(|d| d.as_secs_f64()))?;
         let runs_out = length * have / total;
         let from = (runs_out - HAND_OVER_BEFORE).max(runs_out / 2.0);
-        // Two encodings of a song can start a few milliseconds apart, enough
-        // to hear as a click: a fifth of a second of the old one is looked for
-        // in the new, up to `SLIP` either way.
-        const SLIP: f64 = 0.06;
-        let channels = old.channels() as usize;
-        let mono = |track: &mut crate::decode::Track, at: f64, seconds: f64| {
-            track.try_seek(Duration::from_secs_f64(at)).ok()?;
-            let samples: Vec<f32> = track.by_ref().take((seconds * self.rate as f64) as usize * channels).collect();
-            Some(samples.chunks(channels).map(|frame| frame.iter().sum::<f32>() / channels as f32).collect::<Vec<f32>>())
-        };
         let from = from.max(SLIP);
-        let this = mono(&mut old, from, 0.2)?;
-        let later = mono(&mut new, from - SLIP, 0.2 + 2.0 * SLIP)?;
-        let shift = crate::decode::lines_up(&this, &later).map_or(0.0, |at| at as f64 / self.rate as f64 - SLIP);
+        let shift = shift_at(&mut old, &mut new, self.rate, from)?.unwrap_or(0.0);
         new.try_seek(Duration::from_secs_f64(from + shift)).ok()?;
         note(&format!("audio: another file of the song is ready to take over at {from:.1} s, {:.1} ms apart", shift * 1000.0));
         Some(crate::decode::Ready { track: new, from, shift, links })
     }
+
+    /// The song at a higher rate, all here so that going over never waits for
+    /// it, to take over shortly past where `shared`'s is playing. None where
+    /// the two can't be lined up: the song then stays as it is. Blocks.
+    fn better(&self, shared: &Arc<Shared>) -> Option<crate::decode::Ready> {
+        use rodio::Source;
+        let (now, _) = shared.link()?;
+        let better = crate::resolver::better(&now)?;
+        let links = (now, better.url.clone());
+        let source = HttpSource::open(better.url, better.headers, None);
+        let file = source.shared.clone();
+        let song = self.cache_as.clone();
+        let (spare, listener, spare_listener) = (source.reader(), source.listener(), source.listener());
+        let mut new = open_streamed(source, spare, self.rate).ok()?;
+        let mut buffer = file.buffer.lock().unwrap();
+        while !buffer.done {
+            if shared.stopped() {
+                return None;
+            }
+            buffer = file.ready.wait_timeout(buffer, Duration::from_millis(250)).unwrap().0;
+        }
+        if buffer.error.is_some() || buffer.total != Some(buffer.data.len() as u64) {
+            return None;
+        }
+        let bytes = song.is_some().then(|| buffer.data.clone());
+        drop(buffer);
+        if let (Some(bytes), Some(id)) = (bytes, &song) {
+            crate::offline::store_cache(id, &bytes);
+        }
+        new.sing_along(VoiceDown::new(song, Box::new(move || open_streamed(listener, spare_listener, 0))));
+        // Only listens, so the song's own place in the file isn't moved.
+        let listener = HttpSource { shared: shared.clone(), position: 0, opening: Arc::default(), cancel: None };
+        let mut old = open_from_head(listener, self.rate).ok()?;
+        if !old.same_shape(&new) {
+            return None;
+        }
+        let total = shared.buffer.lock().unwrap().total? as f64;
+        let length = old.total_duration().map(|d| d.as_secs_f64()).or(Some(better.duration as f64)).filter(|d| *d > 0.0)?;
+        // A quiet stretch can't be lined up, so a later one is tried.
+        for _ in 0..BETTER_TRIES {
+            let playing = length * shared.reading.load(Ordering::SeqCst) as f64 / total;
+            let from = playing + BETTER_LEAD;
+            if shared.stopped() || from + BETTER_LEAD > length {
+                return None;
+            }
+            if let Some(shift) = shift_at(&mut old, &mut new, self.rate, from)? {
+                new.try_seek(Duration::from_secs_f64(from + shift)).ok()?;
+                note(&format!("audio: a better file of the song takes over at {from:.1} s, {:.1} ms apart", shift * 1000.0));
+                return Some(crate::decode::Ready { track: new, from, shift, links });
+            }
+            std::thread::sleep(Duration::from_secs_f64(BETTER_LEAD));
+        }
+        None
+    }
+}
+
+/// How far past where a song is playing its better file takes over, in
+/// seconds: time to line the two up.
+const BETTER_LEAD: f64 = 3.0;
+const BETTER_TRIES: u32 = 10;
+
+/// The furthest apart two encodings of a song are looked for, in seconds.
+const SLIP: f64 = 0.06;
+
+/// How much later `new` has the sound `old` has at `from`, in seconds. Two
+/// encodings of a song can start a few milliseconds apart, enough to hear as
+/// a click: a fifth of a second of the old one is looked for in the new, up
+/// to `SLIP` either way. The inner None is for no likeness, as in silence.
+fn shift_at(old: &mut crate::decode::Track, new: &mut crate::decode::Track, rate: u32, from: f64) -> Option<Option<f64>> {
+    use rodio::Source;
+    let channels = old.channels() as usize;
+    let mono = |track: &mut crate::decode::Track, at: f64, seconds: f64| {
+        track.try_seek(Duration::from_secs_f64(at)).ok()?;
+        let samples: Vec<f32> = track.by_ref().take((seconds * rate as f64) as usize * channels).collect();
+        Some(samples.chunks(channels).map(|frame| frame.iter().sum::<f32>() / channels as f32).collect::<Vec<f32>>())
+    };
+    let this = mono(old, from, 0.2)?;
+    let later = mono(new, from - SLIP, 0.2 + 2.0 * SLIP)?;
+    Some(crate::decode::lines_up(&this, &later).map(|at| at as f64 / rate as f64 - SLIP))
 }
 
 /// Plays `track` through a mixer on an output of its own. The songs after
@@ -1716,11 +1783,11 @@ impl HttpSource {
             .name("download".into())
             .spawn(move || {
                 // Held until the whole song has gone to the analyzer below.
-                let _streaming = cache_as.as_deref().map(crate::offline::streaming);
+                let streaming = cache_as.as_deref().map(crate::offline::streaming);
                 let result = download(&url, &headers, &worker);
-                let rescue = worker.rescue.lock().unwrap().take();
+                let mut rescue = worker.rescue.lock().unwrap().take();
                 let link = worker.link().map(|(url, _)| url).unwrap_or_default();
-                if let Some(rescue) = rescue.filter(|_| worker.cut_off.load(Ordering::SeqCst) && !worker.cancelled.load(Ordering::SeqCst)) {
+                if let Some(rescue) = rescue.take_if(|_| worker.cut_off.load(Ordering::SeqCst) && !worker.cancelled.load(Ordering::SeqCst)) {
                     rescue.stand_in.coming(link.clone());
                     let cut_off = worker.clone();
                     let _ = std::thread::Builder::new().name("stand-in".into()).spawn(move || {
@@ -1740,10 +1807,17 @@ impl HttpSource {
                 let whole = buffer.error.is_none()
                     && !worker.cancelled.load(Ordering::SeqCst)
                     && buffer.total.is_some_and(|t| t == buffer.data.len() as u64);
-                if let (true, Some(id)) = (whole, cache_as) {
-                    let bytes = buffer.data.clone();
-                    drop(buffer);
+                let bytes = (whole && cache_as.is_some()).then(|| buffer.data.clone());
+                drop(buffer);
+                if let (Some(bytes), Some(id)) = (bytes, cache_as) {
                     crate::offline::store_cache(&id, &bytes);
+                }
+                drop(streaming);
+                // Only now, so the better file never holds up the song.
+                if let Some(rescue) = rescue.filter(|_| whole) {
+                    if let Some(better) = rescue.better(&worker) {
+                        rescue.stand_in.arrive(Some(better));
+                    }
                 }
             })
             .expect("cannot start the download thread");
@@ -2504,6 +2578,7 @@ fn a_refused_range_partway_is_asked_again() {
 #[cfg(test)]
 #[test]
 fn a_song_cut_off_goes_over_to_another_quality_unheard() {
+    let _alone = crate::resolver::ONE_LIVE.lock().unwrap_or_else(|e| e.into_inner());
     use crate::resolver::{Resolver, Stream};
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
@@ -2576,6 +2651,90 @@ fn a_song_cut_off_goes_over_to_another_quality_unheard() {
             let off = power(&mut heard.iter().zip(whole).map(|(a, b)| a - b));
             let there = power(&mut whole.iter().copied());
             assert!(off < there * 0.25, "in time {in_time}: {:.2} s in, {off} off of {there}", n as f32 * 0.05);
+        }
+    }
+}
+
+/// A song playing from the quickest link goes over to the better file partway
+/// with no gap, jump or step in its loudness, sought or not.
+#[cfg(test)]
+#[test]
+fn a_song_goes_over_to_better_sound_unheard() {
+    let _alone = crate::resolver::ONE_LIVE.lock().unwrap_or_else(|e| e.into_inner());
+    use crate::resolver::{Resolver, Stream};
+    use std::io::{BufRead, BufReader, Write};
+    const RATE: u32 = 48_000;
+    static LOW: &[u8] = include_bytes!("fixtures/sweep-48k.m4a");
+    static HIGH: &[u8] = include_bytes!("fixtures/sweep-96k.m4a");
+
+    struct Two(String);
+    impl Two {
+        fn link(&self, itag: u32) -> Result<Stream, String> {
+            Ok(Stream { url: format!("{}/song?itag={itag}", self.0), duration: 12.0, headers: Vec::new() })
+        }
+    }
+    impl Resolver for Two {
+        fn resolve(&self, _video_id: &str) -> Result<Stream, String> {
+            self.link(140)
+        }
+        fn resolve_better(&self, _video_id: &str) -> Result<Stream, String> {
+            self.link(141)
+        }
+    }
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut file = HIGH;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+                if line.contains("itag=140") {
+                    file = LOW;
+                }
+            }
+            let head = format!(
+                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                file.len() - 1, file.len(), file.len()
+            );
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(file);
+        }
+    });
+
+    let decoded = |file| crate::decode::Track::open(Box::new(io::Cursor::new(file)), RATE).unwrap();
+    let whole: Vec<f32> = decoded(HIGH).collect();
+    let live = crate::resolver::make_live(Box::new(Two(at)));
+    for sought in [None, Some(9.0)] {
+        let low = live.resolve("sweep").unwrap();
+        let mut track = open_track(Input::Http { url: low.url, headers: low.headers, cache_as: None }, RATE).unwrap();
+        for _ in 0..400 {
+            if track.stand_in_ready() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(track.stand_in_ready(), "the better file never came");
+        let mut start = 0;
+        if let Some(to) = sought {
+            rodio::Source::try_seek(&mut track, Duration::from_secs_f64(to)).unwrap();
+            start = (to * RATE as f64) as usize * rodio::Source::channels(&track) as usize;
+        }
+        let heard: Vec<f32> = track.by_ref().collect();
+        assert!(!track.stand_in_ready(), "it was never taken");
+        let whole = &whole[start..];
+        assert!(heard.len().abs_diff(whole.len()) < RATE as usize / 5, "{} of {} samples", heard.len(), whole.len());
+        let pieces = heard.len().min(whole.len()) / 4800 - 4;
+        for (n, (heard, whole)) in heard.chunks(4800).zip(whole.chunks(4800)).enumerate().take(pieces) {
+            let power = |x: &mut dyn Iterator<Item = f32>| x.map(|s| s * s).sum::<f32>();
+            let off = power(&mut heard.iter().zip(whole).map(|(a, b)| a - b));
+            let there = power(&mut whole.iter().copied());
+            assert!(off < there * 0.25, "sought {sought:?}: piece {n}, {off} off of {there}");
         }
     }
 }

@@ -411,7 +411,8 @@ pub fn store_cache(video_id: &str, bytes: &[u8]) {
     let Some(path) = cache_file(video_id) else {
         return;
     };
-    if path.is_file() {
+    // A bigger file of the same song is a better copy of it.
+    if std::fs::metadata(&path).is_ok_and(|kept| kept.len() >= bytes.len() as u64) {
         return;
     }
     if write_atomic(&path, bytes).is_ok() {

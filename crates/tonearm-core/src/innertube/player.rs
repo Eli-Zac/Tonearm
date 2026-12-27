@@ -245,6 +245,9 @@ pub enum Want {
     /// one. Clients differ in what they offer (a Premium account's 256 kbps),
     /// and the rest of another file is noise where the first left off.
     File { itag: u64, length: u64 },
+    /// The best M4A audio YouTube Music's own client has, asked while the
+    /// song already plays from a quicker one.
+    Better,
     /// The picture of a music video alone, as H.264 in an MP4 (which both
     /// Windows and Android decode on the graphics chip), no taller than
     /// this many lines. These come as fragmented MP4, which Android plays
@@ -264,7 +267,7 @@ impl Want {
     }
 
     fn is_audio(self) -> bool {
-        matches!(self, Want::Audio | Want::File { .. })
+        matches!(self, Want::Audio | Want::File { .. } | Want::Better)
     }
 }
 
@@ -305,7 +308,11 @@ fn resolve_once(http: &ureq::Agent, cookie: Option<&str>, video_id: &str, want: 
     let mut unsupported = Vec::new();
     let mut failed = Vec::new();
     let mut network = false;
-    let kinds = order(cookie.is_some(), want == Want::Audio && crate::settings::best_wanted());
+    let kinds = match want {
+        Want::Better if cookie.is_none() => Vec::new(),
+        Want::Better => vec![Kind::WebMusic],
+        _ => order(cookie.is_some(), want == Want::Audio && crate::settings::best_wanted()),
+    };
     for (asked, &kind) in kinds.iter().enumerate() {
         if want == Want::Audio {
             crate::play_status::finding(video_id, Some(asked * 100 / kinds.len()));
@@ -578,7 +585,7 @@ fn pick(response: &Value, want: Want) -> Result<Pick, Miss> {
         mime.starts_with("video/mp4") && mime.contains("avc1") && mime.contains("mp4a")
     };
     let candidates: Vec<&Value> = match want {
-        Want::Audio | Want::File { .. } => formats.iter().copied().filter(aac).collect(),
+        Want::Audio | Want::File { .. } | Want::Better => formats.iter().copied().filter(aac).collect(),
         Want::Video { .. } => formats.iter().copied().filter(h264).collect(),
         // Only the old single-file formats, not the adaptive ones.
         Want::Plain => data["formats"].as_array().into_iter().flatten().filter(plain).collect(),
@@ -586,6 +593,7 @@ fn pick(response: &Value, want: Want) -> Result<Pick, Miss> {
     let openable_ones = || candidates.iter().copied().filter(openable);
     let chosen = match want {
         Want::Audio => audio_at(openable_ones, crate::settings::quality_now()),
+        Want::Better => audio_at(openable_ones, crate::settings::QUALITY_HIGH),
         Want::File { itag, length } => openable_ones().find(|f| {
             f["itag"].as_u64() == Some(itag) && f["contentLength"].as_str().and_then(|l| l.parse().ok()) == Some(length)
         }),
@@ -600,7 +608,7 @@ fn pick(response: &Value, want: Want) -> Result<Pick, Miss> {
             "not the same file".into()
         } else if !candidates.is_empty() || data["serverAbrStreamingUrl"].is_string() {
             "formats come as SABR only".into()
-        } else if want == Want::Audio {
+        } else if want.is_audio() {
             "no M4A audio format".into()
         } else if want == Want::Plain {
             "no plain MP4 format".into()
