@@ -7,6 +7,7 @@ import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.EaseInOut
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -70,10 +71,11 @@ private const val SETTLED = 120f
  *  blurred line standing in for it. [now] is the milliseconds since they
  *  were found. They are in letters of [font], [em] tall, with [gap] between
  *  lines, the first [above] from the top and [room] left under it, and
- *  [lines] of them are stood in for. A line's `top` is how far it is under
- *  the first. */
+ *  [lines] of them are stood in for, by blurred lines [risen] so far into
+ *  view. A line's `top` is how far it is under the first. */
 class LyricsIn(
     private val now: State<Float>,
+    val risen: State<Float>,
     val font: TextUnit,
     val em: Dp,
     gap: Dp,
@@ -140,6 +142,8 @@ fun LyricsSwap(
 ) {
     // Whether the search has been on screen.
     var seen by remember { mutableStateOf(false) }
+    // As slowly as the lyrics come in.
+    val risen = animateFloatAsState(if (seen) 1f else 0f, if (seen) tween(600, easing = EaseInOut) else snap(), label = "finding")
     val swap = updateTransition(state, label = "lyrics")
     val handover = { seen && swap.segment.initialState == LyricsState.Loading }
     BoxWithConstraints(modifier) {
@@ -157,14 +161,14 @@ fun LyricsSwap(
             val now = transition.animateFloat(
                 { if (handover()) tween(WHOLE.toInt(), easing = LinearEasing) else snap() }, label = "in",
             ) { if (it <= before) 0f else WHOLE }
-            val arrival = remember(above, room) { LyricsIn(now, font, em, gap, lines, above, room) }
+            val arrival = remember(above, room) { LyricsIn(now, risen, font, em, gap, lines, above, room) }
             val place = Modifier.padding(top = above).fillMaxWidth()
             when (shown) {
                 is LyricsState.Found ->
                     found(shown.lyrics, heldWhileLeaving(time, transition.targetState == EnterExitState.PostExit), arrival)
                 LyricsState.Loading -> {
                     DisposableEffect(Unit) { onDispose { seen = false } }
-                    LyricsFinding(arrival, state is LyricsState.Found, cover, { seen = true }, place)
+                    LyricsFinding(arrival, state is LyricsState.Found, cover, seen, { seen = true }, place)
                 }
                 else -> Text(
                     if (shown == LyricsState.Offline) "You're offline. Lyrics show once you're back online." else "No lyrics for this track",
@@ -254,7 +258,9 @@ private fun LyricsGhost(arrival: LyricsIn, top: () -> Dp, modifier: Modifier = M
                 translationY = if (text == null) 0f else (start - from).toPx() * (1f - arrival.met(number))
                 alpha = (0.49f - 0.07f * number) * fits * (0.6f + 0.4f * wave(4000, number * 350L)) *
                     // With no lyrics to turn into, they all go together.
-                    (1f - arrival.come { if (text == null) 0.dp else from }) * (if (parts) arrival.met(number) else 1f)
+                    (1f - arrival.come { if (text == null) 0.dp else from }) * (if (parts) arrival.met(number) else 1f) *
+                    // The search has faded its own in as a whole.
+                    (if (text == null) 1f else arrival.risen.value)
                 outOfFocus(em * (0.24f + 0.11f * number))
             }
             .drawWithCache {
@@ -284,18 +290,15 @@ private fun LyricsGhost(arrival: LyricsIn, top: () -> Dp, modifier: Modifier = M
  *  colours, and blurred lines where the next ones go. Once [found], the
  *  lyrics take those over. */
 @Composable
-private fun LyricsFinding(arrival: LyricsIn, found: Boolean, cover: String?, onShown: () -> Unit, modifier: Modifier) {
-    var waited by remember { mutableStateOf(false) }
+private fun LyricsFinding(arrival: LyricsIn, found: Boolean, cover: String?, seen: Boolean, onSeen: () -> Unit, modifier: Modifier) {
     LaunchedEffect(Unit) {
         delay(SONG_SKELETON_WAIT.toLong())
-        waited = true
-        onShown()
+        onSeen()
     }
-    val shown by animateFloatAsState(if (waited) 1f else 0f, tween(200), label = "finding")
     val context = LocalContext.current
     var colours by remember { mutableStateOf<List<Color>?>(null) }
-    LaunchedEffect(cover, waited) {
-        if (waited && cover != null) coverColours(context, cover)?.let { colours = it }
+    LaunchedEffect(cover, seen) {
+        if (seen && cover != null) coverColours(context, cover)?.let { colours = it }
     }
     val near by animateColorAsState(colours?.get(0) ?: Color.Transparent, tween(700), label = "glow")
     val far by animateColorAsState(colours?.get(1) ?: Color.Transparent, tween(700), label = "glow")
@@ -303,7 +306,7 @@ private fun LyricsFinding(arrival: LyricsIn, found: Boolean, cover: String?, onS
     val tick by rememberTick()
     Box(
         modifier
-            .graphicsLayer { alpha = shown }
+            .graphicsLayer { alpha = arrival.risen.value }
             .drawBehind {
                 @Suppress("UNUSED_EXPRESSION") tick
                 val left = 0.35f * (1f - arrival.part(700f))

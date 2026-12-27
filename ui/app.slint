@@ -2660,11 +2660,6 @@ component LyricsFinding inherits Rectangle {
     in property <length> gap;
     in property <int> lines;
     in property <color> glow;
-    in property <float> shown: 1;
-    property <float> up;
-    animate up { duration: 200ms; }
-    init => { root.up = 1; }
-    opacity: root.up * root.shown;
     Rectangle {
         x: 0;
         y: 0;
@@ -14410,6 +14405,9 @@ export component AppWindow inherits Window {
         running: root.lyrics-state == 1 && !root.lyrics-leaving && !root.lyrics-sought;
         triggered => { root.lyrics-sought = true; }
     }
+    // How far that has faded in: as slowly as the lyrics do.
+    property <float> lyrics-risen: root.lyrics-sought ? 1 : 0;
+    animate lyrics-risen { duration: root.lyrics-sought ? 600ms : 0ms; easing: ease-in-out; }
     // The cover's colour, more vivid: as it is, it glows grey.
     property <color> lyrics-glow: hsv(root.shown-tint.to-hsv().hue, min(1, 2 * root.shown-tint.to-hsv().saturation), 0.95);
     in property <bool> lyrics-synced;
@@ -19749,7 +19747,8 @@ export component AppWindow inherits Window {
                     animate swap { duration: 300ms; easing: ease-in-out; }
                     height: 166px * self.shown;
                     opacity: self.shown * self.swap;
-                    if root.lyrics-sought && self.shown > 0: LyricsFinding {
+                    if root.lyrics-risen > 0 && self.shown > 0: LyricsFinding {
+                        opacity: root.lyrics-risen;
                         x: 0;
                         y: 0;
                         width: 100%;
@@ -19804,6 +19803,7 @@ export component AppWindow inherits Window {
                                     property <float> place: (self.bottom - self.height) / 30px;
                                     height: line-text.preferred-height;
                                     if root.lyrics-sought && !root.lyrics-settling: LyricsGhost {
+                                        opacity: root.lyrics-risen;
                                         x: 0;
                                         y: 0;
                                         width: 100%;
@@ -22627,11 +22627,11 @@ export component AppWindow inherits Window {
 
     // Behind the lyrics rather than in them, so it never scrolls and its
     // glow has no cut edge.
-    if root.lyrics-sought && lyrics-view.visible: LyricsFinding {
+    if root.lyrics-risen > 0 && lyrics-view.visible: LyricsFinding {
         x: lyrics-view.x + 20px;
         y: lyrics-view.y + lines.padding-top;
         width: lyrics-view.width - 40px;
-        opacity: lyrics-view.opacity * lines.shown;
+        opacity: lyrics-view.opacity * lines.shown * root.lyrics-risen;
         now: root.lyrics-in;
         found: root.lyrics-state == 2;
         font-size: root.lyrics-font;
@@ -22842,6 +22842,7 @@ export component AppWindow inherits Window {
                     }
                 }
                 if row.kind == 0 && root.lyrics-sought && !root.lyrics-settling: LyricsGhost {
+                    opacity: root.lyrics-risen;
                     x: 20px;
                     y: lyric-row.slip + (lyric-row.height - self.height) / 2;
                     width: parent.width - 40px;
