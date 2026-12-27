@@ -464,11 +464,13 @@ private fun Modifier.tileDrag(
                     else -> dropped()
                 }
             },
+            // Told also of a tile leaving the screen, held or not.
             onDragCancel = {
+                val held = drag.from == tile
                 drag.hush()
                 drag.reset()
                 // A finger that never moved: the tile's own tap took its release.
-                if (!far) still()
+                if (held && !far) still()
             },
         )
     }
