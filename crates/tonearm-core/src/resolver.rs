@@ -175,6 +175,13 @@ fn handed_out(url: &str, video_id: &str) {
     links.push((url.to_string(), video_id.to_string()));
 }
 
+/// A link to a song's audio from the app's resolver, so asked for with the
+/// user's sign-in: YouTube refuses some networks signed out. Blocks.
+pub(crate) fn audio(video_id: &str) -> Option<Stream> {
+    let resolver = LIVE.lock().unwrap().upgrade()?;
+    resolver.resolve(video_id).ok()
+}
+
 /// A fresh link to the same file as `url`, after YouTube stopped serving
 /// `url` partway (see [`Resolver::resolve_same`]). None when no client has
 /// that file: the song then has to be opened afresh. Blocks.

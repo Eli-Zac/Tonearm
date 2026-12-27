@@ -23,7 +23,6 @@
 
 use crate::lyrics::Line;
 use std::path::PathBuf;
-use std::time::Duration;
 
 /// Seconds of song looked for at a time, and how far apart.
 const WINDOW: f32 = 8.0;
@@ -150,8 +149,7 @@ fn onsets(id: &str) -> Option<(Vec<f32>, f32)> {
     let bytes = match saved.and_then(|p| std::fs::read(p).ok()) {
         Some(bytes) => bytes,
         None => {
-            let http = crate::innertube::agent(Duration::from_secs(20));
-            let stream = crate::innertube::player::resolve_for(&http, None, id, crate::innertube::player::Want::Audio).ok()?;
+            let stream = crate::resolver::audio(id)?;
             crate::audio::fetch_all(&stream.url, &stream.headers).ok()?
         }
     };
