@@ -37,17 +37,18 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInParent
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -56,6 +57,7 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.session.MediaController
+import kotlin.math.pow
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.drop
@@ -64,7 +66,6 @@ import uniffi.tonearm_android.LyricLine
 import uniffi.tonearm_android.Lyrics
 import uniffi.tonearm_android.PartyRoomLine
 import uniffi.tonearm_android.Syllable
-import kotlin.math.pow
 
 // The motion here is the desktop's (the lyrics panel in ui/app.slint):
 // keep the two the same.
@@ -733,9 +734,13 @@ private fun Words(
     }
 }
 
+/** How wide the soft edge of a word's fill is, as a share of the font size:
+ *  the light that runs along the line. The desktop's (`SyllableView`). */
+private const val FILL_EDGE = 0.6f
+
 /** One syllable: faint until sung, then white from the left as far as the
- *  song has got through it. Only the sung line's syllables fill; the rest
- *  are drawn whole. */
+ *  song has got through it, with a soft edge. Only the sung line's syllables
+ *  fill; the rest are drawn whole. */
 @Composable
 private fun SyllableText(syllable: Syllable, fontSize: TextUnit, active: Boolean, time: LongState, unsung: State<Float>) {
     val start = syllable.start.toLong()
@@ -746,22 +751,31 @@ private fun SyllableText(syllable: Syllable, fontSize: TextUnit, active: Boolean
         Text(text, style = style)
         return
     }
-    Box {
-        Text(text, style = style, modifier = Modifier.graphicsLayer { alpha = unsung.value })
-        Text(
-            text,
-            style = style,
-            modifier = Modifier.drawWithContent {
-                val t = time.longValue
-                val progress = when {
-                    t <= start -> 0f
-                    t >= end -> 1f
-                    else -> (t - start).toFloat() / (end - start).coerceAtLeast(1)
-                }
-                if (progress > 0f) clipRect(right = size.width * progress) { this@drawWithContent.drawContent() }
-            },
-        )
-    }
+    val laid = remember { mutableStateOf<TextLayoutResult?>(null) }
+    Text(
+        text,
+        style = style,
+        onTextLayout = { laid.value = it },
+        modifier = Modifier.drawWithContent {
+            val layout = laid.value ?: return@drawWithContent
+            val waiting = Color.White.copy(alpha = unsung.value)
+            val progress = ((time.longValue - start).toFloat() / (end - start).coerceAtLeast(1)).coerceIn(0f, 1f)
+            if (progress <= 0f || progress >= 1f) {
+                drawText(layout, color = if (progress <= 0f) waiting else Color.White)
+            } else {
+                val edge = FILL_EDGE * fontSize.toPx() / size.width.coerceAtLeast(1f)
+                val reach = progress * (1 + edge)
+                drawText(
+                    layout,
+                    Brush.horizontalGradient(
+                        (reach - edge).coerceIn(0f, 1f) to Color.White,
+                        reach.coerceIn(0f, 1f) to waiting,
+                        endX = size.width,
+                    ),
+                )
+            }
+        },
+    )
 }
 
 /** Three dots that fill one after another through a long wait between
