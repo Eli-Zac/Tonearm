@@ -544,6 +544,9 @@ impl Tone {
     }
 }
 
+/// Seconds a levelling gain takes to glide from silence to full.
+const GAIN_GLIDE: f64 = 0.5;
+
 /// One song in the mixer, and where it has got to.
 pub struct Deck {
     stream: Box<dyn Stream>,
@@ -551,8 +554,12 @@ pub struct Deck {
     /// Seconds of the song played, as recorded. Runs faster when sped up.
     position: f64,
     speed: f64,
-    /// Levelling gain, and the volume a transition gives it.
+    /// Levelling gain, where it is gliding to, and the volume a transition
+    /// gives it.
     gain: f32,
+    gain_to: f32,
+    /// Some of it has been heard.
+    heard: bool,
     volume: f32,
     /// Made when the deck first plays, once the rate is known.
     tone: Option<Tone>,
@@ -584,6 +591,8 @@ impl Deck {
             position: 0.0,
             speed: 1.0,
             gain,
+            gain_to: gain,
+            heard: false,
             volume: 1.0,
             tone: None,
             ended: false,
@@ -596,6 +605,15 @@ impl Deck {
             wet: 1.0,
             dry: [0.0; 2],
             rate: 44_100.0,
+        }
+    }
+
+    /// Sets the levelling gain. A song's loudness is often known only once it
+    /// plays, and a step in its volume is a pop, so it glides there.
+    fn level(&mut self, gain: f32) {
+        self.gain_to = gain;
+        if !self.heard {
+            self.gain = gain;
         }
     }
 
@@ -692,6 +710,11 @@ impl Deck {
             return None;
         };
         self.tone(rate).run(&mut frame, rate as f32);
+        self.heard = true;
+        if self.gain != self.gain_to {
+            let step = (GAIN_GLIDE * rate).recip() as f32;
+            self.gain += (self.gain_to - self.gain).clamp(-step, step);
+        }
         self.dry = [frame[0] * self.gain, frame[1] * self.gain];
         let level = self.gain * self.volume;
         let mut out = [frame[0] * level, frame[1] * level];
@@ -1402,7 +1425,7 @@ impl Mix {
                 }
                 Command::Gain(gain) => {
                     if let Some(deck) = self.newest() {
-                        deck.gain = gain;
+                        deck.level(gain);
                     }
                 }
             }
@@ -1744,6 +1767,21 @@ mod tests {
 
     fn flat(level: f32, frames: usize) -> Deck {
         Deck::new(Box::new(Flat { level, left: frames, speed: 1.0 }), 1.0)
+    }
+
+    #[test]
+    fn a_gain_known_late_glides_in() {
+        let mut deck = flat(1.0, 100_000);
+        deck.level(0.8);
+        assert_eq!(deck.frame(48_000.0).unwrap()[0], 0.8, "at once before it is heard");
+        deck.level(0.3);
+        let mut last = 0.8;
+        for _ in 0..24_000 {
+            let now = deck.frame(48_000.0).unwrap()[0];
+            assert!((now - last).abs() < 0.0001, "{last} to {now}");
+            last = now;
+        }
+        assert_eq!(last, 0.3);
     }
 
     #[test]
