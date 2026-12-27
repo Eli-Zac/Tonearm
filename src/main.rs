@@ -11266,6 +11266,12 @@ translate: Cell::new(load_translate()),
             app.toggle_download(item);
         }
     });
+    on!(on_save_open_item, |app, id| {
+        let item = app.page.borrow().items.get(id as usize).cloned();
+        if let Some(item) = item {
+            app.save_to_open(item);
+        }
+    });
     on!(on_episode_add, |app, id| {
         let item = app.page.borrow().items.get(id as usize).cloned();
         if let Some(item) = item {

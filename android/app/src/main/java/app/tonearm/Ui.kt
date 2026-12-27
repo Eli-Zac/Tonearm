@@ -3799,12 +3799,36 @@ fun Bullet(size: androidx.compose.ui.unit.TextUnit) {
     Spacer(Modifier.width(6.dp))
 }
 
+/** How tall what a rolling character shows through is, in font sizes: its
+ *  line of text and no more, as `RollBand` on Windows. */
+private const val ROLL_BAND = 1.1f
+
+/** Clears what is above and under the line of text, softly at the edges. */
+private fun Modifier.rollBand(font: androidx.compose.ui.unit.TextUnit) = this
+    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+    .drawWithContent {
+        drawContent()
+        val tall = ROLL_BAND * font.toPx() / size.height
+        val from = 0.5f - tall / 2
+        val soft = tall * 0.16f
+        drawRect(
+            Brush.verticalGradient(
+                from.coerceIn(0f, 1f) to Color.Transparent,
+                (from + soft).coerceIn(0f, 1f) to Color.Black,
+                (from + tall - soft).coerceIn(0f, 1f) to Color.Black,
+                (from + tall).coerceIn(0f, 1f) to Color.Transparent,
+            ),
+            blendMode = androidx.compose.ui.graphics.BlendMode.DstIn,
+        )
+    }
+
 /** Text whose characters roll up or down to their new ones as it changes,
  *  as a counter's digits turn. Counted from the right, so the units stay
  *  the units when a number gains a digit. */
 @Composable
 fun RollingText(text: String, color: Color, size: androidx.compose.ui.unit.TextUnit, weight: FontWeight) {
-    Row {
+    val step = with(LocalDensity.current) { (ROLL_BAND * size.toPx()).toInt() }
+    Row(Modifier.rollBand(size)) {
         val chars = text.toList()
         chars.forEachIndexed { index, char ->
             androidx.compose.runtime.key(chars.size - index) {
@@ -3814,8 +3838,8 @@ fun RollingText(text: String, color: Color, size: androidx.compose.ui.unit.TextU
                         val up = targetState > initialState
                         val roll = tween<androidx.compose.ui.unit.IntOffset>(260, easing = FastOutSlowInEasing)
                         val fade = tween<Float>(200)
-                        (slideInVertically(roll) { if (up) it else -it } + fadeIn(fade)) togetherWith
-                            (slideOutVertically(roll) { if (up) -it else it } + fadeOut(fade)) using
+                        (slideInVertically(roll) { if (up) step else -step } + fadeIn(fade)) togetherWith
+                            (slideOutVertically(roll) { if (up) -step else step } + fadeOut(fade)) using
                             SizeTransform(clip = true)
                     },
                     label = "roll",
@@ -3863,11 +3887,11 @@ private fun OdometerWheel(turns: Long, style: androidx.compose.ui.text.TextStyle
     val pos = { eased.coerceIn(target - 10f, target + 10f) }
     val digit = { (kotlin.math.floor(pos()).toLong() % 10 + 10) % 10 }
     val along = { pos() - kotlin.math.floor(pos()) }
-    Box(Modifier.clipToBounds().animateContentSize(tween(200))) {
+    Box(Modifier.rollBand(style.fontSize).clipToBounds().animateContentSize(tween(200))) {
         // Even room while it turns, so what follows holds still, then its own.
         Text(if (!even && eased == target) "${digit()}" else "0", style = style, modifier = Modifier.graphicsLayer { alpha = 0f })
         val face = Modifier.matchParentSize()
-        Text("${digit()}", style = style, modifier = face.graphicsLayer { translationY = -along() * size.height }.wrapContentWidth(unbounded = true))
-        Text("${(digit() + 1) % 10}", style = style, modifier = face.graphicsLayer { translationY = (1f - along()) * size.height }.wrapContentWidth(unbounded = true))
+        Text("${digit()}", style = style, modifier = face.graphicsLayer { translationY = -along() * ROLL_BAND * style.fontSize.toPx() }.wrapContentWidth(unbounded = true))
+        Text("${(digit() + 1) % 10}", style = style, modifier = face.graphicsLayer { translationY = (1f - along()) * ROLL_BAND * style.fontSize.toPx() }.wrapContentWidth(unbounded = true))
     }
 }

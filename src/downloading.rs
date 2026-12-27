@@ -147,10 +147,14 @@ impl crate::App {
     }
 
     pub fn remove_download(self: &Rc<Self>, video_id: &str) {
-        let video_id = video_id.to_string();
-        let title = offline::title_of(&video_id).unwrap_or_default();
+        let title = offline::title_of(video_id).unwrap_or_default();
+        self.remove_downloads(vec![video_id.to_string()], title);
+    }
+
+    /// Deletes these songs' files, named `title` together.
+    pub fn remove_downloads(self: &Rc<Self>, songs: Vec<String>, title: String) {
         self.disk.run(move || {
-            offline::remove(&[video_id]);
+            offline::remove(&songs);
             crate::on_ui(move |app| {
                 app.told_removed(title);
                 app.downloads_changed();

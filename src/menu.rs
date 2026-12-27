@@ -155,6 +155,9 @@ pub enum Action {
 pub enum Prompt {
     /// Yes to delete this playlist, with its title.
     Delete(String, String),
+    /// Yes to deleting the open page's downloads: its title, and the list
+    /// it is kept as, or else the songs saved one by one.
+    RemoveDownloads { title: String, list: Option<String>, songs: Vec<String> },
     /// A name for a new Quick access folder, to pin this into.
     NewFolder(Item),
     /// A new name for this Quick access folder.
@@ -987,6 +990,17 @@ impl App {
         self.ask(Prompt::Delete(playlist, title), &question, "Delete", "", true);
     }
 
+    /// Asks before deleting the open page's downloads, as the phone does.
+    pub(crate) fn ask_remove_downloads(&self, title: String, list: Option<String>, songs: Vec<String>) {
+        let about = match (&list, songs.len()) {
+            (Some(_), _) => format!("{title} will no longer be saved on this computer. Songs you downloaded by themselves stay."),
+            (None, 1) => format!("1 song from {title} will be deleted from this computer."),
+            (None, n) => format!("{n} songs from {title} will be deleted from this computer."),
+        };
+        self.ask(Prompt::RemoveDownloads { title, list, songs }, "Remove downloads?", "Remove", "", true);
+        self.ui.set_prompt_about(about.into());
+    }
+
     fn ask_sleep_length(&self, typed: &str) {
         self.ask(Prompt::SleepLength, "Custom length", "Start", typed, false);
     }
@@ -1000,6 +1014,7 @@ impl App {
         self.ui.set_prompt_action(action.into());
         self.ui.set_prompt_text(text.into());
         self.ui.set_prompt_confirm(confirm);
+        self.ui.set_prompt_about("".into());
         self.ui.set_prompt_open(true);
     }
 
@@ -1029,6 +1044,8 @@ impl App {
                     });
                 });
             }
+            Prompt::RemoveDownloads { title, list: Some(list), .. } => self.remove_download_list(list, title),
+            Prompt::RemoveDownloads { title, songs, .. } => self.remove_downloads(songs, title),
             Prompt::NewFolder(item) => {
                 if !text.trim().is_empty() {
                     self.pin_to(&item, Some(text.trim()));

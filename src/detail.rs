@@ -486,8 +486,16 @@ impl App {
     }
 
     /// The hero's download button: saves every song on the page, a list with
-    /// a page of its own kept up to date from then on.
+    /// a page of its own kept up to date from then on. Once saved, or on
+    /// its way as a list, it offers to take the downloads away instead.
     pub fn download_page(self: &Rc<Self>) {
+        let list = self.page_as_list().and_then(|item| lists::id_of(&item)).filter(|id| lists::is_kept(id));
+        let step = self.ui.get_header().download.step;
+        if step == 3 || step == 2 && list.is_some() {
+            let songs = self.page_songs().into_iter().filter_map(|(_, s)| s.video_id).filter(|id| crate::offline::is_downloaded(id));
+            self.ask_remove_downloads(self.ui.get_header().title.to_string(), list, songs.collect());
+            return;
+        }
         let missing: Vec<Item> = self
             .page_songs()
             .into_iter()
