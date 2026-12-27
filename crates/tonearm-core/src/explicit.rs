@@ -9,6 +9,8 @@
 //! - A music video goes by its song: explicit when the song is, and no clean
 //!   one is listed beside it.
 //!   One Deezer doesn't have is still looked for on YouTube Music.
+//! - YouTube Music leaves "(Clean)" out of some videos' names, so one is
+//!   only marked once its own title on YouTube has been read.
 //! - With no badge on either, Deezer's label decides, if it lists the song as
 //!   explicit and no clean one.
 //! - A song no one labels goes by its lyrics, once they are shown.
@@ -28,9 +30,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// How long a song found not to be explicit is left before asking again.
 const RECHECK_DAYS: u64 = 60;
-/// "No"s from before this moment, when the lookups last got better, are
-/// asked again.
-const RULES_SINCE: u64 = 1798387432;
+/// Answers from before this moment, when the lookups last got better, are
+/// asked for again.
+const RULES_SINCE: u64 = 1798391317;
 /// The most songs waiting to be looked up.
 const WAITING: usize = 400;
 /// Between two songs of a list. Deezer allows 50 requests in 5 seconds.
@@ -110,7 +112,10 @@ fn answers() -> MutexGuard<'static, HashMap<String, (Answer, u64)>> {
             .and_then(|path| std::fs::read(path).ok())
             .and_then(|text| serde_json::from_slice::<HashMap<String, (u64, u64)>>(&text).ok())
             .unwrap_or_default();
-        Mutex::new(kept.into_iter().filter_map(|(id, (code, at))| Some((id, (Answer::from_code(code)?, at)))).collect())
+        Mutex::new(kept.into_iter().filter_map(|(id, (code, at))| {
+            let answer = Answer::from_code(code)?;
+            (answer.by_user() || at >= RULES_SINCE).then_some((id, (answer, at)))
+        }).collect())
     }))
 }
 
@@ -174,7 +179,7 @@ pub fn show(item: &Item) -> bool {
         return true;
     }
     let Some(id) = item.video_id.as_deref() else { return false };
-    let fresh = answers().get(id).is_some_and(|(a, at)| a.by_user() || *at >= RULES_SINCE && now().saturating_sub(*at) < RECHECK_DAYS * 86_400);
+    let fresh = answers().get(id).is_some_and(|(a, at)| a.by_user() || now().saturating_sub(*at) < RECHECK_DAYS * 86_400);
     if FOUND.get().is_some() && !fresh && item.kind == Kind::Song && !item.episode && !crate::song_version::metered() {
         want(song_of(item, id), false);
     }
@@ -311,7 +316,26 @@ fn look_up(client: &Client, song: &Song, swears: bool) -> Result<bool, String> {
         return Ok(false);
     }
     let deezer = deezer.unwrap_or_default();
-    Ok(decide(song.video, on_youtube(client, song)?, deezer, swears))
+    if !decide(song.video, on_youtube(client, song)?, deezer, swears) {
+        return Ok(false);
+    }
+    // One whose title can't be read isn't marked.
+    Ok(!song.video || own_title(&song.id)?.is_some_and(|title| title_says(&title) != Some(false)))
+}
+
+/// The video's title as its uploader wrote it. None when YouTube won't say.
+fn own_title(id: &str) -> Result<Option<String>, String> {
+    let link = format!("https://www.youtube.com/watch?v={id}");
+    match agent().get("https://www.youtube.com/oembed").query("format", "json").query("url", &link).call() {
+        Ok(answer) => Ok(answer.into_json::<Value>().map_err(|e| e.to_string())?["title"].as_str().map(str::to_string)),
+        Err(ureq::Error::Status(code, _)) if (400..500).contains(&code) && code != 429 => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+fn agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| crate::innertube::agent(Duration::from_secs(10)))
 }
 
 fn decide(video: bool, youtube: Listed, deezer: Listed, swears: bool) -> bool {
@@ -364,11 +388,9 @@ fn on_youtube(client: &Client, song: &Song) -> Result<Listed, String> {
 
 /// None when Deezer doesn't have the song.
 fn on_deezer(song: &Song) -> Result<Option<Listed>, String> {
-    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
-    let agent = AGENT.get_or_init(|| crate::innertube::agent(Duration::from_secs(10)));
     let lead = song.artist.split([',', '&']).next().unwrap_or_default().trim().replace('"', "");
     let title = clean_title(&song.title, &song.artist);
-    let answer: Value = agent
+    let answer: Value = agent()
         .get("https://api.deezer.com/search")
         .set("User-Agent", "Tonearm")
         .query("q", &format!("artist:\"{lead}\" track:\"{title}\""))
@@ -453,6 +475,7 @@ mod tests {
         assert_eq!(title_says("I Wanna Love You (Explicit) [Radio Edit]"), Some(false));
         assert_eq!(title_says("Low (Official Video) [Explicit]"), Some(true));
         assert_eq!(title_says("Kendrick Lamar | Humble | clean"), Some(false));
+        assert_eq!(title_says("Travis Scott - SICKO MODE (Clean - Lyrics) ft. Drake"), Some(false));
         assert_eq!(title_says("Clean Bandit - Rather Be"), None);
         assert_eq!(title_says("Explicit"), None);
     }

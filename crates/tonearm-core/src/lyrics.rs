@@ -315,7 +315,7 @@ fn lrc_red(http: &Http, q: &Query) -> Option<Vec<Line>> {
     let body = get(
         http,
         "https://lrc.red/search.json",
-        &[("q", &format!("{} {}", q.title, q.artist))],
+        &[("q", &format!("{} {}", without_credit(q.title), q.artist))],
     )?;
     let json: Value = serde_json::from_str(&body).ok()?;
     let hits = json.get("hits")?.as_array()?;
@@ -337,6 +337,24 @@ fn normalized(s: &str) -> String {
         })
         .collect();
     spaced.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// A title with no "(feat. Someone)": sources that list the song without it
+/// don't find it with it.
+fn without_credit(title: &str) -> String {
+    let mut kept = title.to_string();
+    let mut from = 0;
+    while let Some(open) = kept[from..].find(['(', '[']).map(|at| from + at) {
+        let Some(close) = kept[open..].find([')', ']']).map(|at| open + at) else { break };
+        let first = kept[open + 1..close].split([' ', '.']).next().unwrap_or_default().to_lowercase();
+        if matches!(first.as_str(), "feat" | "ft" | "featuring") {
+            kept.replace_range(open..=close, "");
+        } else {
+            from = close + 1;
+        }
+    }
+    let kept = kept.split_whitespace().collect::<Vec<_>>().join(" ");
+    if kept.is_empty() { title.to_string() } else { kept }
 }
 
 /// Splits "Song (Live) - 2011 Remaster" into "song" and its extras.
@@ -450,8 +468,13 @@ fn best_hit(hits: &[Value], q: &Query) -> Option<String> {
 // ----------------------------------------------------------- BetterLyrics
 
 fn better_lyrics(http: &Http, q: &Query) -> Option<Vec<Line>> {
+    let plain = without_credit(q.title);
+    better_lyrics_as(http, q, &plain).or_else(|| if plain == q.title { None } else { better_lyrics_as(http, q, q.title) })
+}
+
+fn better_lyrics_as(http: &Http, q: &Query, title: &str) -> Option<Vec<Line>> {
     let seconds = (q.seconds as u32).to_string();
-    let mut query = vec![("s", q.title), ("a", q.artist)];
+    let mut query = vec![("s", title), ("a", q.artist)];
     if q.seconds > 0.0 {
         query.push(("d", &seconds));
     }
@@ -463,8 +486,13 @@ fn better_lyrics(http: &Http, q: &Query) -> Option<Vec<Line>> {
 // ----------------------------------------------------------------- LRCLIB
 
 fn lrclib(http: &Http, q: &Query) -> Option<Vec<Line>> {
+    let plain = without_credit(q.title);
+    lrclib_as(http, q, q.title).or_else(|| if plain == q.title { None } else { lrclib_as(http, q, &plain) })
+}
+
+fn lrclib_as(http: &Http, q: &Query, title: &str) -> Option<Vec<Line>> {
     let seconds = (q.seconds as u32).to_string();
-    let mut query = vec![("track_name", q.title), ("artist_name", q.artist)];
+    let mut query = vec![("track_name", title), ("artist_name", q.artist)];
     if q.seconds > 0.0 {
         query.push(("duration", &seconds));
     }
@@ -1116,6 +1144,24 @@ mod tests {
         let lines = parse_lrc("[00:10.00] first\n[00:12.50] second\n");
         assert_eq!((lines[0].start, lines[0].end), (10_000, 12_500));
         assert_eq!(lines[1].text, "second");
+    }
+
+    #[test]
+    fn a_featuring_credit_is_left_out_of_the_search() {
+        assert_eq!(without_credit("Too Many Nights (feat. Don Toliver)"), "Too Many Nights");
+        assert_eq!(without_credit("Umbrella [ft. JAY-Z] (Live)"), "Umbrella (Live)");
+        assert_eq!(without_credit("Song (Live) (Featuring Someone)"), "Song (Live)");
+        assert_eq!(without_credit("Feature (Part 2"), "Feature (Part 2");
+        assert_eq!(without_credit("(feat. X)"), "(feat. X)");
+    }
+
+    #[test]
+    #[ignore = "asks the lyrics sources"]
+    fn live_a_credited_song_gets_its_own_words() {
+        let q = Query { video_id: "CmSRd6S9Gx4", title: "Too Many Nights (feat. Don Toliver)", artist: "Metro Boomin & Future", seconds: 200.0, video: false };
+        let found = look_up(&Client::public(), &q).unwrap().unwrap();
+        println!("{} {:?}", found.source, found.lines.iter().take(8).map(|l| &l.text).collect::<Vec<_>>());
+        assert!(by_word(&found) && !found.lines.iter().any(|l| l.text.contains("--") || l.text.contains('–')));
     }
 
     #[test]
