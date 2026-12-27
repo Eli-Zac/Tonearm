@@ -60,9 +60,7 @@ fn db() -> MutexGuard<'static, Option<Connection>> {
 }
 
 fn open() -> Result<Connection, String> {
-    let folder = crate::store::data_dir().ok_or("No local data folder")?;
-    std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
-    let db = Connection::open(folder.join("listening.db")).map_err(|e| e.to_string())?;
+    let db = crate::store::database("listening.db")?;
     db.pragma_update(None, "journal_mode", "WAL").map_err(|e| e.to_string())?;
     db.pragma_update(None, "synchronous", "NORMAL").map_err(|e| e.to_string())?;
     db.execute_batch(SCHEMA).map_err(|e| e.to_string())?;

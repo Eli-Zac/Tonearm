@@ -131,6 +131,36 @@ pub(crate) fn reading(name: &str) -> Reading {
     }
 }
 
+/// Opens a database of ours in the data folder. One too damaged to open is
+/// set aside as `*.damaged` and a new one begun, or nothing would be kept in
+/// it ever again; one only in use is left alone.
+pub(crate) fn database(name: &str) -> Result<rusqlite::Connection, String> {
+    use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
+    let folder = data_dir().ok_or("No local data folder")?;
+    std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+    let open = || {
+        let db = rusqlite::Connection::open(folder.join(name))?;
+        db.query_row("SELECT COUNT(*) FROM sqlite_master", [], |_| Ok(()))?;
+        Ok(db)
+    };
+    match open() {
+        Err(e @ rusqlite::Error::SqliteFailure(rusqlite::ffi::Error { code: NotADatabase | DatabaseCorrupt, .. }, _)) => {
+            eprintln!("store: {name}: {e}; set aside and begun again");
+            // Its journal goes too, but last: it is no use without the rest.
+            for end in ["", "-wal", "-shm"] {
+                let (from, to) = (folder.join(format!("{name}{end}")), folder.join(format!("{name}{end}.damaged")));
+                match std::fs::rename(from, to) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
+                    _ => {}
+                }
+            }
+            open()
+        }
+        opened => opened,
+    }
+    .map_err(|e: rusqlite::Error| e.to_string())
+}
+
 /// An on/off setting, kept as "1" or "0"; `unset` until it is first saved.
 pub fn load_switch(name: &str, unset: bool) -> bool {
     load(name).map_or(unset, |text| if unset { text.trim() != "0" } else { text.trim() == "1" })
@@ -343,5 +373,24 @@ mod tests {
         assert!(!held().contains_key(name));
         assert_eq!(load(name), Some(text));
         clear(name);
+    }
+
+    #[test]
+    fn a_damaged_database_is_set_aside_and_one_in_use_is_not() {
+        let name = "store-test.db";
+        let file = data_dir().unwrap().join(name);
+        let aside = file.with_file_name("store-test.db.damaged");
+        let clean = || [&file, &aside].map(|f| std::fs::remove_file(f).ok());
+        clean();
+        let db = database(name).unwrap();
+        db.execute_batch("CREATE TABLE kept (n INTEGER); BEGIN EXCLUSIVE").unwrap();
+        assert!(database(name).is_err() && file.exists() && !aside.exists());
+        db.execute_batch("COMMIT").unwrap();
+        drop(db);
+        database(name).unwrap().query_row("SELECT COUNT(*) FROM kept", [], |_| Ok(())).unwrap();
+        std::fs::write(&file, "no database at all".repeat(300)).unwrap();
+        database(name).unwrap().execute_batch("CREATE TABLE kept (n INTEGER)").unwrap();
+        assert!(aside.exists());
+        clean();
     }
 }

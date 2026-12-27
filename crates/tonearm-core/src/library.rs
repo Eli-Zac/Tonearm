@@ -81,9 +81,7 @@ fn db() -> std::sync::MutexGuard<'static, Option<Connection>> {
 }
 
 fn open() -> Result<Connection, String> {
-    let folder = crate::store::data_dir().ok_or("No local data folder")?;
-    std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
-    let mut db = Connection::open(folder.join("library.db")).map_err(|e| e.to_string())?;
+    let mut db = crate::store::database("library.db")?;
     migrate(&mut db)?;
     Ok(db)
 }
