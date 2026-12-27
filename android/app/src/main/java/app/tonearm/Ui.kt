@@ -104,6 +104,7 @@ import androidx.compose.ui.draw.clipToBounds
 import kotlin.math.pow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import uniffi.tonearm_android.ExplicitFound
 import uniffi.tonearm_android.Header
 import uniffi.tonearm_android.Item
 import uniffi.tonearm_android.ItemKind
@@ -484,11 +485,22 @@ internal fun ItemArt(item: Item, playing: Boolean) {
         playing = playing && item.videoId != null, width = if (item.wide) 89.dp else 50.dp)
 }
 
-/** The marks before an item's line: mixed, then explicit. */
+/** The marks before an item's line: mixed, explicit, then which version of
+ *  the song it is. */
 @Composable
 private fun ItemMarks(item: Item) {
     if (item.mixed) MixedMark()
-    if (item.explicit) Explicit()
+    if (item.videoId?.let { ExplicitSongs.found[it] } ?: item.explicit) SongBadge("E")
+    if (item.version.isNotEmpty()) SongBadge(item.version)
+}
+
+/** Songs found to be explicit, or not, after their row was shown. */
+object ExplicitSongs : ExplicitFound {
+    val found = mutableStateMapOf<String, Boolean>()
+
+    override fun found(videoId: String, explicit: Boolean) {
+        found[videoId] = explicit
+    }
 }
 
 /** A playlist's song as Spotify lays it out (see [ItemRow]'s `onMenu`),
@@ -718,14 +730,16 @@ fun Rank(rank: Int, trend: Trend, playing: Boolean) {
     Spacer(Modifier.width(12.dp))
 }
 
-/** The small "E" before an explicit song's artist. */
+/** A small badge before a song's artist: the "E" of an explicit one, or
+ *  which version it is. */
 @Composable
-fun Explicit() {
+private fun SongBadge(text: String) {
+    val room = if (text.length == 1) Modifier.width(14.dp) else Modifier.padding(horizontal = 4.dp)
     Box(
-        Modifier.padding(end = 6.dp).size(14.dp).clip(Tonearm.tagShape).background(Tonearm.faint),
+        Modifier.padding(end = 6.dp).height(14.dp).clip(Tonearm.tagShape).background(Tonearm.faint).then(room),
         contentAlignment = Alignment.Center,
     ) {
-        Text("E", color = Tonearm.bg, fontFamily = Tonearm.font, fontWeight = FontWeight.Bold, fontSize = 9.sp, lineHeight = 9.sp)
+        Text(text, color = Tonearm.bg, fontFamily = Tonearm.font, fontWeight = FontWeight.Bold, fontSize = 9.sp, lineHeight = 9.sp)
     }
 }
 
@@ -751,7 +765,7 @@ fun GridRow(item: Item, playing: Boolean, onClick: () -> Unit, onMenu: () -> Uni
         Column(Modifier.weight(1f).padding(start = 14.dp)) {
             Title(item.title, color = if (playing) Tonearm.accent else Tonearm.text)
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (item.explicit) Explicit()
+                ItemMarks(item)
                 Dim(LocalSongLine.current?.invoke(item) ?: item.line())
             }
         }
@@ -2385,7 +2399,7 @@ fun TopResultCard(
             Column(Modifier.weight(1f).padding(start = 14.dp)) {
                 Title(item.title, color = if (playing) Tonearm.accent else Tonearm.text)
                 Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (item.explicit) Explicit()
+                    ItemMarks(item)
                     Dim(item.line())
                 }
             }

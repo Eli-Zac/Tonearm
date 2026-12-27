@@ -100,6 +100,8 @@ pub enum MenuAction {
     SoundSync,
     /// Shares the mix into or out of the song playing as a link.
     ShareTransition,
+    /// Says the song is explicit, or isn't (`Core::mark_explicit`).
+    MarkExplicit { explicit: bool },
     /// Opens the report sheet for the last mix heard.
     ReportMix,
     /// Opens the share sheet with this link to the item.
@@ -211,6 +213,7 @@ fn action(action: core::Action) -> MenuAction {
         A::MovePin => MenuAction::MovePin,
         A::SoundSync => MenuAction::SoundSync,
         A::ShareTransition => MenuAction::ShareTransition,
+        A::MarkExplicit(explicit) => MenuAction::MarkExplicit { explicit },
         A::ReportMix => MenuAction::ReportMix,
         A::Share(link) => MenuAction::Share { link },
     }

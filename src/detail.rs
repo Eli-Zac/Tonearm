@@ -380,7 +380,7 @@ impl App {
     /// Updates the downloaded marks on the page and in the queue. Runs
     /// whenever a download finishes or is removed.
     pub fn refresh_downloaded(&self) {
-        self.refresh_download_marks(None);
+        self.refresh_marks(None);
     }
 
     /// Moves the progress ring of one song that is downloading.
@@ -392,12 +392,12 @@ impl App {
             return;
         }
         SHOWN.set(Some(std::time::Instant::now()));
-        self.refresh_download_marks(Some(video_id));
+        self.refresh_marks(Some(video_id));
     }
 
-    /// Updates the download marks on the page and in the queue: saved,
+    /// Updates the marks on the page and in the queue: explicit, saved,
     /// downloading, and how far. With `only`, just that song's rows.
-    fn refresh_download_marks(&self, only: Option<&str>) {
+    pub(crate) fn refresh_marks(&self, only: Option<&str>) {
         let marks = |item: &Item| {
             let id = item.video_id.as_deref()?;
             if only.is_some_and(|o| o != id) {
@@ -406,14 +406,16 @@ impl App {
             let saved = crate::offline::is_downloaded(id);
             let busy = !saved && crate::offline::is_downloading(id);
             let progress = if busy { crate::offline::progress(id) } else { 0.0 };
-            Some((saved, busy, progress))
+            Some((saved, busy, progress, tonearm_core::explicit::is_explicit(item)))
         };
-        let apply = |data: &mut crate::ItemData, (saved, busy, progress): (bool, bool, f32)| {
+        let apply = |data: &mut crate::ItemData, (saved, busy, progress, explicit): (bool, bool, f32, bool)| {
             let changed = data.downloaded != saved
                 || data.downloading != busy
+                || data.explicit != explicit
                 || (data.progress - progress).abs() > f32::EPSILON;
             data.downloaded = saved;
             data.downloading = busy;
+            data.explicit = explicit;
             data.progress = progress;
             changed
         };

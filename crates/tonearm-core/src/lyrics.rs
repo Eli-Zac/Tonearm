@@ -123,7 +123,11 @@ static SHOWN: Mutex<String> = Mutex::new(String::new());
 /// download, or the first source's that has them. Blocks.
 pub fn fetch(client: &Client, q: &Query) -> Option<Lyrics> {
     let last = std::mem::replace(&mut *SHOWN.lock().unwrap_or_else(PoisonError::into_inner), q.video_id.to_string());
-    find(client, q, last == q.video_id)
+    let found = find(client, q, last == q.video_id);
+    if let Some(lyrics) = &found {
+        crate::explicit::lyrics_came(q, &lyrics.lines);
+    }
+    found
 }
 
 /// As `fetch`, for a song not on yet, or not to show.

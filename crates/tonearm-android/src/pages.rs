@@ -72,6 +72,10 @@ pub struct Item {
     /// A song on an upcoming release not out yet: greyed, nothing to play.
     #[uniffi(default = false)]
     pub unreleased: bool,
+    /// REMIX, LIVE or COVER, a badge beside the E. Empty for the usual
+    /// recording.
+    #[uniffi(default = "")]
+    pub version: String,
     /// Why it was picked for you: "Sounds like Rendezvous by Don Toliver"
     /// under a daily discover card. Empty when there is nothing to say.
     #[uniffi(default = "")]
@@ -328,7 +332,8 @@ pub fn item(i: &model::Item) -> Item {
         params: i.params.clone(),
         artist,
         album: i.album.as_ref().map(|(name, _)| name.clone()).unwrap_or_default(),
-        explicit: i.explicit,
+        explicit: tonearm_core::explicit::show(i),
+        version: tonearm_core::song_marks::version(i).into(),
         artists: links(&i.artists),
         album_id: i.album.as_ref().map(|(_, id)| id.clone()),
         library_playlist: i.library.as_ref().map(|(playlist, _)| playlist.clone()),

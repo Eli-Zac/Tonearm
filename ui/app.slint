@@ -190,6 +190,9 @@ export struct ItemData {
     // Marked explicit: an E badge before the subtitle, or after the title
     // when there is none.
     explicit: bool,
+    // REMIX, LIVE or COVER, a badge beside that one; "" for the usual
+    // recording.
+    version: string,
     // On a chart, the move since the last one: 0 none, 1 up, 2 down,
     // 3 level.
     trend: int,
@@ -6749,23 +6752,33 @@ component HeroProgress inherits HeroIcon {
     }
 }
 
-// The small E that marks a song explicit, as Spotify draws it.
-component ExplicitBadge inherits VerticalLayout {
+component SongBadge inherits VerticalLayout {
+    in property <string> text;
+    property <bool> letter: root.text == "E";
     alignment: center;
     Rectangle {
-        width: 16px;
+        width: root.letter ? 16px : ceil((words.preferred-width + 10px) / 1px) * 1px;
         height: 16px;
         border-radius: 3px;
         background: #ffffff1a;
-        Text {
-            text: "E";
+        words := Text {
+            text: root.text;
             color: #ebebeb;
-            font-size: 11px;
+            font-size: root.letter ? 11px : 10px;
             font-weight: 700;
             horizontal-alignment: center;
             vertical-alignment: center;
         }
     }
+}
+
+// A song's small badges: the E of an explicit one, as Spotify draws it, and
+// which version it is.
+component SongBadges inherits HorizontalLayout {
+    in property <ItemData> item;
+    spacing: 4px;
+    if root.item.explicit: SongBadge { text: "E"; }
+    if root.item.version != "": SongBadge { text: root.item.version; }
 }
 
 // The mark of a playlist with mix mode on, as Spotify draws it: a grey
@@ -6841,7 +6854,7 @@ component ItemLine inherits HorizontalLayout {
             colorize: root.badge-color;
         }
     }
-    if root.item.explicit: ExplicitBadge { }
+    if root.item.explicit || root.item.version != "": SongBadges { item: root.item; }
     run-line := RunLine {
         horizontal-stretch: 1;
         runs: root.links ? root.runs : [];
@@ -6916,7 +6929,7 @@ component ArtRow inherits Rectangle {
     out property <bool> link-hovered: run-line.hovered;
     property <length> title-h: root.small ? 20px : 22px;
     property <length> line-h: root.small ? 18px : 20px;
-    property <bool> has-line: root.line != "" || root.item.explicit || root.pinned || root.item.mixed || root.badge.width > 0;
+    property <bool> has-line: root.line != "" || root.item.explicit || root.item.version != "" || root.pinned || root.item.mixed || root.badge.width > 0;
     // The title and line as one block, centred on the art.
     property <length> top: (root.height - root.title-h - (root.has-line ? root.line-h : 0px)) / 2;
     height: root.art-size + 12px;
@@ -7752,23 +7765,27 @@ component SongRow inherits SongSource {
             horizontal-stretch: 1;
             spacing: 3px;
             // With no subtitle, as on an album, or in the Compact view, the
-            // E follows the title. Placed by hand, so the title can elide
+            // badges follow the title. Placed by hand, so the title can elide
             // before it.
             title-line := Rectangle {
-                property <bool> badge: item.explicit && (item.subtitle == "" || root.dense);
+                property <bool> badge: (item.explicit || item.version != "") && (item.subtitle == "" || root.dense);
+                property <length> badge-room: self.badge ? title-badges.preferred-width + 6px : 0px;
                 height: title.preferred-height;
                 title := SongName {
                     live: root.hovered && root.song && !root.item.pending;
                     x: 0;
-                    width: min(self.preferred-width, parent.width - (parent.badge ? 16px + 6px : 0px));
+                    width: min(self.preferred-width, parent.width - parent.badge-room);
                     text: item.title;
                     color: current || root.is-now ? Theme.accent : Theme.text;
                     font-size: root.dense ? 15px : 16px;
                     font-weight: 500;
                     overflow: elide;
                 }
-                if title-line.badge: ExplicitBadge {
+                title-badges := SongBadges {
+                    item: root.item;
+                    visible: title-line.badge;
                     x: title.width + 6px;
+                    width: self.preferred-width;
                     y: (title-line.height - 16px) / 2;
                     height: 16px;
                 }
@@ -7776,7 +7793,7 @@ component SongRow inherits SongSource {
             if item.subtitle != "" && !root.dense: HorizontalLayout {
                 height: 18px;
                 spacing: 5px;
-                if item.explicit: ExplicitBadge {}
+                if item.explicit || item.version != "": SongBadges { item: root.item; }
                 RunLine {
                     text: item.subtitle;
                     runs: root.show-album ? item.short-runs : item.runs;

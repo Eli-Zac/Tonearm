@@ -71,6 +71,8 @@ pub enum Action {
     SaveToFile(Item),
     /// Has the song's Enhanced vocals made next.
     Enhance(Item),
+    /// Whether the song is to show as explicit, as the user says.
+    MarkExplicit(Item, bool),
     /// Likes a song that is not the one playing.
     Like(Item),
     /// Likes or unlikes the song that is playing.
@@ -489,6 +491,7 @@ impl App {
             A::Download | A::RemoveDownload => Action::ToggleDownload(item.clone()),
             A::SaveToFile => Action::SaveToFile(item.clone()),
             A::Enhance => Action::Enhance(item.clone()),
+            A::MarkExplicit(explicit) => Action::MarkExplicit(item.clone(), explicit),
             A::Like => Action::Like(item.clone()),
             A::LikePlaying => Action::LikePlaying,
             A::ShareTransition => Action::ShareTransition,
@@ -827,6 +830,12 @@ impl App {
             Action::RemoveDownloads(id, title) => self.remove_download_list(id, title),
             Action::SaveToFile(item) => self.save_to_file(item),
             Action::Enhance(item) => self.enhance_picked(item),
+            Action::MarkExplicit(item, explicit) => {
+                if let Some(id) = &item.video_id {
+                    tonearm_core::explicit::set(id, explicit);
+                    self.toast(tonearm_core::explicit::set_words(&item.title, explicit));
+                }
+            }
             Action::Like(item) => {
                 if let Some(video_id) = item.video_id.clone() {
                     let client = self.client.clone();

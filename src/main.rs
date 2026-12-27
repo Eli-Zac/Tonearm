@@ -1880,7 +1880,8 @@ impl App {
                 !offline::is_downloaded(id) && offline::is_downloading(id)
             }),
             progress: item.video_id.as_deref().map(offline::progress).unwrap_or(0.0),
-            explicit: item.explicit,
+            explicit: tonearm_core::explicit::show(item),
+            version: tonearm_core::song_marks::version(item).into(),
             trend: match item.trend {
                 Trend::None => 0,
                 Trend::Up => 1,
@@ -11734,6 +11735,10 @@ translate: Cell::new(load_translate()),
     app.repair_downloads();
     app.begin_downloads();
     tonearm_core::lyrics_saved::begin(&app.client, music_video::metered);
+    tonearm_core::explicit::begin(|id, _| {
+        let id = id.to_string();
+        on_ui(move |app| app.refresh_marks(Some(&id)));
+    });
     app.check_update(true, args.iter().any(|a| a == "--preview-update"));
     app.test_mix_editor();
     app.schedule_syncs();

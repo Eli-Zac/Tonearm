@@ -32,6 +32,7 @@ object Connection {
         // show, which on Wi-Fi only depends on the connection being metered.
         val core = context.tonearmCore
         online = manager.getNetworkCapabilities(manager.activeNetwork)?.isUsable() ?: false
+        core.hearExplicit(ExplicitSongs)
         core.setMetered(manager.isActiveNetworkMetered)
         runCatching {
             manager.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {

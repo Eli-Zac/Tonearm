@@ -237,6 +237,23 @@ impl Tonearm {
         offline::begin(self.resolver.clone(), innertube::agent(std::time::Duration::from_secs(20)), metered);
         offline::lists::begin(&self.client, metered);
         tonearm_core::lyrics_saved::begin(&self.client, metered);
+        tonearm_core::explicit::begin(|id, explicit| {
+            if let Some(marks) = &*crate::EXPLICIT.lock().unwrap() {
+                marks.found(id.into(), explicit);
+            }
+        });
+    }
+
+    /// `marks` hears of each song found to be explicit, or not, after it was
+    /// shown.
+    pub fn hear_explicit(&self, marks: std::sync::Arc<dyn crate::ExplicitFound>) {
+        *crate::EXPLICIT.lock().unwrap() = Some(marks);
+    }
+
+    /// The user says whether a song is explicit. What to tell them.
+    pub fn mark_explicit(&self, video_id: String, title: String, explicit: bool) -> String {
+        tonearm_core::explicit::set(&video_id, explicit);
+        tonearm_core::explicit::set_words(&title, explicit)
     }
 
     /// A music video's picture alone (no sound), to show in step with the
