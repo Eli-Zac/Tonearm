@@ -33,6 +33,11 @@ import kotlin.math.roundToInt
 /** How rows passed by a dragged one slide aside, as on Windows. */
 internal val slideEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 
+/** How far a list scrolls each second with a row held right at its edge: at
+ *  first, and once held there a while. */
+private val edgeSpeed = 1200.dp
+private val edgeSpeedHeld = 3600.dp
+
 /**
  * Dragging rows of a list into a new order, the same in every list that
  * has it (the queue's Next up, Edit order and a Party's members; the Windows build's
@@ -93,22 +98,31 @@ fun Modifier.rowDrag(
     val latestMove by rememberUpdatedState(onMove)
     val latestCount by rememberUpdatedState(count)
     // Near the list's top or bottom edge the list scrolls under the held
-    // row, faster the closer it gets.
+    // row, faster the closer it gets and the longer it is held there. By the
+    // clock, so it is as fast on any screen.
     LaunchedEffect(drag, drag.active) {
         if (!drag.active) return@LaunchedEffect
+        var last = withFrameNanos { it }
+        var held = 0f
         while (true) {
-            withFrameNanos { }
+            val now = withFrameNanos { it }
+            val seconds = ((now - last) / 1e9f).coerceAtMost(0.05f)
+            last = now
             val y = drag.fingerY
             val h = drag.viewHeight
-            val speed = when {
-                y < edgePx -> -(edgePx - y) / edgePx * 22f
-                y > h - edgePx -> (y - (h - edgePx)) / edgePx * 22f
+            val near = when {
+                y < edgePx -> -(edgePx - y) / edgePx
+                y > h - edgePx -> (y - (h - edgePx)) / edgePx
                 else -> 0f
             }
-            if (speed != 0f) {
-                list.scrollBy(speed)
-                drag.to = drag.target(list, rowPx, latestCount, latestPlace)
+            if (near == 0f) {
+                held = 0f
+                continue
             }
+            held += seconds
+            val speed = edgeSpeed + (edgeSpeedHeld - edgeSpeed) * (held / 1.5f).coerceAtMost(1f)
+            list.scrollBy(near * with(density) { speed.toPx() } * seconds)
+            drag.to = drag.target(list, rowPx, latestCount, latestPlace)
         }
     }
     return this
