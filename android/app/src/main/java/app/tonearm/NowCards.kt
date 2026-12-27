@@ -43,10 +43,13 @@ fun NowCards(
     onFollow: (channelId: String, follow: Boolean, name: String) -> Unit,
     onMenu: (Song) -> Unit,
     modifier: Modifier = Modifier,
+    arriving: () -> Boolean = { false },
 ) {
+    // The cards out of sight below wait for the page to finish sliding up.
+    val here by remember { derivedStateOf { !arriving() } }
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         NextCard(core, now, onQueue, onMenu)
-        if (song != null) {
+        if (song != null && here) {
             ArtistCard(core, song, onOpenArtist, onFollow)
             CreditsCard(core, song, onOpenArtist)
         }

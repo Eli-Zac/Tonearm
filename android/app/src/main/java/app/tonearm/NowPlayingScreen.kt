@@ -95,6 +95,8 @@ fun NowPlayingScreen(
     /** Whether it is meant to be showing: opened again, it comes back
      *  from wherever the last swipe left it. */
     open: Boolean = true,
+    /** Whether it is still sliding up. */
+    arriving: () -> Boolean = { false },
     /** A developer account's Auto mix just heard: its one-tap rating
      *  takes the panel buttons' row until answered. */
     rateMix: Boolean = false,
@@ -165,6 +167,7 @@ fun NowPlayingScreen(
                     core, now, playing, onQueue, onOpenArtist, onFollow,
                     onMenu = { onMenu(it.asItem()) },
                     Modifier.graphicsLayer { alpha = coverT },
+                    arriving,
                 )
             },
         ) {

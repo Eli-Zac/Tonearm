@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.CubicBezierEasing
@@ -396,6 +397,7 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
         }
     }
     val playingId = now?.let { controller?.currentMediaItem?.mediaId }
+    val playingRef = rememberUpdatedState(playingId)
     // Whether the song playing is liked: null until YouTube Music says.
     // Shared with the notification's, the car's and the watch's heart.
     val liked = LikeState.of(playingId)
@@ -519,7 +521,10 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
         runPlay(playingFromPage(DJ_LIVE, "Tonearm DJ"), waits = false, onStarted = { openForPlay(waits = false) }, call = call)
     }
 
-    val actions = object : Actions {
+    // One object for good, reading what changes as state: a new one with
+    // each step of a song starting drew the whole page under Now Playing
+    // again while it slid up.
+    val actions = remember(core, controller) { object : Actions {
         override fun open(id: String, params: String?, title: String) {
             if (id == DJ_LIVE) {
                 LiveDj.open = true
@@ -605,8 +610,8 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
             // when the page was opened by another of the artist's ids.
             menuItem = menuItem?.copy(inLibrary = followed, onPage = true)
         }
-        override val playing: String? get() = playingId
-        override val playingNow: Boolean get() = now?.playing == true
+        override val playing: String? get() = playingRef.value
+        override val playingNow: Boolean get() = nowRef.value?.playing == true
         override fun togglePlay() {
             controller?.let { if (it.isPlaying) it.pause() else it.play() }
         }
@@ -705,7 +710,7 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
         override fun downloadCollection(item: Item) = downloadCall { core.downloadCollection(item) }
         override fun removeDownloads(videoIds: List<String>) = downloadCall { core.removeDownloads(videoIds) }
         override fun removeDownloadList(pageId: String) = downloadCall { core.removeDownloadList(pageId) }
-    }
+    } }
 
     // What a song's menu does, through the app.
     val host = object : MenuHost {
@@ -889,6 +894,7 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
                     onFollow = actions::follow,
                     onSwipedAway = { swipedAway = true },
                     open = nowPlayingOpen,
+                    arriving = { transition.currentState != EnterExitState.Visible },
                     rateMix = rateMix != null,
                     onRated = { rateMix = null },
                 ) { nowPlayingOpen = false }
