@@ -760,12 +760,17 @@ pub const STATE_EVERY: Duration = Duration::from_secs(15);
 /// at most four times a second, under the server's 50 messages in 10 s.
 const STATE_GAP: Duration = Duration::from_millis(250);
 
+/// How far, in milliseconds, the place may be from where the other devices
+/// run it on to before they are told: a song slow to start or held up would
+/// leave their lyrics and video ahead.
+const PLACE_OFF: u64 = 100;
+
 /// More states than this in 10 s is more than playing ever makes: the log
 /// then says what keeps changing.
 const BUSY: usize = 20;
 
 /// Decides when a host sends its state: when anything other than the place
-/// in the song changed, when the place jumped (a seek), and every
+/// in the song changed, when the place jumped (a seek, a hold-up), and every
 /// [`STATE_EVERY`] anyway, never sooner than [`STATE_GAP`] after the last.
 /// The place moving on as the song plays is no change: guests run their
 /// own clock between states.
@@ -796,7 +801,7 @@ impl Pacer {
             Some(at) if at.elapsed() < STATE_GAP => false,
             Some(at) => {
                 let expected = if self.playing { self.position + at.elapsed().as_millis() as u64 } else { self.position };
-                key != self.key || at.elapsed() >= STATE_EVERY || position.abs_diff(expected) > 2000
+                key != self.key || at.elapsed() >= STATE_EVERY || position.abs_diff(expected) > PLACE_OFF
             }
         };
         if due {
@@ -1698,9 +1703,12 @@ mod tests {
         assert!(pacer.due(&state("A", 1000)));
         later(&mut pacer);
         // Played on a little: no news.
-        assert!(!pacer.due(&state("A", 1100)));
+        assert!(!pacer.due(&state("A", 1300)));
         // Seeked well ahead.
         assert!(pacer.due(&state("A", 60_000)));
+        later(&mut pacer);
+        // Held up a moment, which leaves the others ahead.
+        assert!(pacer.due(&state("A", 60_100)));
         later(&mut pacer);
         // A mix into the song running on, as the place does: no news.
         let mut mixing = state("A", 60_100);

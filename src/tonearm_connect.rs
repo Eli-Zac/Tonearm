@@ -145,8 +145,9 @@ impl App {
             Some(self.ui.get_volume()),
             player.queue.shuffle(),
             player.queue.repeat,
-            // This computer's own lyrics run on the engine's place too.
-            0,
+            // As its own lyrics and video are held back. A cast's delay
+            // wavers, and each new one would send the state again.
+            if self.is_casting() { 0 } else { status.lag_ms.load(Ordering::SeqCst) },
         );
         let mut state = state;
         if !state.is_null() {
@@ -526,10 +527,10 @@ impl App {
                 linked.asked = None;
             }
         }
-        let (same_song, same_list) = {
+        let (songs, same_list) = {
             let player = self.player.borrow();
             let id = |i: &Item| i.video_id.clone();
-            (player.queue.items().first().map(id) == items.first().map(id), player.queue.items().iter().map(id).eq(items.iter().map(id)))
+            ([player.queue.items(), &items].map(|list| list.first().and_then(id)), player.queue.items().iter().map(id).eq(items.iter().map(id)))
         };
         if same_list {
             return;
@@ -543,23 +544,27 @@ impl App {
         self.party_count_queued();
         self.rebuild_queue_model();
         self.show_now();
-        if !same_song && !self.player.borrow().queue.items().is_empty() {
+        if songs[0] != songs[1] && !self.player.borrow().queue.items().is_empty() {
             // Come in by a mix on the other device: the mix animation, as it
             // shows it, for what of the mix is left. (Short ones aren't
             // animated there either.)
             let length = remote.state["mix_in_ms"].as_u64().unwrap_or(0);
             let elapsed = remote.state["mix_in_elapsed_ms"].as_u64().unwrap_or(0);
             let left = (length >= 2000 && elapsed + 500 < length).then(|| (length - elapsed) as f32 / 1000.0);
-            if left.is_some() {
-                ui.set_fade_title(ui.get_track_title());
-                ui.set_fade_artist(ui.get_track_artist());
-                ui.set_fade_art(ui.get_track_art());
-                ui.set_fade_has_art(ui.get_track_has_art());
-            }
-            self.change_by("showing another device's song").show_track(0);
-            if let Some(seconds) = left {
-                self.ui.invoke_begin_crossfade(seconds);
-            }
+            self.show_remote_song("showing another device's song", songs, left);
+        }
+    }
+
+    /// Shows the first of another device's songs, `why` for the log: mixed
+    /// into from the one on show for `left` more seconds, if it came in by a
+    /// mix there. `songs` are the two's ids.
+    pub(crate) fn show_remote_song(self: &Rc<Self>, why: &'static str, songs: [Option<String>; 2], left: Option<f32>) {
+        let show = || {
+            self.change_by(why).show_track(0);
+        };
+        match left {
+            Some(seconds) => self.fade_out_under(songs.map(Option::unwrap_or_default), seconds, true, show),
+            None => show(),
         }
     }
 
