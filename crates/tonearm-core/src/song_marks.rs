@@ -24,7 +24,7 @@ fn of_title(title: &str) -> &'static str {
     let any = |is: fn(&[&str], bool) -> bool| notes.iter().any(|note| is(&words(&note.text), note.bracketed));
     let main = main.to_lowercase();
     let main = words(&main);
-    if any(is_remix) || main.len() > 1 && matches!(main.last(), Some(&"remix" | &"rmx")) {
+    if any(is_remix) || title.to_lowercase().starts_with("nightcore ") || main.len() > 1 && matches!(main.last(), Some(&"remix" | &"rmx")) {
         "REMIX"
     } else if any(is_cover) || main.len() > 2 && is_cover(&main, false) {
         "COVER"
@@ -85,10 +85,17 @@ fn is_remix(note: &[&str], bracketed: bool) -> bool {
         // "Remix to Ignition" after a dash is a song's own name.
         return bracketed || note.last().is_some_and(|w| w.starts_with("rem") || *w == "rmx") || note.first() != Some(&"remix");
     }
+    // The song made slower or faster by someone else, or into another.
+    let says = |phrase: &[&str]| note.windows(phrase.len()).any(|w| w == phrase);
+    if ["slowed", "nightcore", "mashup", "bootleg"].iter().any(|w| note.contains(w)) || says(&["sped", "up"]) || says(&["speed", "up"]) {
+        return true;
+    }
     // Someone's mix, but not the song's own in another cut or sound.
-    const OWN: [&str; 12] =
-        ["original", "radio", "album", "extended", "single", "stereo", "mono", "main", "the", "video", "full", "atmos"];
-    matches!(note, [.., by, "mix"] if bracketed && !OWN.contains(by) && !is_number(by))
+    const OWN: [&str; 22] = [
+        "original", "radio", "album", "extended", "single", "stereo", "mono", "main", "the", "video", "full", "atmos", "clean",
+        "explicit", "short", "long", "live", "tv", "film", "movie", "12", "7",
+    ];
+    matches!(note, [.., by, "mix" | "edit" | "flip" | "rework"] if bracketed && !OWN.contains(by) && !is_number(by))
 }
 
 fn is_cover(note: &[&str], bracketed: bool) -> bool {
@@ -109,7 +116,8 @@ fn is_cover(note: &[&str], bracketed: bool) -> bool {
 }
 
 fn is_live(note: &[&str], bracketed: bool) -> bool {
-    if note.contains(&"unplugged") {
+    // "(SiriusXM Session)": played for a station. "Sessions" names albums too.
+    if note.contains(&"unplugged") || bracketed && note.len() > 1 && note.last() == Some(&"session") {
         return true;
     }
     note.iter().enumerate().filter(|(_, w)| **w == "live").any(|(at, _)| {
@@ -162,6 +170,14 @@ mod tests {
             "Blinding lights remix",
             "Midnight City (Eric Prydz Private Remix)",
             "Closer (Skrillex Mix)",
+            "strangers (slowed + reverb)",
+            "Space Song [Slowed & Reverbed]",
+            "Heat Waves - Slowed",
+            "Sweater Weather (Sped Up)",
+            "Nightcore - Angel With A Shotgun",
+            "Bad Guy x Blue (Mashup)",
+            "Hide and Seek (Fred Falke Edit)",
+            "Glue (DJ Seinfeld Flip)",
         ]);
         all("LIVE", &[
             "Hotel California (Live)",
@@ -174,6 +190,7 @@ mod tests {
             "Creep (Acoustic Live)",
             "Yellow (Live in Buenos Aires)",
             "Hotel California (Live 1977) [HD]",
+            "Linger (SiriusXM Session)",
         ]);
         all("COVER", &[
             "Creep (Acoustic cover)",
@@ -205,6 +222,11 @@ mod tests {
             "Levels (Original Mix)",
             "Strobe (Radio Mix)",
             "Come Together (2019 Mix)",
+            "Titanium (Radio Edit)",
+            "One More Time (Short Edit)",
+            "Insomnia (12\" Mix)",
+            "Slowed Down",
+            "Speed Up",
             "In the Mix",
             "Alive",
         ]);
