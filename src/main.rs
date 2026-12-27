@@ -161,6 +161,13 @@ const BEAT_TICK: Duration = Duration::from_millis(66);
 /// How long the background takes to fade from one song's colours to the
 /// next's.
 const BACKDROP_FADE: Duration = Duration::from_millis(800);
+
+/// How far a background fade begun at `at` is, eased in and out. None once
+/// it is done.
+fn faded(at: Instant) -> Option<f32> {
+    let k = at.elapsed().as_secs_f32() / BACKDROP_FADE.as_secs_f32();
+    (k < 1.0).then(|| k * k * (3.0 - 2.0 * k))
+}
 /// How long one song's lyrics take to fade out, and the next's to fade in
 /// (`lyrics-leaving` in app.slint).
 const LYRICS_SWAP: Duration = Duration::from_millis(300);
@@ -1099,6 +1106,9 @@ struct App {
     /// The last song's blur while the background fades from it, and when
     /// that began.
     backdrop_old: RefCell<Option<(slint::SharedPixelBuffer<slint::Rgba8Pixel>, Instant)>>,
+    /// The song the heart and the playlist tick are for, and how they last
+    /// stood for each song shown.
+    marks: RefCell<(Option<String>, HashMap<String, (bool, bool)>)>,
     /// Whether a frame of the flow is being made (`flow`), and whether
     /// another was asked for meanwhile.
     flow_busy: Cell<bool>,
@@ -1106,9 +1116,6 @@ struct App {
     /// Where the playing video's chapters start, in ms, for marking the one
     /// playing. Empty for a song or a video with none.
     chapter_starts: RefCell<Vec<u64>>,
-    /// The song the heart and the playlist tick are for, and how they last
-    /// stood for each song shown.
-    marks: RefCell<(Option<String>, HashMap<String, (bool, bool)>)>,
     /// Whether closing the window sends Tonearm to the tray.
     close_to_tray: Cell<bool>,
     /// Open while AI assistants may control Tonearm.
@@ -5642,13 +5649,6 @@ impl App {
         eprintln!("song change at {}: {cause}, {:.1} of {:.1} s in, to {title}", unix_now(), seconds(&status.position_ms), seconds(&status.duration_ms));
     }
 
-    fn show_track(self: &Rc<Self>, index: usize) -> Option<(Item, u64)> {
-        let _span = ui_timing::span("song change");
-        self.log_change(index);
-        if index != self.player.borrow().queue.index() {
-            let seconds = |ms: &AtomicU64| ms.load(Ordering::SeqCst) as f32 / 1000.0;
-            let status = &self.audio.status;
-            self.dj_over(seconds(&status.position_ms), seconds(&status.duration_ms));
     /// How the heart and the playlist tick last stood for the song coming
     /// on, so a liked song's heart isn't empty until YouTube Music answers.
     /// Keeps how they stand for the one going.
@@ -5664,6 +5664,13 @@ impl App {
         coming.and_then(|id| seen.get(id)).copied().unwrap_or_default()
     }
 
+    fn show_track(self: &Rc<Self>, index: usize) -> Option<(Item, u64)> {
+        let _span = ui_timing::span("song change");
+        self.log_change(index);
+        if index != self.player.borrow().queue.index() {
+            let seconds = |ms: &AtomicU64| ms.load(Ordering::SeqCst) as f32 / 1000.0;
+            let status = &self.audio.status;
+            self.dj_over(seconds(&status.position_ms), seconds(&status.duration_ms));
         }
         let (item, generation) = {
             let mut player = self.player.borrow_mut();
@@ -5686,6 +5693,8 @@ impl App {
         };
         let (artist, album, seconds) = credits_with_album(&item);
         let ui = &self.ui;
+        let (was_liked, was_listed) = self.marks_for(item.video_id.as_deref());
+        self.player.borrow_mut().liked = was_liked;
         ui.invoke_end_crossfade();
         self.outgoing.borrow_mut().take();
         ui.set_fade_motion_on(false);
@@ -5693,8 +5702,6 @@ impl App {
         ui.set_has_track(true);
         ui.set_track_title(item.title.as_str().into());
         ui.set_track_artist(artist.as_str().into());
-        let (was_liked, was_listed) = self.marks_for(item.video_id.as_deref());
-        self.player.borrow_mut().liked = was_liked;
         self.show_track_links(&item, &artist);
         ui.set_queue_index(index as i32);
         self.sync_up_next();
@@ -6988,6 +6995,8 @@ impl App {
             return;
         };
         start(self, generation);
+        // Playing all along: the button never shows Play in between.
+        self.ui.set_playing(self.audio.status.state.load(Ordering::SeqCst) == audio::PLAYING);
         self.apply_gain(generation);
         if duration > 0.0 {
             self.player.borrow_mut().duration = duration;
@@ -6995,8 +7004,6 @@ impl App {
         }
         self.save_session();
         self.extend_with_radio();
-        // Playing all along: the button never shows Play in between.
-        self.ui.set_playing(self.audio.status.state.load(Ordering::SeqCst) == audio::PLAYING);
         self.prefetch_next();
     }
 
@@ -7582,8 +7589,12 @@ impl App {
         self.ui.set_wide_motion_on(false);
         self.ui.set_track_video(false);
         self.ui.set_video_square(false);
+        // With no cover yet, the last song's colours stay: cleared, the
+        // player bar showed its lighter plain colour until the cover came.
         let still = self.ui.get_track_art();
-        self.backdrop_of(&still);
+        if still.size().width > 0 {
+            self.backdrop_of(&still);
+        }
     }
 
     /// Fills the expanded view's background with a blur of `image`.
@@ -7593,16 +7604,16 @@ impl App {
                 let base = ui_timing::time("cover blur", || blur::backdrop(&pixels));
                 let last = self.backdrop_base.borrow_mut().replace(base);
                 // The last song's colours fade into these, where the
-                // background moves to show it. A fade under way keeps
-                // going from where it started: a song's small cover and
-                // then its big one come close together.
+                // background moves to show it. Mid fade, they fade from the
+                // mix on show: only swapping these in made the colours jump.
                 let mut old = self.backdrop_old.borrow_mut();
-                let fading = old.as_ref().is_some_and(|(_, at)| at.elapsed() < BACKDROP_FADE);
-                if !self.wave_timer.running() {
-                    *old = None;
-                } else if !fading {
-                    *old = last.map(|last| (last, Instant::now()));
-                }
+                *old = last.filter(|_| self.wave_timer.running()).map(|last| {
+                    let from = match old.as_ref().and_then(|(from, at)| Some((from, faded(*at)?))) {
+                        Some((from, k)) => blur::mix(from, &last, k),
+                        None => last,
+                    };
+                    (from, Instant::now())
+                });
                 drop(old);
                 self.show_backdrop();
             }
@@ -7629,16 +7640,11 @@ impl App {
         // and out; None when not fading.
         let fade = {
             let mut old = self.backdrop_old.borrow_mut();
-            match old.as_ref() {
-                Some((last, at)) if *at + BACKDROP_FADE > Instant::now() => {
-                    let k = at.elapsed().as_secs_f32() / BACKDROP_FADE.as_secs_f32();
-                    Some((last.clone(), k * k * (3.0 - 2.0 * k)))
-                }
-                _ => {
-                    *old = None;
-                    None
-                }
+            let fade = old.as_ref().and_then(|(last, at)| Some((last.clone(), faded(*at)?)));
+            if fade.is_none() {
+                *old = None;
             }
+            fade
         };
         if self.ui.get_backdrop_style() == 1 {
             let mut look = blur::mesh(base, t);
@@ -11056,13 +11062,13 @@ translate: Cell::new(load_translate()),
         backdrop_base: RefCell::new(None),
         mini: RefCell::new(None),
         backdrop_old: RefCell::new(None),
+        marks: RefCell::default(),
         flow_busy: Cell::new(false),
         flow_again: Cell::new(false),
         chapter_starts: RefCell::new(Vec::new()),
         close_to_tray: Cell::new(load_close_to_tray()),
         assistants: RefCell::default(),
         hidden: Cell::new(false),
-        marks: RefCell::default(),
         #[cfg(windows)]
         attached: Cell::new(false),
         out_of_sight: Cell::new(false),

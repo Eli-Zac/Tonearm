@@ -86,7 +86,9 @@ fun FlowingBackdrop(cover: String?, modifier: Modifier = Modifier) {
     LaunchedEffect(base) {
         val still = base ?: return@LaunchedEffect
         if (drawn > 0) {
-            android.graphics.Canvas(from).drawBitmap(frame, 0f, 0f, null)
+            // Mid fade, from the mix on show, or the colours would jump.
+            val shown = android.graphics.Paint().apply { alpha = (fade.value * 255).toInt() }
+            android.graphics.Canvas(from).drawBitmap(frame, 0f, 0f, shown)
             fade.snapTo(0f)
             launch { fade.animateTo(1f, tween(700, easing = FastOutSlowInEasing)) }
         }

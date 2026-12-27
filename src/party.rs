@@ -1577,8 +1577,11 @@ impl App {
             ui.set_track_artist("".into());
             ui.set_track_has_art(false);
             ui.set_track_art(Image::default());
-            ui.set_track_backdrop(Image::default());
-            ui.set_fade_backdrop(Image::default());
+            // The colours kept as well, or the next wave draws them back.
+            self.backdrop_of(&Image::default());
+            ui.set_buffering(false);
+            ui.set_liked(false);
+            ui.set_in_playlist(false);
             ui.set_progress(0.0);
             ui.set_position_text("0:00".into());
             ui.set_duration_text("0:00".into());
