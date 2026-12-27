@@ -141,8 +141,10 @@ fn check_icons(path: &str) {
 /// growing out of it.
 fn check_overlays(path: &str) {
     let text = std::fs::read_to_string(path).expect("ui/app.slint");
+    // `overlay-open` and, right after it, the `dialog-open` it includes.
     let start = text.find("property <bool> overlay-open:").expect("ui/app.slint has no overlay-open");
-    let open = &text[start..start + text[start..].find(';').expect("overlay-open has no end")];
+    let dialogs = start + text[start..].find("property <bool> dialog-open:").expect("ui/app.slint has no dialog-open");
+    let open = &text[start..dialogs + text[dialogs..].find(';').expect("dialog-open has no end")];
     let listed: Vec<&str> = open.split(|c: char| !(c.is_alphanumeric() || "-_.".contains(c))).collect();
     let missing: Vec<String> = text
         .lines()

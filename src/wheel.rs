@@ -12,7 +12,7 @@
 //! screen each frame shows it a little further on.
 
 use slint::platform::WindowEvent;
-use slint::winit_030::winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent as WinitEvent};
+use slint::winit_030::winit::event::{ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent as WinitEvent};
 use slint::winit_030::winit::keyboard::{Key, NamedKey};
 use slint::winit_030::{EventResult, WinitWindowAccessor};
 use slint::{ComponentHandle, LogicalPosition, Timer, TimerMode};
@@ -292,8 +292,9 @@ pub fn install<C: ComponentHandle + 'static>(
     // Where the mouse is in the window, in logical pixels; None once it leaves.
     pointer: impl Fn(Option<LogicalPosition>) + 'static,
     // A mouse button pressed anywhere, which a Slint TouchArea only hears when
-    // it reaches it, once Slint has had the press itself.
-    pressed: impl Fn() + 'static,
+    // it reaches it: false as it goes down, true once Slint has had it. A
+    // finger put down counts as one.
+    pressed: impl Fn(bool) + 'static,
     // A mouse button let go: what it did may have changed what is under the mouse.
     released: impl Fn() + 'static,
     pull: crate::overscroll::Pull,
@@ -338,8 +339,17 @@ pub fn install<C: ComponentHandle + 'static>(
             // Their release, so nothing under the cursor hears half a click.
             WinitEvent::MouseInput { button: MouseButton::Back | MouseButton::Forward, .. } => EventResult::PreventDefault,
             WinitEvent::MouseInput { state: ElementState::Pressed, .. } => {
+                pressed(false);
                 let pressed = pressed.clone();
-                Timer::single_shot(Duration::ZERO, move || pressed());
+                Timer::single_shot(Duration::ZERO, move || pressed(true));
+                EventResult::Propagate
+            }
+            WinitEvent::Touch(touch) if touch.phase == TouchPhase::Started => {
+                let at = touch.location.to_logical::<f32>(window.scale_factor() as f64);
+                pointer(Some(LogicalPosition::new(at.x, at.y)));
+                pressed(false);
+                let pressed = pressed.clone();
+                Timer::single_shot(Duration::ZERO, move || pressed(true));
                 EventResult::Propagate
             }
             WinitEvent::MouseInput { state: ElementState::Released, .. } => {

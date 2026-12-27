@@ -10910,10 +10910,14 @@ fn main() -> Result<(), slint::PlatformError> {
                 }
             },
             // For what closes when clicked off.
-            move || {
+            move |done| {
                 if let Some(ui) = press.upgrade() {
                     let presses = ui.global::<Presses>();
-                    presses.set_count(presses.get_count().wrapping_add(1));
+                    if done {
+                        presses.set_count(presses.get_begun());
+                    } else {
+                        presses.set_begun(presses.get_begun().wrapping_add(1));
+                    }
                 }
             },
             // A click changes what is under a still mouse (a view opening or
