@@ -446,7 +446,7 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
     LaunchedEffect(failed) {
         val signingIn = stacks.values.any { it.lastOrNull()?.id == SettingsPages.signIn }
         needsSignIn = failed != null && failed != answeredFor && !signingIn && !core.signedIn() &&
-            now.error?.contains("sign in") == true
+            now.error.contains("sign in") == true
     }
 
     // What is saved on the phone, for every row and header that marks it;
