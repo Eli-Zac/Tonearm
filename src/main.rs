@@ -724,8 +724,7 @@ fn syllable_data(syllables: &[lyrics::Syllable]) -> ModelRc<SyllableData> {
     // No space after a row's last word, so it lines up with the rows' edge
     // as the rest do.
     let last = syllables.len().saturating_sub(1);
-    // A word runs from a syllable after a space to the next one ending in a
-    // space.
+    // A word starts after a space.
     let mut word_start = syllables.first().map_or(0, |s| s.start as i32);
     let data: Vec<SyllableData> = syllables
         .iter()
@@ -734,18 +733,12 @@ fn syllable_data(syllables: &[lyrics::Syllable]) -> ModelRc<SyllableData> {
             if n > 0 && syllables[n - 1].text.ends_with(' ') {
                 word_start = s.start as i32;
             }
-            let word_end = syllables[n..]
-                .iter()
-                .find(|s| s.text.ends_with(' '))
-                .or(syllables.last())
-                .map_or(s.end, |s| s.end) as i32;
             SyllableData {
                 text: s.text.trim_end().into(),
                 start: s.start as i32,
                 end: s.end as i32,
                 space: s.text.ends_with(' ') && n < last,
                 word_start,
-                word_end,
             }
         })
         .collect();
@@ -4334,11 +4327,14 @@ impl App {
     pub(crate) fn toggle_pin(self: &Rc<Self>, item: &Item) {
         let added = self.quick_access.borrow_mut().toggle(item);
         self.pins_changed();
-        self.toast(if added {
-            format!("Pinned {} to Quick access", item.title)
+        if added {
+            let pinned = item.clone();
+            self.toast_with(format!("Pinned {} to Quick access", item.title), "Choose folder", move |app| {
+                app.run_action(menu::Action::PinPlaces(pinned.clone()));
+            });
         } else {
-            format!("Unpinned {} from Quick access", item.title)
-        });
+            self.toast(format!("Unpinned {} from Quick access", item.title));
+        }
     }
 
     /// Pins `item` into `folder` (None: Quick access, in no folder), or
