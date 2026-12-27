@@ -8199,6 +8199,27 @@ component MixCovers inherits Rectangle {
     // through the mix instead of changing shape as it starts and ends.
     in property <float> fade-whole;
     in property <float> track-whole;
+    // How far each keeps its still's own shape at full size, in the middle,
+    // rather than filling the whole place.
+    in property <float> fade-fit;
+    in property <float> track-fit;
+    property <float> tf: root.track-fit;
+    animate tf { duration: 450ms; easing: ease-in-out; }
+    // The size and place each has at full size.
+    property <length> fw: self.full-width(root.fade-art, root.fade-fit);
+    property <length> fh: self.full-height(root.fade-art, root.fade-fit);
+    property <length> fx: (self.width - self.fw) / 2;
+    property <length> fy: (self.height - self.fh) / 2;
+    property <length> tw: self.full-width(root.track-art, root.tf);
+    property <length> th: self.full-height(root.track-art, root.tf);
+    property <length> tx: (self.width - self.tw) / 2;
+    property <length> ty: (self.height - self.th) / 2;
+    pure function full-width(art: image, fit: float) -> length {
+        return root.width + (min(root.width, root.height * max(1, art.width) / max(1, art.height)) - root.width) * fit;
+    }
+    pure function full-height(art: image, fit: float) -> length {
+        return root.height + (min(root.height, root.width * max(1, art.height) / max(1, art.width)) - root.height) * fit;
+    }
     // Corners at full size (the cover's place) and as the small pair.
     in property <length> corner-full;
     in property <length> corner: 8px;
@@ -8224,17 +8245,17 @@ component MixCovers inherits Rectangle {
     // Seconds into the mix, for the light's motion.
     in property <float> t;
     // Where each cover is now, for the light round it.
-    property <length> ox: self.lx * self.oe + (-self.c - 24px - self.lx) * self.ol;
-    property <length> oy: self.cy * min(1, self.oe);
-    property <length> ix: (self.width + 24px) + (self.rx - self.width - 24px) * self.ie - self.rx * self.il;
+    property <length> ox: self.fx + (self.lx - self.fx) * self.oe + (-self.c - 24px - self.lx) * self.ol;
+    property <length> oy: self.fy + (self.cy - self.fy) * min(1, self.oe);
+    property <length> ix: (self.width + 24px) + (self.rx - self.width - 24px) * self.ie + (self.tx - self.rx) * self.il;
     // Each cover's size and top as drawn below, which
     // the light round its border follows while they
     // scale.
-    property <length> ow: self.width + (self.c - self.width) * self.oe;
-    property <length> oh: self.height + (self.ch - self.height) * self.oe;
-    property <length> iy: self.cy - self.cy * min(1, self.il);
-    property <length> iw: self.c + (self.width - self.c) * min(1, self.il);
-    property <length> ih: self.ch + (self.height - self.ch) * min(1, self.il);
+    property <length> ow: self.fw + (self.c - self.fw) * self.oe;
+    property <length> oh: self.fh + (self.ch - self.fh) * self.oe;
+    property <length> iy: self.cy + (self.ty - self.cy) * min(1, self.il);
+    property <length> iw: self.c + (self.tw - self.c) * min(1, self.il);
+    property <length> ih: self.ch + (self.th - self.ch) * min(1, self.il);
     // Rays of light falling from beneath the covers, as
     // stage lights: two from each, one leaning out and
     // one more upright, each sweeping slowly from side
@@ -8283,10 +8304,10 @@ component MixCovers inherits Rectangle {
         drop-shadow-blur: 26px * root.hold;
         drop-shadow-offset-y: 8px * root.hold;
         drop-shadow-color: #000000.with-alpha(0.35 * root.hold);
-        x: parent.lx * parent.oe + (-parent.c - 24px - parent.lx) * parent.ol;
-        y: parent.cy * min(1, parent.oe);
-        width: parent.width + (parent.c - parent.width) * parent.oe;
-        height: parent.height + (parent.ch - parent.height) * parent.oe;
+        x: root.ox;
+        y: root.oy;
+        width: root.ow;
+        height: root.oh;
         border-radius: root.corner-full + (root.corner - root.corner-full) * min(1, parent.oe);
         clip: true;
         // Fading as it slides off the left edge, rather than cut there.
@@ -8317,14 +8338,14 @@ component MixCovers inherits Rectangle {
     // Coming in: from the right to the right slot, then
     // to the middle and full size.
     Rectangle {
-        x: (parent.width + 24px) + (parent.rx - parent.width - 24px) * parent.ie - parent.rx * parent.il;
-        y: parent.cy - parent.cy * min(1, parent.il);
+        x: root.ix;
+        y: root.iy;
         // Fading in as it slides in over the right edge, rather than cut there.
         opacity: clamp((parent.width - self.x) / max(self.width, 1px), 0, 1);
         // Never past full size, which would spill out
         // of the cover's place.
-        width: parent.c + (parent.width - parent.c) * min(1, parent.il);
-        height: parent.ch + (parent.height - parent.ch) * min(1, parent.il);
+        width: root.iw;
+        height: root.ih;
         border-radius: root.corner + (root.corner-full - root.corner) * min(1, parent.il);
         clip: true;
         drop-shadow-blur: 26px * root.hold;
@@ -11398,6 +11419,7 @@ component DetailHeader inherits Rectangle {
                     y: (parent.height - self.height) / 2;
                     role: IconRole.page;
                     progress: root.data.download-progress;
+                    numbered: true;
                 }
                 clicked => { root.download(); }
             }
@@ -11419,7 +11441,6 @@ component DetailHeader inherits Rectangle {
     tools := HorizontalLayout {
         x: root.width - Edge.page - self.width;
         y: root.top + Edge.page + (root.disc - 40px) / 2;
-                    numbered: true;
         width: self.preferred-width;
         height: 40px;
         spacing: 8px;
@@ -13958,6 +13979,8 @@ export component AppWindow inherits Window {
     callback backdrop-style-changed(int);
     // Music videos in the cover's place: 0 off, 1 Wi-Fi only, 2 always.
     in-out property <int> videos-choice: 1;
+    // Not with music videos off, when the video would only be a still picture.
+    property <bool> version-switch: root.track-other && root.videos-choice != 0;
     callback videos-choice-changed(int);
     in-out property <int> levelling-choice: 2;
     callback levelling-choice-changed(int);
@@ -13979,8 +14002,6 @@ export component AppWindow inherits Window {
     in property <string> tonearm-note;
     in property <bool> tonearm-busy;
     // A sign in code was emailed, so the code box shows.
-    // Not with music videos off, when the video would only be a still picture.
-    property <bool> version-switch: root.track-other && root.videos-choice != 0;
     in property <bool> tonearm-code-sent;
     // A pairing code for another device, with how long it has left.
     in property <string> tonearm-pair-code;
@@ -25248,6 +25269,10 @@ export component AppWindow inherits Window {
             corner: 12px;
             fade-whole: root.fade-whole;
             track-whole: root.track-whole;
+            // A song with no video keeps its cover's shape at full size, as
+            // it shows once the mix is over.
+            fade-fit: root.fade-motion-on ? 0 : 1;
+            track-fit: root.track-video || root.video-coming ? 0 : 1;
             video-t: root.video-t;
             fade-art: root.fade-art;
             fade-has-art: root.fade-has-art;
