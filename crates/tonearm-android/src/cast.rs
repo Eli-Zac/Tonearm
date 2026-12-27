@@ -24,6 +24,8 @@ pub enum CastKind {
 
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
 pub struct CastDevice {
+    /// The Cast device's own id, the same in every app that finds it.
+    pub id: String,
     pub name: String,
     pub model: String,
     pub kind: CastKind,
@@ -134,6 +136,7 @@ impl Tonearm {
                     .devices
                     .iter()
                     .map(|d| CastDevice {
+                        id: d.id.clone(),
                         name: d.name.clone(),
                         model: d.model.clone(),
                         kind: if d.group {
