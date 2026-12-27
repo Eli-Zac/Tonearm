@@ -376,6 +376,8 @@ impl Tonearm {
             // Another device started later: this phone stops and is its remote.
             Role::BecameRemote => {
                 self.stand_down();
+                // The speaker cast to is let go too, or it would keep the volume keys.
+                self.end_cast(None, false, true);
                 self.changed();
                 bump();
             }

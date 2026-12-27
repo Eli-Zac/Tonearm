@@ -250,7 +250,7 @@ impl Tonearm {
     /// Stops casting, if casting, and with `here` plays on this phone
     /// again. A cast that ended on its own pauses first, so the music
     /// doesn't jump to the phone's speaker.
-    fn end_cast(&self, note: Option<String>, pause: bool, here: bool) {
+    pub(crate) fn end_cast(&self, note: Option<String>, pause: bool, here: bool) {
         let session = with(|c| {
             c.generation += 1;
             c.connecting = false;
