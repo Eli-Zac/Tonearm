@@ -10,7 +10,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 // Art is fetched at screen pixels, so a scaled display needs more room.
 const BUDGET: usize = 64 * 1024 * 1024;
-const MAX_DOWNLOAD: u64 = 4 * 1024 * 1024;
+const MAX_DOWNLOAD: u64 = 8 * 1024 * 1024;
+/// No square is kept bigger, as an uploaded cover can be 2000 across: the
+/// biggest cover drawn is about this.
+const LARGEST: u32 = 1200;
 
 pub type Pixels = SharedPixelBuffer<Rgba8Pixel>;
 
@@ -238,7 +241,9 @@ pub fn fetch(http: &ureq::Agent, url: &str, px: u32) -> Option<Pixels> {
         larger_frames(&url, px)
             .into_iter()
             .find_map(|big| download(http, &big))
-            .or_else(|| download(http, &url))?
+            .or_else(|| download(http, &url))
+            // Spotify may not have the cover as uploaded; 640 it always has.
+            .or_else(|| Some(sized(&url, 640)).filter(|small| *small != url && url.contains("scdn.co")).and_then(|small| download(http, &small)))?
     };
     let mut decoded = image::load_from_memory(&bytes).ok()?;
     let (width, height) = (decoded.width(), decoded.height());
@@ -249,6 +254,7 @@ pub fn fetch(http: &ureq::Agent, url: &str, px: u32) -> Option<Pixels> {
     let side = decoded.width().min(decoded.height());
     let (x, y) = ((decoded.width() - side) / 2, (decoded.height() - side) / 2);
     let square = decoded.crop_imm(x, y, side, side);
+    let px = px.min(LARGEST);
     let scaled = if side > px {
         square.resize_exact(px, px, image::imageops::FilterType::Triangle)
     } else {

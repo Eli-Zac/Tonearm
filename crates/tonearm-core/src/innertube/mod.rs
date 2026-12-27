@@ -42,6 +42,9 @@ pub fn sized(url: &str, px: u32) -> String {
     if let Some(mix) = sized_mixart(url, px) {
         return mix;
     }
+    if let Some(cover) = sized_spotify(url, px) {
+        return cover;
+    }
     let resizable = url.contains("googleusercontent.com") || url.contains("ggpht.com");
     match url.rfind('=') {
         Some(i) if resizable => {
@@ -50,6 +53,22 @@ pub fn sized(url: &str, px: u32) -> String {
         }
         _ => url.to_string(),
     }
+}
+
+/// A Spotify cover is made at 64, 300 and 640 across and kept as it was
+/// uploaded, 1000 to 2000, each at the same link with its own code in front.
+/// Lists carry the 300, which the big cover blew up soft.
+fn sized_spotify(url: &str, px: u32) -> Option<String> {
+    const COVER: &str = "i.scdn.co/image/ab67616d0000";
+    let code = url.find(COVER)? + COVER.len();
+    let picture = url.get(code + 4..)?;
+    let size = match px {
+        0..=64 => "4851",
+        65..=300 => "1e02",
+        301..=640 => "b273",
+        _ => "82c1",
+    };
+    Some(format!("{}{size}{picture}", &url[..code]))
 }
 
 /// The rows of black to cut from the top, and again from the bottom, of a
@@ -135,6 +154,19 @@ mod sized_tests {
         // 600 is how YouTube Music asks for its larger one.
         assert_eq!(sized(small, 600), big);
         assert_eq!(sized(big, 200), small);
+    }
+
+    #[test]
+    fn a_spotify_cover_is_asked_for_at_the_size_drawn() {
+        let listed = "https://i.scdn.co/image/ab67616d00001e02feeb61dfc3cbdd19edae48a3";
+        let coded = |code| format!("https://i.scdn.co/image/ab67616d0000{code}feeb61dfc3cbdd19edae48a3");
+        assert_eq!(sized(listed, 60), coded("4851"));
+        assert_eq!(sized(listed, 300), listed);
+        assert_eq!(sized(listed, 544), coded("b273"));
+        assert_eq!(sized(listed, 1200), coded("82c1"));
+        // An artist's picture has other codes, so it stays as it is.
+        let artist = "https://i.scdn.co/image/ab6761610000e5ebfeeb61dfc3cbdd19edae48a3";
+        assert_eq!(sized(artist, 1200), artist);
     }
 
     #[test]
