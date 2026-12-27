@@ -57,14 +57,19 @@ try {
     cargo ndk @flags -P 26 -o $jni build --profile $profile -p tonearm-android --target-dir $target
     if ($LASTEXITCODE -ne 0) { throw 'cargo ndk failed' }
 
-    # The Kotlin side comes from this computer's build of the same library:
-    # the release profile strips the description UniFFI reads.
-    cargo build -p tonearm-android --lib --target-dir $target
-    if ($LASTEXITCODE -ne 0) { throw 'cargo build of the bindings source failed' }
-    $library = Join-Path $target 'debug\tonearm_android.dll'
+    # The Kotlin side comes from the library just built. The release profile
+    # strips the description UniFFI reads, so there it comes from this
+    # computer's own build of it.
+    if ($Release) {
+        cargo build -p tonearm-android --lib --target-dir $target
+        if ($LASTEXITCODE -ne 0) { throw 'cargo build of the bindings source failed' }
+        $library = Join-Path $target 'debug\tonearm_android.dll'
+    } else {
+        $library = Join-Path $jni "$($abis[-1])\libtonearm_android.so"
+    }
     # Writes app\src\main\java\uniffi\tonearm_android, beside the app's own.
     $out = Join-Path $PSScriptRoot 'app\src\main\java'
-    cargo run -p tonearm-android --bin uniffi-bindgen --target-dir $target -- generate --library $library --language kotlin --out-dir $out --no-format
+    cargo run -p uniffi-bindgen --target-dir $target -- generate --library $library --language kotlin --out-dir $out --no-format
     if ($LASTEXITCODE -ne 0) { throw 'uniffi-bindgen failed' }
 } finally {
     Pop-Location

@@ -1,0 +1,11 @@
+[package]
+name = "uniffi-bindgen"
+version.workspace = true
+edition = "2021"
+description = "Writes the Kotlin side of tonearm-android. A crate of its own, so running it doesn't build the app's Rust."
+license = "GPL-3.0-only"
+repository = "https://github.com/Eli-Zac/tonearm"
+publish = false
+
+[dependencies]
+uniffi = { version = "0.32", features = ["cli"] }
