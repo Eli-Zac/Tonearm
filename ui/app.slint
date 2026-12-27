@@ -1664,11 +1664,6 @@ global Menu {
     public pure function height(rows: int) -> length {
         return rows * (self.row + self.gap) - self.gap + 2 * self.pad;
     }
-    // The top of a menu `tall` in a window of `room`: at `below`, or ending
-    // at `above` when it would not fit there.
-    public pure function top(below: length, above: length, tall: length, room: length) -> length {
-        return below + tall > room - 8px ? max(8px, above - tall) : below;
-    }
 }
 
 // A song list's columns that take a share of its width.
@@ -1977,12 +1972,12 @@ component DragTouch inherits TouchArea {
     // view. The drag carries on from the `DragList`.
     callback loose();
     callback tapped();
-    // A right click, at window coordinates.
-    callback menu(length, length);
+    // A right click.
+    callback menu();
     mouse-cursor: root.dragging ? DragNow.cursor : Scroll.active ? default : pointer;
     pointer-event(event) => {
         if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
-            root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            root.menu();
         }
         if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
             root.dragging = false;
@@ -3216,13 +3211,12 @@ component PillButton inherits Rectangle {
     out property <bool> has-hover: touch.has-hover;
     callback clicked;
     // A chevron after the label for a menu of more choices, which is the
-    // click on it: `menu-clicked` with the button's lower right in the
-    // window, where the menu hangs from.
+    // click on it: `menu-clicked`.
     in property <bool> split;
     // The menu can open though the label's part cannot (Save, with a
     // verified mix to remove and nothing to save).
     in property <bool> menu-enabled: root.enabled;
-    callback menu-clicked(length, length);
+    callback menu-clicked();
     property <length> chevron: root.split ? IconSize.control + 20px : 0px;
     property <bool> hot: ((touch.has-hover || chevron-touch.has-hover) && !Scroll.active) || (root.split && Opener.lights(root.absolute-position.x + root.width - root.chevron, root.absolute-position.y));
     property <length> start: root.bars ? 36px : root.icon != "" || root.glyph != "" ? (root.small ? 38px : 42px) : root.small ? 14px : 18px;
@@ -3324,7 +3318,7 @@ component PillButton inherits Rectangle {
         mouse-cursor: Scroll.active || !root.menu-enabled ? default : pointer;
         clicked => {
             Opener.note(root.absolute-position.x + root.width - root.chevron, root.absolute-position.y, root.chevron, root.height);
-            root.menu-clicked(root.absolute-position.x + root.width, root.absolute-position.y + root.height);
+            root.menu-clicked();
         }
     }
 }
@@ -4766,13 +4760,9 @@ global OpenMenu {
     in-out property <int> chosen;
     in-out property <int> danger;
     in-out property <length> width;
-    // The button's right edge, top and bottom in the window.
-    in-out property <length> right;
-    in-out property <length> above;
-    in-out property <length> below;
 }
 
-// A button's menu, its right edge on the button's: `show` opens it, and
+// A button's menu: `show` opens it, and
 // `picked` says which line was clicked.
 component ButtonMenu {
     in property <[string]> options;
@@ -4801,9 +4791,6 @@ component ButtonMenu {
         OpenMenu.chosen = root.chosen;
         OpenMenu.danger = root.danger;
         OpenMenu.width = root.menu-width;
-        OpenMenu.right = x + width;
-        OpenMenu.above = y;
-        OpenMenu.below = y + height;
         OpenMenu.over = -1;
         OpenMenu.open = true;
     }
@@ -5192,6 +5179,8 @@ component Pop {
     out property <bool> shown: root.open || root.t > 0;
 }
 
+enum OverlaySide { below, above, beside }
+
 // A card over the window, framed the same way for every overlay: the page
 // dimmed under it, the card's corners, border and shadow, the title and
 // what it is about on `Edge.overlay-text`, and the content (its children)
@@ -5199,11 +5188,12 @@ component Pop {
 // their hover, buttons) take its full width, and their words sit a box's
 // room in; loose words and pictures go in `OverlayWords`, which puts them
 // on the same line as those. Centred over the dimmed page, as dialogs are, or
-// `anchored` just above a point (its right edge at `anchor-x`, sitting
-// above `anchor-y`) with the page left undimmed, as the New menu opens over
-// its button. With `drop` as well it hangs under the point instead, its left
-// edge there, as the top bar's menu opens under its button. A click outside
-// or Escape calls `closed`. No taller than `max-card-height`: past it the
+// `anchored` at what was pressed (`Opener`: a button, or the point of a right
+// click), with the page left undimmed. Its place is worked out here alone, for
+// every one: under the button, or over it when only that has the room. With
+// room in neither it goes on the roomier side and scrolls, or beside the
+// button where that would leave too little. It never covers the button. A
+// click outside or Escape calls `closed`. No taller than `max-card-height`: past it the
 // content scrolls between the title and the footer's buttons, which stay,
 // with a line against each.
 // An anchored one never holds up the rest of the window: a click off it closes
@@ -5233,9 +5223,6 @@ component Overlay inherits Rectangle {
     in property <int> opened-on: -1;
     property <bool> through: root.anchored && !root.holds;
     in property <bool> anchored;
-    in property <length> anchor-x;
-    in property <length> anchor-y;
-    in property <bool> drop;
     in property <bool> open: true;
     in property <float> pop: 1;
     // Its button, kept from when it opened: others are pressed meanwhile.
@@ -5276,6 +5263,22 @@ component Overlay inherits Rectangle {
     // Room between the content's children.
     in property <length> spacing: root.menu ? Menu.gap : 0px;
     in property <length> max-card-height: 600px;
+    // How close to the window's edges it comes, and to its button. A right
+    // click's point has no size, and its menu starts right there.
+    property <length> clear: root.menu ? 8px : 24px;
+    property <length> gap: root.from-width > 0px ? 6px : 0px;
+    property <length> from-right: root.from-x + root.from-width;
+    property <length> from-bottom: root.from-y + root.from-height;
+    property <length> room-below: root.height - root.clear - root.gap - root.from-bottom;
+    property <length> room-above: root.from-y - root.gap - root.clear;
+    property <length> room-right: root.width - root.clear - root.gap - root.from-right;
+    property <length> room-left: root.from-x - root.gap - root.clear;
+    // Shorter than it asks for, but still with rows enough to be of use.
+    property <length> short: 400px;
+    property <OverlaySide> side-of: card.wants <= root.room-below ? OverlaySide.below
+        : card.wants <= root.room-above ? OverlaySide.above
+        : max(root.room-below, root.room-above) < min(card.wants, root.short) && card.width <= max(root.room-right, root.room-left) ? OverlaySide.beside
+        : root.room-below >= root.room-above ? OverlaySide.below : OverlaySide.above;
     // A menu's second list, beside it and level with the row that opened it,
     // whose place in the content is `side-y`. Empty for none.
     in property <[MenuEntry]> side;
@@ -5358,11 +5361,14 @@ component Overlay inherits Rectangle {
             property <float> least: root.anchored ? 0.08 : 0.95;
             transform-scale: self.least + (1 - self.least) * root.pop;
             transform-origin: {
-                x: root.anchored ? root.from-x + root.from-width / 2 - self.x : self.width / 2,
+                x: !root.anchored ? self.width / 2
+                    : root.side-of == OverlaySide.beside ? (self.x > root.from-x ? root.from-right : root.from-x) - self.x
+                    : root.from-x + root.from-width / 2 - self.x,
                 // The button's edge towards the card, which so never covers
                 // it and takes the mouse off it.
                 y: !root.anchored ? self.height / 2
-                    : root.from-y + (self.y > root.from-y ? root.from-height : 0px) - self.y,
+                    : root.side-of == OverlaySide.beside ? root.from-y + root.from-height / 2 - self.y
+                    : (root.side-of == OverlaySide.below ? root.from-bottom : root.from-y) - self.y,
             };
             opacity: min(1, root.pop * 3);
             width: min(root.card-width, root.width - 48px);
@@ -5376,12 +5382,20 @@ component Overlay inherits Rectangle {
             property <length> top: self.head + self.search-room + self.action-room;
             property <bool> has-footer: root.primary-text != "" || root.secondary-text != "";
             property <length> footer-height: self.has-footer ? 52px : 0px;
-            height: min(self.top + (root.body-height > 0px ? root.body-height : content.preferred-height) + self.footer-height + self.bottom-pad, root.max-card-height, root.height - 48px);
-            property <length> clear: root.menu ? 8px : 24px;
+            property <length> wants: min(self.top + (root.body-height > 0px ? root.body-height : content.preferred-height) + self.footer-height + self.bottom-pad, root.max-card-height, root.height - 48px);
+            height: !root.anchored || root.side-of == OverlaySide.beside ? self.wants
+                : min(self.wants, root.side-of == OverlaySide.below ? root.room-below : root.room-above);
+            // Its edge on the button's, reaching towards the window's middle.
+            // From a point it opens to the right, unless there is no room.
+            property <bool> rightwards: root.from-width > 0px ? root.from-x + root.from-width / 2 < root.width / 2 : self.width <= root.room-right;
             x: !root.anchored ? (root.width - self.width) / 2
-                : max(self.clear, min(root.width - self.width - self.clear, root.drop ? root.anchor-x : root.anchor-x - self.width));
+                : max(root.clear, min(root.width - self.width - root.clear,
+                    root.side-of == OverlaySide.beside ? (self.width <= root.room-right ? root.from-right + root.gap : root.from-x - root.gap - self.width)
+                    : self.rightwards ? root.from-x : root.from-right - self.width));
             y: !root.anchored ? (root.height - self.height) / 2
-                : root.drop ? root.anchor-y + 8px : max(24px, root.anchor-y - self.height - 8px);
+                : root.side-of == OverlaySide.below ? root.from-bottom + root.gap
+                : root.side-of == OverlaySide.above ? root.from-y - root.gap - self.height
+                : max(root.clear, min(root.height - self.height - root.clear, root.from-y));
             // Placed one under another rather than in a layout, as a layout
             // under-counts the lines of wrapped text, and the card came out
             // short.
@@ -6185,7 +6199,7 @@ component LinkText inherits Text {
     in property <string> browse;
     in property <color> rest-color: Theme.dim;
     callback open(string);
-    callback menu(length, length);
+    callback menu();
     // The link is under the mouse. A row it sits in no longer sees the mouse
     // then, so the row asks this to stay lit.
     out property <bool> hovered: (link.has-hover && !Scroll.active);
@@ -6209,7 +6223,7 @@ component LinkText inherits Text {
         clicked => { root.open(root.browse); }
         pointer-event(event) => {
             if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
-                root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                root.menu();
             }
         }
     }
@@ -6226,7 +6240,7 @@ component RunLine inherits Rectangle {
     in property <length> font-size: 14px;
     in property <int> font-weight: 400;
     callback open(string);
-    callback menu(length, length);
+    callback menu();
     property <string> line: root.runs.length > 0
         ? root.runs[root.runs.length - 1].before + root.runs[root.runs.length - 1].text
         : root.text;
@@ -6284,7 +6298,7 @@ component RunLine inherits Rectangle {
             clicked => { root.open(run.browse); }
             pointer-event(event) => {
                 if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
-                    root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                    root.menu();
                 }
             }
         }
@@ -6798,7 +6812,7 @@ component ItemLine inherits HorizontalLayout {
     in property <color> badge-color;
     in property <length> font-size: 14px;
     callback open(string);
-    callback menu(length, length);
+    callback menu();
     out property <bool> hovered: run-line.hovered;
     spacing: 4px;
     if root.service > 0: VerticalLayout {
@@ -6834,7 +6848,7 @@ component ItemLine inherits HorizontalLayout {
         text: root.line;
         font-size: root.font-size;
         open(b) => { root.open(b); }
-        menu(x, y) => { root.menu(x, y); }
+        menu => { root.menu(); }
     }
 }
 
@@ -6882,7 +6896,7 @@ component ArtRow inherits Rectangle {
     in property <length> art-size: root.small ? 40px : 48px;
     in property <length> art-x: Edge.row;
     callback open(string);
-    callback menu(length, length);
+    callback menu();
     callback play();
     // Where its song comes from, as `show-menu` has it, for a row that can be
     // dragged; -1 for one that can't.
@@ -6967,7 +6981,7 @@ component ArtRow inherits Rectangle {
             clicked => { root.play(); }
             pointer-event(event) => {
                 if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
-                    root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                    root.menu();
                 }
             }
         }
@@ -7001,7 +7015,7 @@ component ArtRow inherits Rectangle {
             badge-color: root.badge-color;
             font-size: root.small ? 13px : 14px;
             open(b) => { root.open(b); }
-            menu(x, y) => { root.menu(x, y); }
+            menu => { root.menu(); }
         }
     }
 }
@@ -7085,7 +7099,7 @@ component StatRow inherits ArtRow {
         clicked => { root.clicked(); }
         pointer-event(event) => {
             if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
-                root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                root.menu();
             }
         }
     }
@@ -7120,7 +7134,7 @@ component StatList inherits VerticalLayout {
     in property <bool> playable;
     callback picked(int);
     callback open(string);
-    callback menu(int, length, length);
+    callback menu(int);
     horizontal-stretch: 1;
     min-width: 0;
     preferred-width: 0;
@@ -7139,7 +7153,7 @@ component StatList inherits VerticalLayout {
             song-source: 9;
             clicked => { root.picked(row.id); }
             open(b) => { root.open(b); }
-            menu(x, y) => { root.menu(row.id, x, y); }
+            menu => { root.menu(row.id); }
         }
     }
 }
@@ -7476,9 +7490,8 @@ component RowActions inherits Rectangle {
     // The mouse is on a button, which the row no longer sees, or what it
     // opened is still open.
     out property <bool> hot: save.hovered || more.hovered;
-    // At window coordinates: what the picker and the menu open from.
-    callback save(length, length);
-    callback menu(length, length);
+    callback save();
+    callback menu();
     width: ListColumns.actions;
     height: 32px;
     opacity: root.shown || root.hot ? 1 : 0;
@@ -7488,7 +7501,7 @@ component RowActions inherits Rectangle {
         y: 0;
         width: 32px;
         height: 32px;
-        clicked => { root.save(self.absolute-position.x + self.width, self.absolute-position.y); }
+        clicked => { root.save(); }
     }
     more := IconButton {
         x: 36px;
@@ -7500,7 +7513,7 @@ component RowActions inherits Rectangle {
         fill: true;
         tone: IconTone.idle;
         tip: "More";
-        clicked => { root.menu(self.absolute-position.x, self.absolute-position.y + self.height + 4px); }
+        clicked => { root.menu(); }
     }
 }
 
@@ -7540,8 +7553,8 @@ component SongRow inherits SongSource {
     // Room after the length for `RowActions`, off where the page is too
     // narrow, and while the order is edited.
     in property <bool> fit-actions;
-    // Its Add to playlist was clicked, at window coordinates.
-    callback save(length, length);
+    // Its Add to playlist was clicked.
+    callback save();
     // A collaborative playlist's columns, kept on every row so they line up
     // under their titles: who added it, and the votes while voting is on.
     in property <bool> added-by-column;
@@ -7565,8 +7578,8 @@ component SongRow inherits SongSource {
     // The mouse has stayed on the row a moment: it may be played soon.
     callback rested;
     callback open(string);
-    // A right click, at window coordinates.
-    callback menu(length, length);
+    // A right click.
+    callback menu();
     // Edit order: a handle at the end, "was N" when it was dragged from
     // there (`was` 1-based, 0 none), and a press that moves drags the row
     // rather than playing it. `raised` is the copy riding on the pointer.
@@ -7640,7 +7653,7 @@ component SongRow inherits SongSource {
         }
         pointer-event(event) => {
             if !root.item.pending && event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
-                root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                root.menu();
             }
         }
     }
@@ -7775,7 +7788,7 @@ component SongRow inherits SongSource {
                     runs: root.show-album ? item.short-runs : item.runs;
                     changed hovered => { root.sub-hot = self.hovered; }
                     open(b) => { root.open(b); }
-                    menu(x, y) => { root.menu(x, y); }
+                    menu => { root.menu(); }
                 }
             }
         }
@@ -7788,7 +7801,7 @@ component SongRow inherits SongSource {
                 runs: root.show-album ? item.short-runs : item.runs;
                 changed hovered => { root.sub-hot = self.hovered; }
                 open(b) => { root.open(b); }
-                menu(x, y) => { root.menu(x, y); }
+                menu => { root.menu(); }
             }
         }
         if root.mixing && root.analysis == 0: Text {
@@ -7897,7 +7910,7 @@ component SongRow inherits SongSource {
             browse: item.album-browse;
             changed hovered => { root.album-hot = self.hovered; }
             open(b) => { root.open(b); }
-            menu(x, y) => { root.menu(x, y); }
+            menu => { root.menu(); }
         }
         // Added by: who added it, or who a Blend has it for, as Spotify's
         // column after the album: their faces, each a little over the
@@ -7991,8 +8004,8 @@ component SongRow inherits SongSource {
             if root.song && !root.item.pending: RowActions {
                 shown: root.hovered;
                 changed hot => { root.actions-hot = self.hot; }
-                save(x, y) => { root.save(x, y); }
-                menu(x, y) => { root.menu(x, y); }
+                save => { root.save(); }
+                menu => { root.menu(); }
             }
         }
         // Edit order: "was 4" in a slot of its own, then the handle.
@@ -9007,7 +9020,7 @@ component QueueRow inherits ArtRow {
         clicked => { root.activated(); }
         pointer-event(event) => {
             if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
-                root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                root.menu();
             }
         }
     }
@@ -9121,7 +9134,7 @@ component SuggestRow inherits Rectangle {
     callback clicked;
     callback open(string);
     // Right clicked, at this place in the window.
-    callback menu(length, length);
+    callback menu();
     height: data.kind != 1 ? 48px : 60px;
     border-radius: 8px;
     background: highlighted || (touch.has-hover && !Scroll.active) ? #ffffff14 : transparent;
@@ -9135,7 +9148,7 @@ component SuggestRow inherits Rectangle {
             clicked => { root.clicked(); }
             pointer-event(event) => {
                 if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
-                    root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                    root.menu();
                 }
             }
         }
@@ -9180,7 +9193,7 @@ component SuggestRow inherits Rectangle {
             name-live: touch.has-hover && !Scroll.active && root.data.item.song;
             end: 14px;
             open(b) => { root.open(b); }
-            menu(x, y) => { root.menu(x, y); }
+            menu => { root.menu(); }
         }
     }
 }
@@ -9204,7 +9217,7 @@ component SearchBox inherits Rectangle {
     // An artist or album name in a row was clicked.
     callback open-link(string);
     // A row was right clicked: its index, and where in the window.
-    callback menu(int, length, length);
+    callback menu(int);
     height: showing ? 54px + list.preferred-height : 48px;
 
     // Closes the list and lets go of focus. A focused box opens its list
@@ -9357,7 +9370,7 @@ component SearchBox inherits Rectangle {
                 root.close();
                 root.open-link(b);
             }
-            menu(x, y) => { root.menu(i, x, y); }
+            menu => { root.menu(i); }
         }
     }
 }
@@ -9371,7 +9384,7 @@ component TopResult inherits Rectangle {
     in property <image> backdrop;
     callback activated;
     callback play;
-    callback menu(length, length);
+    callback menu();
     // A link in its line: the artist's or album's page.
     callback open(string);
     property <bool> is-now: Now.is-current(item.key);
@@ -9403,7 +9416,7 @@ component TopResult inherits Rectangle {
             clicked => { root.activated(); }
             pointer-event(event) => {
                 if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
-                    root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                    root.menu();
                 }
             }
         }
@@ -9436,7 +9449,7 @@ component TopResult inherits Rectangle {
                 runs: root.item.runs;
                 text: root.item.subtitle;
                 open(b) => { root.open(b); }
-                menu(x, y) => { root.menu(x, y); }
+                menu => { root.menu(); }
             }
         }
         // Always there, as the phone's. While this result plays it shows the
@@ -9480,7 +9493,7 @@ component EpisodeRow inherits Rectangle {
     in property <ItemData> item;
     callback activated;
     callback play;
-    callback menu(length, length);
+    callback menu();
     callback download;
     callback add;
     property <bool> is-now: Now.is-current(item.key);
@@ -9492,7 +9505,7 @@ component EpisodeRow inherits Rectangle {
         clicked => { root.activated(); }
         pointer-event(event) => {
             if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
-                root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                root.menu();
             }
         }
     }
@@ -9547,7 +9560,7 @@ component EpisodeRow inherits Rectangle {
         fill: true;
         tone: IconTone.idle;
         tip: "More";
-        clicked => { root.menu(self.absolute-position.x, self.absolute-position.y + self.height); }
+        clicked => { root.menu(); }
     }
     IconButton {
         x: parent.width - Edge.row - 2 * 44px - 36px;
@@ -9618,7 +9631,7 @@ component Card inherits Rectangle {
     // The mouse has stayed on the card a moment: it may be played soon.
     callback rested;
     callback open(string);
-    callback menu(length, length);
+    callback menu();
     width: item.tile >= 4 ? 3 * 176px : 176px;
     Timer {
         interval: 350ms;
@@ -9638,7 +9651,7 @@ component Card inherits Rectangle {
             clicked => { root.activated(); }
             pointer-event(event) => {
                 if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
-                    root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                    root.menu();
                 }
             }
         }
@@ -9733,7 +9746,7 @@ component Card inherits Rectangle {
             runs: root.item.mixed ? root.item.card-runs : root.item.runs;
             service: root.item.service;
             open(b) => { root.open(b); }
-            menu(x, y) => { root.menu(x, y); }
+            menu => { root.menu(); }
         }
         if item.round: Text {
             x: 10px;
@@ -9986,8 +9999,8 @@ component SongGrid inherits Rectangle {
     callback play(int);
     callback rested(int);
     callback open(string);
-    callback menu(int, length, length);
-    callback save(int, length, length);
+    callback menu(int);
+    callback save(int);
     property <length> row-h: SongGrids.row-h;
     // Three columns fill the width, and none gets narrower than this.
     property <length> col-w: max(280px, (root.width - 8px) / 3);
@@ -10010,7 +10023,7 @@ component SongGrid inherits Rectangle {
             end: card.song && self.hovered ? ListColumns.actions + 2 * Edge.row : Edge.row;
             play => { root.play(card.id); }
             open(b) => { root.open(b); }
-            menu(x, y) => { root.menu(card.id, x, y); }
+            menu => { root.menu(card.id); }
             Timer {
                 interval: 350ms;
                 running: (touch.has-hover && !Scroll.active);
@@ -10021,7 +10034,7 @@ component SongGrid inherits Rectangle {
                 clicked => { root.activated(card.id); }
                 pointer-event(event) => {
                     if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
-                        root.menu(card.id, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                        root.menu(card.id);
                     }
                 }
             }
@@ -10030,8 +10043,8 @@ component SongGrid inherits Rectangle {
                 x: cell.width - self.width - Edge.row;
                 y: (cell.height - self.height) / 2;
                 shown: cell.hovered;
-                save(x, y) => { root.save(card.id, x, y); }
-                menu(x, y) => { root.menu(card.id, x, y); }
+                save => { root.save(card.id); }
+                menu => { root.menu(card.id); }
             }
         }
     }
@@ -10077,7 +10090,7 @@ component VideoCard inherits Rectangle {
     in property <ItemData> card;
     callback activated();
     callback rested();
-    callback menu(length, length);
+    callback menu();
     property <length> pad: Edge.card;
     property <bool> is-now: Now.is-current(card.key);
     width: VideoCards.step;
@@ -10147,7 +10160,7 @@ component VideoCard inherits Rectangle {
             clicked => { root.activated(); }
             pointer-event(event) => {
                 if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
-                    root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                    root.menu();
                 }
             }
         }
@@ -10164,7 +10177,7 @@ component VideoCarousel inherits Rectangle {
     in property <[ItemData]> cards;
     callback activated(int);
     callback rested(int);
-    callback menu(int, length, length);
+    callback menu(int);
     height: VideoCards.line;
     clip: true;
     flick := Scroller {
@@ -10176,7 +10189,7 @@ component VideoCarousel inherits Rectangle {
             card: card;
             activated => { root.activated(card.id); }
             rested => { root.rested(card.id); }
-            menu(x, y) => { root.menu(card.id, x, y); }
+            menu => { root.menu(card.id); }
         }
     }
     // Fades out at an edge with more past it, as Carousel does.
@@ -10561,8 +10574,8 @@ component Carousel inherits Rectangle {
     callback play(int);
     callback rested(int);
     callback open(string);
-    // A card was right clicked: its id and the window coordinates.
-    callback menu(int, length, length);
+    // A card was right clicked: its id.
+    callback menu(int);
     // Where its songs come from, as `show-menu` has it.
     in property <int> song-source;
     height: 236px;
@@ -10580,7 +10593,7 @@ component Carousel inherits Rectangle {
                 play => { root.play(card.id); }
                 rested => { root.rested(card.id); }
                 open(b) => { root.open(b); }
-                menu(x, y) => { root.menu(card.id, x, y); }
+                menu => { root.menu(card.id); }
             }
         }
     }
@@ -10634,7 +10647,7 @@ component CardWrap inherits Rectangle {
     callback play(int);
     callback rested(int);
     callback open(string);
-    callback menu(int, length, length);
+    callback menu(int);
     property <int> columns: CardGrid.columns(self.width, root.wide);
     height: CardGrid.height(self.width, root.cards.length, root.wide);
     if !root.wide: Rectangle {
@@ -10646,7 +10659,7 @@ component CardWrap inherits Rectangle {
             play => { root.play(card.id); }
             rested => { root.rested(card.id); }
             open(b) => { root.open(b); }
-            menu(x, y) => { root.menu(card.id, x, y); }
+            menu => { root.menu(card.id); }
         }
     }
     if root.wide: Rectangle {
@@ -10656,7 +10669,7 @@ component CardWrap inherits Rectangle {
             card: card;
             activated => { root.activated(card.id); }
             rested => { root.rested(card.id); }
-            menu(x, y) => { root.menu(card.id, x, y); }
+            menu => { root.menu(card.id); }
         }
     }
 }
@@ -10738,8 +10751,8 @@ component ArtistSide inherits Rectangle {
     in property <image> picture;
     callback songs-clicked();
     callback latest-activated();
-    // A right click on the release, at window coordinates.
-    callback latest-menu(length, length);
+    // A right click on the release.
+    callback latest-menu();
     width: ArtistColumn.width;
     height: ArtistColumn.height(root.data);
     VerticalLayout {
@@ -10896,7 +10909,7 @@ component ArtistSide inherits Rectangle {
                 clicked => { root.latest-activated(); }
                 pointer-event(event) => {
                     if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
-                        root.latest-menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                        root.latest-menu();
                     }
                 }
             }
@@ -11131,8 +11144,7 @@ component TrackColumns inherits Rectangle {
 
 // A round button with three dots that opens a menu at itself.
 component MoreButton inherits Rectangle {
-    // Window coordinates of the button's bottom left corner.
-    callback clicked(length, length);
+    callback clicked();
     // Just the dots, dim until the mouse is on them.
     in property <bool> bare;
     in property <IconRole> role: root.bare ? IconRole.nav : IconRole.control;
@@ -11158,7 +11170,7 @@ component MoreButton inherits Rectangle {
         mouse-cursor: Scroll.active ? default : pointer;
         clicked => {
             Opener.note(root.absolute-position.x, root.absolute-position.y, root.width, root.height);
-            root.clicked(self.absolute-position.x, self.absolute-position.y + root.height + 4px);
+            root.clicked();
         }
     }
 }
@@ -11258,9 +11270,7 @@ component SortButton inherits Rectangle {
     in property <bool> label-shown: true;
     // The order picked is still being worked out.
     in property <bool> busy;
-    // Window coordinates for the menu: its left edge, so that it ends
-    // level with the button's right, and its top.
-    callback clicked(length, length);
+    callback clicked();
     property <bool> hot: (touch.has-hover && !Scroll.active) || Opener.lights(root.absolute-position.x, root.absolute-position.y);
     width: row.preferred-width;
     height: 40px;
@@ -11296,7 +11306,7 @@ component SortButton inherits Rectangle {
         mouse-cursor: Scroll.active ? default : pointer;
         clicked => {
             Opener.note(root.absolute-position.x, root.absolute-position.y, root.width, root.height);
-            root.clicked(self.absolute-position.x + root.width - Menu.width, self.absolute-position.y + root.height + 4px);
+            root.clicked();
         }
     }
 }
@@ -11331,10 +11341,10 @@ component DetailHeader inherits Rectangle {
     callback byline-clicked();
     // A collaborative playlist's members were clicked.
     callback members-clicked();
-    // A right click or the dots button, at window coordinates.
-    callback menu(length, length);
+    // A right click or the dots button.
+    callback menu();
     callback find-edited(string);
-    callback sort-menu(length, length);
+    callback sort-menu();
     callback add-songs();
     callback edit-details();
     property <length> top: Hero.top(root.data, root.compact);
@@ -11387,7 +11397,7 @@ component DetailHeader inherits Rectangle {
     TouchArea {
         pointer-event(event) => {
             if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
-                root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                root.menu();
             }
         }
     }
@@ -11688,7 +11698,7 @@ component DetailHeader inherits Rectangle {
                     font-size: 14px;
                     font-weight: 700;
                     open => { root.byline-clicked(); }
-                    menu(x, y) => { root.menu(x, y); }
+                    menu => { root.menu(); }
                 }
                 if root.data.meta != "": Text {
                     text: root.data.byline != "" ? "\u{2022} " + root.data.meta : root.data.meta;
@@ -11811,7 +11821,7 @@ component DetailHeader inherits Rectangle {
                 y: (parent.height - self.height) / 2;
                 bare: true;
                 role: IconRole.nav;
-                clicked(x, y) => { root.menu(x, y); }
+                clicked => { root.menu(); }
             }
         }
     }
@@ -11832,7 +11842,7 @@ component DetailHeader inherits Rectangle {
             busy: root.sorting;
             dense: root.dense;
             label-shown: !root.compact;
-            clicked(x, y) => { root.sort-menu(x, y); }
+            clicked => { root.sort-menu(); }
         }
     }
 
@@ -11913,9 +11923,9 @@ component Bar inherits Rectangle {
     // 200 ms, so a song found at once doesn't flash, and not while dragged.
     in property <bool> loading;
     // Over the mix band: a hint, and a right click passes out as
-    // `mix-menu` at window coordinates. Empty for a bar with no mix.
+    // `mix-menu`. Empty for a bar with no mix.
     in property <string> mix-tip;
-    callback mix-menu(length, length);
+    callback mix-menu();
     callback picked(float);
     // A jump the listener didn't make, as a preview starting just before
     // its mix or a new song at 0, glides there: the fill shows the value
@@ -12130,7 +12140,7 @@ component Bar inherits Rectangle {
                 root.picked(clamp(self.mouse-x / self.width, 0, 1));
             }
             if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right && root.over-mix) {
-                root.mix-menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                root.mix-menu();
             }
         }
     }
@@ -12269,7 +12279,7 @@ component PinnedItem inherits ArtRow {
     touch := DragTouch {
         enabled: !root.raised;
         tapped => { root.clicked(); }
-        menu(x, y) => { root.menu(x, y); }
+        menu => { root.menu(); }
         begin => { root.begin(); }
         drag(offset, pressed-at) => { root.drag(offset, pressed-at); }
         drop => { root.drop(); }
@@ -12979,7 +12989,7 @@ component FriendActivityLine inherits Rectangle {
             y: 2px;
             bare: true;
             tip: "More";
-            clicked(x, y) => { friend-menu.show(self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
+            clicked => { friend-menu.show(self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
         }
         if root.party-line: Text {
             x: 62px;
@@ -13409,10 +13419,8 @@ export component AppWindow inherits Window {
     }
     callback item-menu(int, int);
     callback menu-picked(int);
-    property <length> menu-x;
     // Where the open menu came from, as show-menu numbers it.
     property <int> menu-source;
-    property <length> menu-y;
     // The press it opened by (`Presses.begun`).
     property <int> menu-press;
     in-out property <bool> context-open;
@@ -13534,8 +13542,6 @@ export component AppWindow inherits Window {
     property <bool> mix-save-lit: root.mix-changed || root.mix-save-act != 0;
     in property <[SaveChoice]> mix-save-choices;
     in-out property <bool> save-menu-open;
-    in-out property <length> save-menu-x;
-    in-out property <length> save-menu-y;
     in-out property <bool> share-open;
     in property <[SharedMix]> share-mixes;
     in property <bool> share-loading;
@@ -13629,16 +13635,10 @@ export component AppWindow inherits Window {
     in property <string> people-title;
     in property <string> people-line;
     in property <[SongPerson]> people-list;
-    // Library's New menu: open, and the point it opens above (its button's
-    // top right corner).
+    // Library's New menu.
     in-out property <bool> new-open;
-    in-out property <length> new-anchor-x;
-    in-out property <length> new-anchor-y;
-    // The top bar's menu, left of back and forward: open, and the point it
-    // hangs from (its button's bottom left corner).
+    // The top bar's menu, left of back and forward.
     in-out property <bool> nav-menu-open;
-    in-out property <length> nav-menu-x;
-    in-out property <length> nav-menu-y;
     // Stealth mode (core `stealth`): on, the line under it, and its
     // settings, what it hides and minutes without playing before it turns
     // off (`OFF_AFTER_CHOICES`).
@@ -14688,19 +14688,15 @@ export component AppWindow inherits Window {
     }
 
     // Add to playlist (src/save_to.rs): every playlist, ticked where the
-    // song is. Over the player bar's button, or centred from a song's menu.
+    // song is. At the button pressed, or centred from a song's menu.
     in-out property <bool> save-open;
     in-out property <bool> save-anchored;
     // Add to playlist on the page's song `id`, opening from a button there.
     callback save-open-item(int);
-    function save-item(id: int, x: length, y: length) {
-        root.save-x = x;
-        root.save-y = y;
+    function save-item(id: int) {
         root.save-anchored = true;
         root.save-open-item(id);
     }
-    property <length> save-x;
-    property <length> save-y;
     in property <bool> save-loading;
     in property <[SaveRow]> save-rows;
     in-out property <string> save-query;
@@ -15010,15 +15006,14 @@ export component AppWindow inherits Window {
         return root.aside-side && index >= root.aside-row && index < root.aside-row + root.aside-rows;
     }
 
-    // Asks Rust what the item offers, then opens the menu at the mouse.
-    function show-menu(source: int, id: int, x: length, y: length) {
+    // Asks Rust what the item offers, then opens the menu at its
+    // button, or at the mouse.
+    function show-menu(source: int, id: int) {
         root.menu-source = source;
         root.item-menu(source, id);
         root.menu-side = 0;
         root.menu-want = 0;
         if root.menu-entries.length > 0 || root.menu-buttons.length > 0 {
-            root.menu-x = x;
-            root.menu-y = y;
             root.menu-press = Presses.begun;
             // Right clicked, it opens from the mouse.
             if !Opener.over() {
@@ -15444,9 +15439,9 @@ export component AppWindow inherits Window {
                                 }
                             }
                             // Source 4: Quick access, by place in the list.
-                            menu(x, y) => {
+                            menu => {
                                 if self.kind.shown {
-                                    root.show-menu(4, self.kind.slot, x, y);
+                                    root.show-menu(4, self.kind.slot);
                                 }
                             }
                         }
@@ -15750,7 +15745,7 @@ export component AppWindow inherits Window {
                             picture: root.header.art;
                             songs-clicked => { root.your-songs(); }
                             latest-activated => { root.item-activated(root.artist-aside.latest.id); }
-                            latest-menu(x, y) => { root.show-menu(0, root.artist-aside.latest.id, x, y); }
+                            latest-menu => { root.show-menu(0, root.artist-aside.latest.id); }
                         }
                         page-list := ListView {
                             // Pulled past an end: the whole list slides, its scroll left in range.
@@ -15849,7 +15844,7 @@ export component AppWindow inherits Window {
                                     mixing: root.header.mixing && row.style >= 2 && root.fit-mixing;
                                     addable: row.style == 3;
                                     fit-actions: root.fit-actions;
-                                    save(x, y) => { root.save-item(row.item.id, x, y); }
+                                    save => { root.save-item(row.item.id); }
                                     added-by-column: root.header.collaborative || root.header.people;
                                     vote-column: root.header.voting;
                                     fit-votes: root.fit-votes;
@@ -15875,7 +15870,7 @@ export component AppWindow inherits Window {
                                     vote(up) => { root.vote(row.item.id, up); }
                                     people => { root.song-people(row.item.id); }
                                     open(b) => { root.open-browse(b); }
-                                    menu(x, y) => { root.show-menu(0, row.item.id, x, y); }
+                                    menu => { root.show-menu(0, row.item.id); }
                                 }
                                 if SongDrag.on && row.kind == 1 && row.style == 2 && root.ro-can-lift && !root.ro-open: SongGap {
                                     x: Edge.page - Edge.row;
@@ -15894,7 +15889,7 @@ export component AppWindow inherits Window {
                                     item: row.item;
                                     activated => { root.item-activated(row.item.id); }
                                     play => { root.item-play(row.item.id); }
-                                    menu(x, y) => { root.show-menu(0, row.item.id, x, y); }
+                                    menu => { root.show-menu(0, row.item.id); }
                                     download => { root.episode-download(row.item.id); }
                                     add => { root.episode-add(row.item.id); }
                                 }
@@ -15907,7 +15902,7 @@ export component AppWindow inherits Window {
                                     backdrop: row.backdrop;
                                     activated => { root.item-activated(row.item.id); }
                                     play => { root.item-play(row.item.id); }
-                                    menu(x, y) => { root.show-menu(0, row.item.id, x, y); }
+                                    menu => { root.show-menu(0, row.item.id); }
                                     open(b) => { root.open-browse(b); }
                                 }
                                 if row.kind == 10: SongGrid {
@@ -15924,8 +15919,8 @@ export component AppWindow inherits Window {
                                     play(id) => { root.item-play(id); }
                                     rested(id) => { root.item-rested(id); }
                                     open(b) => { root.open-browse(b); }
-                                    menu(id, x, y) => { root.show-menu(0, id, x, y); }
-                                    save(id, x, y) => { root.save-item(id, x, y); }
+                                    menu(id) => { root.show-menu(0, id); }
+                                    save(id) => { root.save-item(id); }
                                 }
                                 if row.kind == 11: VideoCarousel {
                                     // Home's glows, for its edge fades to match.
@@ -15938,7 +15933,7 @@ export component AppWindow inherits Window {
                                     cards: row.cards;
                                     activated(id) => { root.item-activated(id); }
                                     rested(id) => { root.item-rested(id); }
-                                    menu(id, x, y) => { root.show-menu(0, id, x, y); }
+                                    menu(id) => { root.show-menu(0, id); }
                                 }
                                 if row.kind == 12: ChipRow {
                                     // Home's glows, for its edge fades to match.
@@ -15962,7 +15957,7 @@ export component AppWindow inherits Window {
                                     rested(id) => { root.item-rested(id); }
                                     play(id) => { root.item-play(id); }
                                     open(b) => { root.open-browse(b); }
-                                    menu(id, x, y) => { root.show-menu(0, id, x, y); }
+                                    menu(id) => { root.show-menu(0, id); }
                                 }
                                 // Library's sign in cards: a short strip each.
                                 if row.kind == 17: SignInStrip {
@@ -16003,7 +15998,7 @@ export component AppWindow inherits Window {
                                     rested(id) => { root.item-rested(id); }
                                     play(id) => { root.item-play(id); }
                                     open(b) => { root.open-browse(b); }
-                                    menu(id, x, y) => { root.show-menu(0, id, x, y); }
+                                    menu(id) => { root.show-menu(0, id); }
                                 }
                                 if row.kind == 4 && root.header.slim: SlimHeader {
                                     property <length> bottom: self.absolute-position.y + self.height + 12px;
@@ -16045,7 +16040,7 @@ export component AppWindow inherits Window {
                                     dense: root.list-dense;
                                     find <=> root.page-find;
                                     find-edited(text) => { root.page-find-edited(text); }
-                                    sort-menu(x, y) => { root.show-menu(7, 0, x, y); }
+                                    sort-menu => { root.show-menu(7, 0); }
                                     add-songs => { root.add-songs(); }
                                     edit-details => { root.edit-details(); }
                                     play => { root.play-page(false); }
@@ -16056,7 +16051,7 @@ export component AppWindow inherits Window {
                                     like => { root.toggle-like-page(); }
                                     byline-clicked => { root.byline-clicked(); }
                                     members-clicked => { root.collab-show(); }
-                                    menu(x, y) => { root.show-menu(3, 0, x, y); }
+                                    menu => { root.show-menu(3, 0); }
                                 }
                                 if row.kind == 20 && root.compact: ArtistSide {
                                     x: Edge.page;
@@ -16065,7 +16060,7 @@ export component AppWindow inherits Window {
                                     picture: root.header.art;
                                     songs-clicked => { root.your-songs(); }
                                     latest-activated => { root.item-activated(root.artist-aside.latest.id); }
-                                    latest-menu(x, y) => { root.show-menu(0, root.artist-aside.latest.id, x, y); }
+                                    latest-menu => { root.show-menu(0, root.artist-aside.latest.id); }
                                 }
                                 if row.kind == 5: Text {
                                     x: Edge.page;
@@ -16409,8 +16404,6 @@ export component AppWindow inherits Window {
                         text: "New";
                         compact: page-box.scrolled-down;
                         clicked => {
-                            root.new-anchor-x = self.absolute-position.x + self.width;
-                            root.new-anchor-y = self.absolute-position.y;
                             root.new-open = true;
                         }
                     }
@@ -16769,7 +16762,7 @@ export component AppWindow inherits Window {
                                 activated(id) => { root.profile-played-picked(id); }
                                 play(id) => { root.profile-played-play(id); }
                                 open(b) => { root.open-browse(b); }
-                                menu(id, x, y) => { root.show-menu(10, id, x, y); }
+                                menu(id) => { root.show-menu(10, id); }
                             }
                         }
                     }
@@ -17336,7 +17329,7 @@ export component AppWindow inherits Window {
                         playable: true;
                         picked(id) => { root.listening-picked(id); }
                         open(b) => { root.open-browse(b); }
-                        menu(id, x, y) => { root.show-menu(9, id, x, y); }
+                        menu(id) => { root.show-menu(9, id); }
                     }
                     if root.listening.artists.length > 0: Rectangle {
                         max-width: 880px;
@@ -17352,7 +17345,7 @@ export component AppWindow inherits Window {
                             rows: root.listening.artists;
                             picked(id) => { root.listening-picked(id); }
                             open(b) => { root.open-browse(b); }
-                            menu(id, x, y) => { root.show-menu(9, id, x, y); }
+                            menu(id) => { root.show-menu(9, id); }
                         }
                         top-albums := StatList {
                             x: listening-flick.narrow ? 0px : parent.column + 32px;
@@ -17363,7 +17356,7 @@ export component AppWindow inherits Window {
                             rows: root.listening.albums;
                             picked(id) => { root.listening-picked(id); }
                             open(b) => { root.open-browse(b); }
-                            menu(id, x, y) => { root.show-menu(9, id, x, y); }
+                            menu(id) => { root.show-menu(9, id); }
                         }
                     }
                 }
@@ -19357,7 +19350,7 @@ export component AppWindow inherits Window {
                                 text: root.has-track ? root.track-artist : "Pick something to play";
                                 runs: root.has-track ? root.track-runs : [];
                                 open(b) => { root.open-browse(b); }
-                                menu(x, y) => { root.show-menu(2, 0, x, y); }
+                                menu => { root.show-menu(2, 0); }
                             }
                         }
                         VerticalLayout {
@@ -19368,8 +19361,6 @@ export component AppWindow inherits Window {
                                 role: IconRole.nav;
                                 tone: self.saved ? IconTone.on : IconTone.strong;
                                 clicked => {
-                                    root.save-x = self.absolute-position.x + self.width;
-                                    root.save-y = self.absolute-position.y;
                                     root.save-anchored = true;
                                     root.save-open-playing();
                                 }
@@ -19489,7 +19480,7 @@ export component AppWindow inherits Window {
                         item: root.up-next[1];
                         open(b) => { root.open-browse(b); }
                         activated => { root.queue-activated(root.up-next-at[1]); }
-                        menu(x, y) => { root.show-menu(1, root.up-next-at[1], x, y); }
+                        menu => { root.show-menu(1, root.up-next-at[1]); }
                     }
                     if root.up-next.length <= 1: RowBones {
                         x: Edge.row;
@@ -19905,7 +19896,7 @@ export component AppWindow inherits Window {
                 current: true;
                 open(b) => { root.open-browse(b); }
                 adder: root.queue-now-adder;
-                menu(x, y) => { root.show-menu(1, root.queue-index, x, y); }
+                menu => { root.show-menu(1, root.queue-index); }
             }
             ScrollThumb {
                 x: parent.width - self.width;
@@ -19960,7 +19951,7 @@ export component AppWindow inherits Window {
                                 root.queue-activated(root.up-next-at[index]);
                             }
                         }
-                        menu(x, y) => { root.show-menu(1, root.up-next-at[index], x, y); }
+                        menu => { root.show-menu(1, root.up-next-at[index]); }
                     }
                     if SongDrag.on && SongDrag.queue-places && !root.queue-fixed: SongGap {
                         index: index;
@@ -21042,9 +21033,7 @@ export component AppWindow inherits Window {
                         menu-enabled: root.mix-save-menu-live;
                         split: root.mix-save-choices.length > 0;
                         clicked => { root.mix-save-chosen(root.mix-save-act); }
-                        menu-clicked(x, y) => {
-                            root.save-menu-x = x;
-                            root.save-menu-y = y;
+                        menu-clicked => {
                             root.save-menu-open = true;
                         }
                     }
@@ -22196,7 +22185,7 @@ export component AppWindow inherits Window {
             fill: true;
             tip: "More";
             follow-pointer: true;
-            clicked => { root.show-menu(2, 0, self.absolute-position.x, self.absolute-position.y + self.height); }
+            clicked => { root.show-menu(2, 0); }
         }
         IconButton {
             x: 40px;
@@ -22736,7 +22725,7 @@ export component AppWindow inherits Window {
                 }
                 pointer-event(event) => {
                     if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
-                        root.show-menu(2, 0, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                        root.show-menu(2, 0);
                     }
                 }
             }
@@ -22764,7 +22753,7 @@ export component AppWindow inherits Window {
                     clicked => { root.show-panel(3); }
                     pointer-event(event) => {
                         if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
-                            root.show-menu(2, 0, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                            root.show-menu(2, 0);
                         }
                     }
                 }
@@ -22781,7 +22770,7 @@ export component AppWindow inherits Window {
                 text: root.has-track ? root.track-artist : "Pick something to play";
                 runs: root.has-track ? root.track-runs : [];
                 open(b) => { root.open-browse(b); }
-                menu(x, y) => { root.show-menu(2, 0, x, y); }
+                menu => { root.show-menu(2, 0); }
             }
         }
         // The heart sits right after the longest of the lines, as far as
@@ -22926,7 +22915,7 @@ export component AppWindow inherits Window {
             overflow: elide;
             vertical-alignment: center;
         }
-        // Add to playlist, opening over the button: a tick once the song
+        // Add to playlist: a tick once the song
         // is liked or in any playlist, as Spotify's.
         if root.has-track && lines-shown > 0: SaveButton {
             saved: root.liked || root.in-playlist;
@@ -22936,8 +22925,6 @@ export component AppWindow inherits Window {
             width: 32px;
             height: 32px;
             clicked => {
-                root.save-x = self.absolute-position.x + self.width;
-                root.save-y = self.absolute-position.y;
                 root.save-anchored = true;
                 root.save-open-playing();
             }
@@ -23043,7 +23030,7 @@ export component AppWindow inherits Window {
             zone-from: root.fade-from;
             zone-to: root.fade-to;
             mix-tip: "The mix into the next song. Right-click to edit it";
-            mix-menu(x, y) => { root.show-menu(6, 0, x, y); }
+            mix-menu => { root.show-menu(6, 0); }
             fixed: !root.can-move;
             picked(v) => { root.seek(v); }
         }
@@ -23202,9 +23189,8 @@ export component AppWindow inherits Window {
             tone: root.sleep-choice != 0 ? IconTone.on : IconTone.idle;
             dot: root.sleep-choice != 0;
             tip: root.sleep-choice != 0 ? "Sleep timer: " + root.sleep-text : "Sleep timer";
-            // Over the button, its right edge on the button's.
             clicked => {
-                root.show-menu(8, 0, self.absolute-position.x + self.width - Menu.width, self.absolute-position.y - 8px);
+                root.show-menu(8, 0);
             }
         }
         // Devices: its icon shows where the music plays (this computer,
@@ -23914,8 +23900,6 @@ export component AppWindow inherits Window {
         icon: Icons.list;
         tip: "Menu";
         clicked => {
-            root.nav-menu-x = self.absolute-position.x;
-            root.nav-menu-y = self.absolute-position.y + self.height;
             root.nav-menu-open = true;
         }
     }
@@ -24095,7 +24079,7 @@ export component AppWindow inherits Window {
         // Now playing to show it, which the app does as it opens one.
         picked(index) => { root.suggestion-picked(index); }
         open-link(b) => { root.open-browse(b); }
-        menu(index, x, y) => { root.show-menu(5, index, x, y); }
+        menu(index) => { root.show-menu(5, index); }
     }
 
     save-menu-pop := Pop { open: root.save-menu-open; }
@@ -24107,17 +24091,13 @@ export component AppWindow inherits Window {
     context-pop := Pop { open: root.context-open; }
     button-menu-pop := Pop { open: root.button-menu-open; }
 
-    // A developer's Save menu, hanging under the button's chevron with its
-    // right edge on the button's.
+    // A developer's Save menu, at the button's chevron.
     if save-menu-pop.shown: Overlay {
         open: root.save-menu-open;
         pop: save-menu-pop.t;
         width: root.width;
         height: root.height;
         anchored: true;
-        drop: true;
-        anchor-x: root.save-menu-x - self.card-width;
-        anchor-y: root.save-menu-y;
         card-width: 360px;
         closed => { root.save-menu-open = false; }
         for choice[i] in root.mix-save-choices: ChoiceRow {
@@ -24134,16 +24114,13 @@ export component AppWindow inherits Window {
         }
     }
 
-    // The top bar's menu, hanging under its button.
+    // The top bar's menu.
     if nav-menu-pop.shown: Overlay {
         open: root.nav-menu-open;
         pop: nav-menu-pop.t;
         width: root.width;
         height: root.height;
         anchored: true;
-        drop: true;
-        anchor-x: root.nav-menu-x;
-        anchor-y: root.nav-menu-y;
         card-width: 360px;
         closed => { root.nav-menu-open = false; }
         ChoiceRow {
@@ -24178,8 +24155,6 @@ export component AppWindow inherits Window {
         height: root.height;
         title: "Add to playlist";
         anchored: root.save-anchored;
-        anchor-x: root.save-x;
-        anchor-y: root.save-y;
         card-width: 360px;
         // The phone's: room for the list kept as it loads and is narrowed.
         body-height: 360px;
@@ -24389,8 +24364,6 @@ export component AppWindow inherits Window {
         about: root.singing-trouble;
         anchored: true;
         own-button: true;
-        anchor-x: root.singing-x + 36px;
-        anchor-y: root.singing-y;
         card-width: root.singing-width;
         closed => { root.singing-open = false; }
         OverlayWords {
@@ -24402,7 +24375,7 @@ export component AppWindow inherits Window {
         }
     }
 
-    // Library's New, opening over its button as the phone's sheet rises.
+    // Library's New.
     // A greyed choice leaves it open, as on the phone.
     if new-pop.shown: Overlay {
         open: root.new-open;
@@ -24411,8 +24384,6 @@ export component AppWindow inherits Window {
         height: root.height;
         title: "New";
         anchored: true;
-        anchor-x: root.new-anchor-x;
-        anchor-y: root.new-anchor-y;
         card-width: 320px;
         closed => { root.new-open = false; }
         ChoiceRow {
@@ -26216,9 +26187,6 @@ export component AppWindow inherits Window {
             width: parent.width;
             height: parent.height;
             anchored: true;
-            drop: true;
-            anchor-x: settings-button.absolute-position.x;
-            anchor-y: settings-button.absolute-position.y + settings-button.height;
             card-width: 340px;
             closed => { root.video-menu-open = false; }
             ChoiceRow {
@@ -26285,9 +26253,6 @@ export component AppWindow inherits Window {
         width: root.width;
         height: root.height;
         anchored: true;
-        drop: true;
-        anchor-x: OpenMenu.right - self.card-width;
-        anchor-y: Menu.top(OpenMenu.below + 6px, OpenMenu.above - 6px, Menu.height(OpenMenu.options.length), root.height) - 8px;
         card-width: OpenMenu.width;
         holds: root.dialog-open;
         closed => { root.button-menu-open = false; }
@@ -26320,10 +26285,6 @@ export component AppWindow inherits Window {
         width: root.width;
         height: root.height;
         anchored: true;
-        drop: true;
-        anchor-x: root.menu-x;
-        property <length> tall: Menu.height(root.menu-entries.length) + (root.menu-buttons.length > 0 ? Menu.buttons + Menu.gap : 0px);
-        anchor-y: Menu.top(root.menu-y, root.menu-y, self.tall, root.height) - 8px;
         card-width: Menu.width;
         holds: root.dialog-open;
         opened-on: root.menu-press;
