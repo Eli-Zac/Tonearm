@@ -31,8 +31,10 @@
   under it: its rows are `SettingsPageRow`, which has no subtitle, and both
   apps' builds refuse a subtitle or any other row there.
 - Slint's Skia renderer snaps anything only moved (no rotation or scale) to
-  whole pixels, so slow movement steps; `transform-rotation: 0.01deg` lets it
-  draw between pixels.
+  whole pixels, so slow movement steps; `transform-rotation: 0.01deg` lets
+  shapes and pictures draw between pixels. Text needs `Glide.turn`: at 0.01deg
+  Skia still snaps it up and down. Pages scroll by whole pixels instead
+  (`Whole` in src/wheel.rs), so everything on them moves together.
 
 ## Comments
 

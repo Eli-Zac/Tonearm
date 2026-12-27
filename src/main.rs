@@ -10968,7 +10968,9 @@ fn main() -> Result<(), slint::PlatformError> {
                     let ui = ui.as_weak();
                     move |y| {
                         if let Some(ui) = ui.upgrade() {
-                            ui.set_page_pull(y);
+                            // Whole pixels, as `wheel::Whole` scrolls.
+                            let scale = ui.window().scale_factor();
+                            ui.set_page_pull((y * scale).round() / scale);
                         }
                     }
                 }),

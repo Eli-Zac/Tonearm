@@ -90,6 +90,26 @@ const LATE: Duration = Duration::from_millis(700);
 /// The longest a frame counts for, so a stall is not made up in one jump.
 const FRAME: Duration = Duration::from_millis(50);
 
+/// Scrolling in whole pixels of the screen. Slint rounds each text to one by
+/// itself and draws pictures between them, so a page moved by part of a pixel
+/// had its texts and covers jump at different frames, seen as it slowed down.
+#[derive(Default)]
+struct Whole {
+    /// Scrolled but too little to show yet, per axis, in screen pixels.
+    left: [f32; 2],
+}
+
+impl Whole {
+    /// What to scroll now of `delta`, both in logical pixels.
+    fn take(&mut self, delta: [f32; 2], scale: f32) -> [f32; 2] {
+        std::array::from_fn(|a| {
+            let all = self.left[a] + delta[a] * scale;
+            self.left[a] = all - all.round();
+            all.round() / scale
+        })
+    }
+}
+
 /// The scrolling still to do, and how fast to do it.
 #[derive(Default)]
 struct Pacer {
@@ -302,6 +322,7 @@ pub fn install<C: ComponentHandle + 'static>(
     // Whether Alt is held, for Alt with an arrow.
     let alt = Cell::new(false);
     let pacer = Rc::new(RefCell::new(Pacer::default()));
+    let whole = RefCell::new(Whole::default());
     // When the touchpad last moved the page: fingers resting still on it
     // for a while no longer hold a pull.
     #[cfg(windows)]
@@ -428,10 +449,11 @@ pub fn install<C: ComponentHandle + 'static>(
                         let coasting = crate::touchpad::coasting();
                         touched.set(Some(Instant::now()));
                         let dy = pull.route(y / scale, cursor.get(), coasting, 1.0, Instant::now());
-                        if x != 0.0 || dy != 0.0 {
+                        let [dx, dy] = whole.borrow_mut().take([x / scale, dy], scale);
+                        if dx != 0.0 || dy != 0.0 {
                             window.dispatch_event(WindowEvent::PointerScrolled {
                                 position: cursor.get(),
-                                delta_x: x / scale,
+                                delta_x: dx,
                                 delta_y: dy,
                             });
                         }
@@ -450,6 +472,7 @@ pub fn install<C: ComponentHandle + 'static>(
                     }
                     // A wheel's notches come in big steps: they stretch the page half as far.
                     let dy = pull.route(dy, cursor.get(), false, 0.5, now);
+                    let [dx, dy] = whole.borrow_mut().take([dx, dy], window.scale_factor());
                     if dx != 0.0 || dy != 0.0 {
                         window.dispatch_event(WindowEvent::PointerScrolled {
                             position: cursor.get(),
@@ -531,6 +554,20 @@ mod tests {
             t += 8;
         }
         moved
+    }
+
+    #[test]
+    fn a_page_moves_by_whole_pixels_and_loses_none() {
+        for scale in [1.0, 1.5] {
+            let mut whole = Whole::default();
+            let mut gone = 0.0;
+            for i in 0..200 {
+                let [_, y] = whole.take([0.0, 9.0 * 0.97f32.powi(i)], scale);
+                assert!((y * scale - (y * scale).round()).abs() < 1e-3 && y >= 0.0);
+                gone += y;
+            }
+            assert!((gone - 9.0 * (1.0 - 0.97f32.powi(200)) / 0.03).abs() <= 0.51, "{gone}");
+        }
     }
 
     #[test]
