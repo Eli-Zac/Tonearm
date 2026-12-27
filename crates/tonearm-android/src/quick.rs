@@ -210,9 +210,9 @@ impl Tonearm {
         let added = pins.toggle(&core);
         QuickAccess::save(pins.serialize());
         if added {
-            format!("Pinned {} to Quick access", item.title)
+            "Pinned to Quick access".into()
         } else {
-            format!("Unpinned {} from Quick access", item.title)
+            "Unpinned from Quick access".into()
         }
     }
 }

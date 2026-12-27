@@ -120,6 +120,21 @@ pub struct Queue<T> {
     aside: Option<Aside<T>>,
 }
 
+/// A song taken out of the queue, and where it was (`Queue::put_back`).
+#[derive(Clone, Debug)]
+pub struct Taken<T> {
+    pub song: T,
+    at: usize,
+    /// Before the song playing.
+    played: bool,
+    /// One of those the user queued.
+    queued: bool,
+    /// One autoplay added.
+    autoplay: bool,
+    /// Its place in the order from before shuffle.
+    unshuffled: Option<usize>,
+}
+
 /// The list playing when Party DJ came on, to carry on with after.
 #[derive(Clone, Debug)]
 struct Aside<T> {
@@ -931,15 +946,25 @@ impl<T> Queue<T> {
     /// song playing. With shuffle on it goes from the order put back after
     /// too (`same` finds it there). Whether it went.
     pub fn remove(&mut self, at: usize, same: impl Fn(&T, &T) -> bool) -> bool {
+        self.pull_out(at, same).is_some()
+    }
+
+    /// As `remove`, giving what `put_back` needs.
+    pub fn pull_out(&mut self, at: usize, same: impl Fn(&T, &T) -> bool) -> Option<Taken<T>> {
         if at >= self.items.len() || at == self.index {
-            return false;
+            return None;
         }
         let end = self.queued_end();
+        let played = at < self.index;
+        let queued = !played && at < end;
+        let autoplay = at >= self.autoplay_start();
         self.led &= at != self.index + 1;
         let gone = self.items.remove(at);
         self.shift_autoplay(at, false);
+        let mut unshuffled = None;
         if let Some(order) = self.unshuffled.as_mut() {
-            if let Some(i) = order.iter().position(|s| same(s, &gone)) {
+            unshuffled = order.iter().position(|s| same(s, &gone));
+            if let Some(i) = unshuffled {
                 order.remove(i);
             }
         }
@@ -950,7 +975,36 @@ impl<T> Queue<T> {
             self.end = end - 1;
         }
         self.check_lead();
-        true
+        Some(Taken { song: gone, at, played, queued, autoplay, unshuffled })
+    }
+
+    /// Undoes `pull_out`: the song goes back to its place, or right after the
+    /// song playing once that has got past it, among the songs the user
+    /// queued if it was one.
+    pub fn put_back(&mut self, taken: Taken<T>)
+    where
+        T: Clone,
+    {
+        let Taken { song, at, played, queued, autoplay, unshuffled } = taken;
+        if let (Some(order), Some(i)) = (self.unshuffled.as_mut(), unshuffled) {
+            order.insert(i.min(order.len()), song.clone());
+        }
+        if played {
+            return self.insert(at.min(self.index), song);
+        }
+        // After a pick that leads into the queued ones.
+        let first = (self.index + 1 + usize::from(self.led)).min(self.items.len());
+        let end = self.queued_end();
+        let at = if queued { at.clamp(first, end.max(first)) } else { at.clamp(end.max(first), self.items.len()) };
+        let begins = self.autoplay;
+        self.insert(at, song);
+        if queued {
+            self.end = end.max(first) + 1;
+        }
+        // The first of autoplay's songs is one of them still.
+        if autoplay && begins == Some(at) {
+            self.autoplay = begins;
+        }
     }
 
     /// Moves the song at `from` to `to`, the rest closing up behind it. The
@@ -1459,6 +1513,40 @@ mod tests {
         q.replace(vec![1, 2, 3], 1);
         assert_eq!((q.items(), q.index()), (&[1, 2, 3][..], 1));
         assert!(q.shuffle() && !q.has_order());
+    }
+
+    #[test]
+    fn a_song_taken_out_goes_back_where_it_was() {
+        let same = |a: &u32, b: &u32| a == b;
+        let mut q: Queue<u32> = Queue::default();
+        q.start((0..6).collect(), 0);
+        q.play_next(10, |s| *s == 10);
+        q.play_next(11, |s| *s == 11);
+        let before = (q.items().to_vec(), q.queued_end());
+        for at in 1..q.items().len() {
+            let taken = q.pull_out(at, same).unwrap();
+            assert_ne!(q.items(), before.0);
+            q.put_back(taken);
+            assert_eq!((q.items().to_vec(), q.queued_end()), before, "the song at {at}");
+        }
+        assert!(q.pull_out(0, same).is_none(), "never the song playing");
+        // The music moved past its place meanwhile: it is next.
+        let taken = q.pull_out(4, same).unwrap();
+        q.go(6);
+        q.put_back(taken);
+        assert_eq!(q.items()[7], 2);
+        let before = (q.items().to_vec(), q.index());
+        let taken = q.pull_out(3, same).unwrap();
+        q.put_back(taken);
+        assert_eq!((q.items().to_vec(), q.index()), before, "one played already");
+        // Shuffled, it is in the order put back after too.
+        q.set_shuffle(true, same);
+        let taken = q.pull_out(2, same).unwrap();
+        let song = taken.song;
+        q.put_back(taken);
+        assert_eq!(q.items()[2], song);
+        q.set_shuffle(false, same);
+        assert_eq!(q.items().iter().filter(|s| **s == song).count(), 1);
     }
 
     #[test]

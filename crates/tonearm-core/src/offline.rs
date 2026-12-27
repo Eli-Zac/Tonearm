@@ -15,6 +15,7 @@ pub mod lists;
 pub mod page;
 pub mod smart;
 mod space;
+pub mod undo;
 mod waiting;
 
 use crate::hook::Hook;
@@ -883,28 +884,36 @@ pub fn title_of(video_id: &str) -> Option<String> {
     state().downloads.get(video_id).map(|s| s.item.title.clone())
 }
 
-/// Deletes the download of a song the user no longer wants here, whichever
-/// lists have it. Blocks on the disk.
-pub fn remove(video_id: &str) {
-    lists::skip(video_id);
-    delete(&[video_id.to_string()]);
+/// Removes the downloads of songs the user no longer wants here, whichever
+/// lists have them. `undo::put_back` brings them back for a little while.
+/// Blocks on the disk.
+pub fn remove(video_ids: &[String]) {
+    let skipped = lists::skip(video_ids);
+    let songs = take(video_ids);
+    undo::keep(undo::Removed { songs, skipped, list: None });
+}
+
+/// Takes downloads out of the index, their files still here.
+fn take(video_ids: &[String]) -> Vec<(String, Saved)> {
+    let mut state = state();
+    let gone: Vec<(String, Saved)> = video_ids.iter().filter_map(|id| state.downloads.remove_entry(id)).collect();
+    if !gone.is_empty() {
+        save_index(&state);
+    }
+    gone
 }
 
 /// Deletes downloads with their covers and lyrics. Blocks on the disk.
 fn delete(video_ids: &[String]) {
-    let gone: Vec<&String> = {
-        let mut state = state();
-        let gone: Vec<&String> = video_ids.iter().filter(|id| state.downloads.remove(*id).is_some()).collect();
-        if !gone.is_empty() {
-            save_index(&state);
-        }
-        gone
-    };
-    for id in gone {
-        crate::lyrics_saved::forget(id);
-        if let Some(folder) = downloads_dir().filter(|_| safe(id)) {
-            delete_files(&folder, id);
-        }
+    for (id, _) in take(video_ids) {
+        clear_files(&id);
+    }
+}
+
+fn clear_files(video_id: &str) {
+    crate::lyrics_saved::forget(video_id);
+    if let Some(folder) = downloads_dir().filter(|_| safe(video_id)) {
+        delete_files(&folder, video_id);
     }
 }
 

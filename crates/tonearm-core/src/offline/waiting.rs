@@ -241,17 +241,17 @@ pub fn cancel(ids: &HashSet<String>) {
     take_out(|song| ids.contains(song.id()));
 }
 
-/// `cancel`, but for those asked for by themselves.
-pub(super) fn cancel_unless_asked(ids: &HashSet<String>) {
-    take_out(|song| song.why != Why::Song && ids.contains(song.id()));
+/// `cancel`, but for those asked for by themselves. Gives those it took out.
+pub(super) fn cancel_unless_asked(ids: &HashSet<String>) -> Vec<Item> {
+    take_out(|song| song.why != Why::Song && ids.contains(song.id()))
 }
 
-fn take_out(which: impl Fn(&Waiting) -> bool) {
+fn take_out(which: impl Fn(&Waiting) -> bool) -> Vec<Item> {
     let mut line = line();
     let (out, stay): (Vec<Waiting>, Vec<Waiting>) = std::mem::take(&mut line.songs).into_iter().partition(which);
     line.songs = stay;
     if out.is_empty() {
-        return;
+        return Vec::new();
     }
     if let Some((_, stop)) = line.running.as_ref().filter(|(id, _)| out.iter().any(|song| song.id() == id)) {
         stop.store(true, Ordering::SeqCst);
@@ -263,6 +263,7 @@ fn take_out(which: impl Fn(&Waiting) -> bool) {
     save(&line);
     drop(line);
     EVENTS.emit(Event::Changed);
+    out.into_iter().map(|song| song.item).collect()
 }
 
 impl Line {

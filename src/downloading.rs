@@ -129,7 +129,7 @@ impl crate::App {
         let video_id = video_id.to_string();
         let title = offline::title_of(&video_id).unwrap_or_default();
         self.disk.run(move || {
-            offline::remove(&video_id);
+            offline::remove(&[video_id]);
             crate::on_ui(move |app| {
                 app.toast_icon(crate::ToastIcon::Removed, format!("Removed {title} from downloads"));
                 app.downloads_changed();

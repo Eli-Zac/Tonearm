@@ -743,6 +743,21 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
             scope.launch { libraryEpoch++ }
         }
         override fun editPlaylist(header: uniffi.tonearm_android.Header) { editOpen = header }
+        override fun offer(text: String, label: String, onClick: () -> Unit) {
+            scope.launch {
+                toastAction = ToastAction(text, label) {
+                    toast = null
+                    onClick()
+                }
+                toast = text
+            }
+        }
+        override fun removeFromQueue(at: Int) = run {
+            val title = core.removeFromQueue(at.toUInt())
+            if (title.isNotEmpty()) offer("Removed $title from the queue", "Undo") { run { core.undoRemoveFromQueue() } }
+            null
+        }
+        override fun choosePinFolder(item: Item) { menuItem = MenuRequest(item, placing = true) }
     }
 
     val stack = stacks.getValue(tab)
@@ -913,7 +928,7 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
         ) {
             if (now != null && controller != null) {
                 DragToClose(queueOpen, { queueOpen = false }) {
-                    QueueSheet(core, partyUi, now, controller, ::askParty, onMenu = { song, at -> menuItem = MenuRequest(song.asItem(), queueIndex = at) }) {
+                    QueueSheet(core, partyUi, now, controller, ::askParty, onMenu = { song, at -> menuItem = MenuRequest(song.asItem(), queueIndex = at) }, onRemove = host::removeFromQueue) {
                         queueOpen = false
                     }
                 }

@@ -69,6 +69,7 @@ fun QueueSheet(
     controller: MediaController,
     onAsk: (PartyAsk?) -> Unit,
     onMenu: (Song, Int?) -> Unit,
+    onRemove: (Int) -> Unit,
     onClose: () -> Unit,
 ) {
     // Now playing's own flowing backdrop under the queue, the same as on
@@ -78,7 +79,7 @@ fun QueueSheet(
     val cover = playing?.cover?.ifEmpty { null } ?: ArtProvider.source(now.meta?.artworkUri)
     Box(Modifier.fillMaxSize().background(Tonearm.bg)) {
         FlowingBackdrop(cover, Modifier.fillMaxSize())
-        QueueSheetBody(core, party, now, controller, onAsk, onMenu, onClose)
+        QueueSheetBody(core, party, now, controller, onAsk, onMenu, onRemove, onClose)
     }
 }
 
@@ -90,6 +91,7 @@ private fun QueueSheetBody(
     controller: MediaController,
     onAsk: (PartyAsk?) -> Unit,
     onMenu: (Song, Int?) -> Unit,
+    onRemove: (Int) -> Unit,
     onClose: () -> Unit,
 ) {
     Column(Modifier.fillMaxSize().systemBarsPadding()) {
@@ -111,7 +113,7 @@ private fun QueueSheetBody(
         // In a Party: the Party as one button, held above the list, opening
         // its sheet.
         PartyBar(party, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp))
-        QueuePane(core, party, onAsk, onMenu, Modifier.weight(1f).fillMaxWidth())
+        QueuePane(core, party, onAsk, onMenu, onRemove, Modifier.weight(1f).fillMaxWidth())
         PlayerStrip(now, controller, onClose)
     }
 }
@@ -181,7 +183,14 @@ private fun List<QueuePart>.without(place: Int): List<QueuePart> = map { part ->
  * bottom the list scrolls on.
  */
 @Composable
-private fun QueuePane(core: Core, party: PartyUi, onAsk: (PartyAsk?) -> Unit, onMenu: (Song, Int?) -> Unit, modifier: Modifier = Modifier) {
+private fun QueuePane(
+    core: Core,
+    party: PartyUi,
+    onAsk: (PartyAsk?) -> Unit,
+    onMenu: (Song, Int?) -> Unit,
+    onRemove: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val scope = rememberCoroutineScope()
     // Read at once, so the sheet opens on the queue as it is rather than
     // on "Play something" for a moment. Both are only locks in the core.
@@ -355,7 +364,7 @@ private fun QueuePane(core: Core, party: PartyUi, onAsk: (PartyAsk?) -> Unit, on
                             {
                                 songs = songs.toMutableList().also { if (place in it.indices) it.removeAt(place) }
                                 parts = parts.without(place)
-                                scope.launch(Dispatchers.IO) { runCatching { core.removeFromQueue(place.toUInt()) } }
+                                onRemove(place)
                             }
                         },
                     ) {

@@ -1,8 +1,23 @@
-//! An item's long-press menu: the core's lines, which the desktop's right
-//! click menu offers too, in what Kotlin can read.
+//! An item's long-press menu: the core's, which the desktop's right click
+//! menu reads too, in what Kotlin can read.
 
 use crate::pages::{self, Item};
 use tonearm_core::menu as core;
+
+/// Where the menu was opened, and what the app knows of the item there.
+#[derive(uniffi::Record, Clone, Copy, Debug, Default)]
+pub struct MenuPlace {
+    /// The artist is followed.
+    pub followed: bool,
+    /// On the item's own page.
+    pub on_page: bool,
+    /// The playlist is the user's own.
+    pub own: bool,
+    /// On a song up next in the queue.
+    pub queued: bool,
+    /// On Now playing, with the song heard from this phone.
+    pub sound_sync: bool,
+}
 
 #[derive(uniffi::Enum, Clone, Copy, PartialEq, Debug)]
 pub enum MenuIcon {
@@ -10,6 +25,7 @@ pub enum MenuIcon {
     Shuffle,
     PlayNext,
     AddQueue,
+    AddPlaylist,
     Artist,
     Album,
     Radio,
@@ -18,14 +34,19 @@ pub enum MenuIcon {
     Heart,
     Open,
     Library,
-    /// Quick access's pin.
+    Check,
     Pin,
+    Edit,
+    Order,
+    Swap,
+    Speaker,
     /// Report last mix: a warning circle.
     Report,
     /// Share: a link.
     Link,
     /// Enhance vocals: the lyrics microphone.
     Vocals,
+    More,
 }
 
 /// What a line does, to the item its menu is for unless it says.
@@ -35,15 +56,22 @@ pub enum MenuAction {
     AddToQueue,
     /// Plays the song at once in the Party, for everyone.
     PlayForAll,
+    RemoveFromQueue,
+    SwapSong,
     /// Opens a page.
     Browse { id: String },
     /// Opens the album of a song that came without one, found first
     /// (`Core::album_of`).
     FindAlbum,
+    /// Opens the menu's artists.
+    Artists,
+    /// Opens the rest of the menu.
+    More,
     SongRadio,
     ArtistRadio { id: String },
     ArtistShuffle { id: String },
-    ToggleDownload,
+    Download,
+    RemoveDownload,
     /// Saves the song as an audio file where the user picks.
     SaveToFile,
     /// Has the account's computer make the song's Enhanced vocals
@@ -58,81 +86,133 @@ pub enum MenuAction {
     Shuffle,
     DownloadAll,
     /// Lets go of the downloaded album or playlist with this page id.
-    RemoveDownloads { id: String },
+    /// `undo`: it can be put back.
+    RemoveDownloads { id: String, undo: bool },
     Library { playlist: String, save: bool },
+    /// Holds the place of Save or Edit until the item's page says which.
+    Finding,
     Follow { channel: String, follow: bool },
-    /// Pins the album, artist or playlist to Quick access, or unpins it.
+    EditPlaylist,
+    EditOrder,
+    /// Pins the item to Quick access, or unpins it.
     TogglePin,
+    /// Lists Quick access's folders, to move the pin into one.
+    MovePin,
+    SoundSync,
     /// Shares the mix into or out of the song playing as a link.
     ShareTransition,
     /// Opens the report sheet for the last mix heard.
     ReportMix,
-    /// Opens the share sheet with this link to the playlist.
+    /// Opens the share sheet with this link to the item.
     Share { link: String },
 }
 
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct MenuLine {
     pub label: String,
+    /// The label where there is little room, as under a button's icon.
+    pub short: String,
     pub icon: MenuIcon,
     pub action: MenuAction,
+    /// It is so already: liked, saved, followed, pinned.
+    pub on: bool,
 }
 
-pub fn lines(item: &Item, context: &core::Context) -> Vec<MenuLine> {
-    core::lines(&pages::core_item(item), context)
-        .into_iter()
-        .map(|line| MenuLine {
-            label: line.label,
-            icon: icon(line.icon),
-            action: action(line.action),
-        })
-        .collect()
+/// An item's menu, as `core::Menu` arranges it.
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct Menu {
+    /// The big buttons, three at most, Share the last.
+    pub buttons: Vec<MenuLine>,
+    /// A song's heart.
+    pub like: Option<MenuLine>,
+    pub lines: Vec<MenuLine>,
+    /// What Go to artist opens for a song by several.
+    pub artists: Vec<MenuLine>,
+    /// What More opens.
+    pub more: Vec<MenuLine>,
+}
+
+pub fn menu(item: &Item, context: &core::Context) -> Menu {
+    let menu = core::menu(&pages::core_item(item), context);
+    let lines = |lines: Vec<core::Line>| lines.into_iter().map(line).collect();
+    Menu {
+        buttons: lines(menu.buttons),
+        like: menu.like.map(line),
+        lines: lines(menu.lines),
+        artists: lines(menu.artists),
+        more: lines(menu.more),
+    }
+}
+
+fn line(line: core::Line) -> MenuLine {
+    MenuLine { label: line.label, short: line.short, icon: icon(line.icon), action: action(line.action), on: line.on }
 }
 
 fn icon(icon: core::Icon) -> MenuIcon {
+    use core::Icon as I;
     match icon {
-        core::Icon::Play => MenuIcon::Play,
-        core::Icon::Shuffle => MenuIcon::Shuffle,
-        core::Icon::PlayNext => MenuIcon::PlayNext,
-        core::Icon::AddQueue => MenuIcon::AddQueue,
-        core::Icon::Artist => MenuIcon::Artist,
-        core::Icon::Album => MenuIcon::Album,
-        core::Icon::Radio => MenuIcon::Radio,
-        core::Icon::Download => MenuIcon::Download,
-        core::Icon::Trash => MenuIcon::Trash,
-        core::Icon::Heart => MenuIcon::Heart,
-        core::Icon::Open => MenuIcon::Open,
-        core::Icon::Library => MenuIcon::Library,
-        core::Icon::Report => MenuIcon::Report,
-        core::Icon::Link => MenuIcon::Link,
-        core::Icon::Vocals => MenuIcon::Vocals,
+        I::Play => MenuIcon::Play,
+        I::Shuffle => MenuIcon::Shuffle,
+        I::PlayNext => MenuIcon::PlayNext,
+        I::AddQueue => MenuIcon::AddQueue,
+        I::AddPlaylist => MenuIcon::AddPlaylist,
+        I::Artist => MenuIcon::Artist,
+        I::Album => MenuIcon::Album,
+        I::Radio => MenuIcon::Radio,
+        I::Download => MenuIcon::Download,
+        I::Trash => MenuIcon::Trash,
+        I::Heart => MenuIcon::Heart,
+        I::Open => MenuIcon::Open,
+        I::Library => MenuIcon::Library,
+        I::Check => MenuIcon::Check,
+        I::Pin => MenuIcon::Pin,
+        I::Edit => MenuIcon::Edit,
+        I::Order => MenuIcon::Order,
+        I::Swap => MenuIcon::Swap,
+        I::Speaker => MenuIcon::Speaker,
+        I::Report => MenuIcon::Report,
+        I::Link => MenuIcon::Link,
+        I::Vocals => MenuIcon::Vocals,
+        I::More => MenuIcon::More,
     }
 }
 
 fn action(action: core::Action) -> MenuAction {
+    use core::Action as A;
     match action {
-        core::Action::PlayNext => MenuAction::PlayNext,
-        core::Action::AddToQueue => MenuAction::AddToQueue,
-        core::Action::PlayForAll => MenuAction::PlayForAll,
-        core::Action::Browse(id) => MenuAction::Browse { id },
-        core::Action::FindAlbum => MenuAction::FindAlbum,
-        core::Action::SongRadio => MenuAction::SongRadio,
-        core::Action::ArtistRadio(id) => MenuAction::ArtistRadio { id },
-        core::Action::ArtistShuffle(id) => MenuAction::ArtistShuffle { id },
-        core::Action::ToggleDownload => MenuAction::ToggleDownload,
-        core::Action::SaveToFile => MenuAction::SaveToFile,
-        core::Action::Enhance => MenuAction::Enhance,
-        core::Action::Like => MenuAction::Like,
-        core::Action::LikePlaying => MenuAction::LikePlaying,
-        core::Action::AddToPlaylist => MenuAction::AddToPlaylist,
-        core::Action::Play => MenuAction::Play,
-        core::Action::Shuffle => MenuAction::Shuffle,
-        core::Action::DownloadAll => MenuAction::DownloadAll,
-        core::Action::RemoveDownloads(id) => MenuAction::RemoveDownloads { id },
-        core::Action::Library { playlist, save } => MenuAction::Library { playlist, save },
-        core::Action::Follow { channel, follow } => MenuAction::Follow { channel, follow },
-        core::Action::ShareTransition => MenuAction::ShareTransition,
-        core::Action::ReportMix => MenuAction::ReportMix,
-        core::Action::Share(link) => MenuAction::Share { link },
+        A::PlayNext => MenuAction::PlayNext,
+        A::AddToQueue => MenuAction::AddToQueue,
+        A::PlayForAll => MenuAction::PlayForAll,
+        A::RemoveFromQueue => MenuAction::RemoveFromQueue,
+        A::SwapSong => MenuAction::SwapSong,
+        A::Browse(id) => MenuAction::Browse { id },
+        A::FindAlbum => MenuAction::FindAlbum,
+        A::Artists => MenuAction::Artists,
+        A::More => MenuAction::More,
+        A::SongRadio => MenuAction::SongRadio,
+        A::ArtistRadio(id) => MenuAction::ArtistRadio { id },
+        A::ArtistShuffle(id) => MenuAction::ArtistShuffle { id },
+        A::Download => MenuAction::Download,
+        A::RemoveDownload => MenuAction::RemoveDownload,
+        A::SaveToFile => MenuAction::SaveToFile,
+        A::Enhance => MenuAction::Enhance,
+        A::Like => MenuAction::Like,
+        A::LikePlaying => MenuAction::LikePlaying,
+        A::AddToPlaylist => MenuAction::AddToPlaylist,
+        A::Play => MenuAction::Play,
+        A::Shuffle => MenuAction::Shuffle,
+        A::DownloadAll => MenuAction::DownloadAll,
+        A::RemoveDownloads(id) => MenuAction::RemoveDownloads { undo: id != tonearm_core::offline::smart::ID, id },
+        A::Library { playlist, save } => MenuAction::Library { playlist, save },
+        A::Follow { channel, follow } => MenuAction::Follow { channel, follow },
+        A::Finding => MenuAction::Finding,
+        A::EditPlaylist => MenuAction::EditPlaylist,
+        A::EditOrder => MenuAction::EditOrder,
+        A::TogglePin => MenuAction::TogglePin,
+        A::MovePin => MenuAction::MovePin,
+        A::SoundSync => MenuAction::SoundSync,
+        A::ShareTransition => MenuAction::ShareTransition,
+        A::ReportMix => MenuAction::ReportMix,
+        A::Share(link) => MenuAction::Share { link },
     }
 }

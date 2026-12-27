@@ -1,6 +1,5 @@
 //! What an item's menu offers: a right click on the desktop, a long press
-//! on the phone. Both apps list these lines in this order, and add their
-//! own after them (the desktop's Pin, Sync and copy lines).
+//! on the phone. Both apps read the one arrangement made here.
 //!
 //! Also the fetching a line leads to that isn't one call: an album's or
 //! playlist's songs, and an artist's shuffle or radio.
@@ -9,19 +8,18 @@ use crate::dj::live;
 use crate::innertube::model::{Item, Kind, Page};
 use crate::innertube::Client;
 use crate::party_list::Pick;
-use crate::{karaoke, offline, spotify};
+use crate::{karaoke, offline, quick_access, spotify};
 
-/// What the app knows that the lines depend on.
+/// What the app knows that the menu depends on.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Context {
     pub signed_in: bool,
     /// The item is the song playing.
     pub playing: bool,
-    /// The song playing is liked, as its heart shows.
+    /// The song is known to be liked.
     pub liked: bool,
-    /// The menu is on the library or one of its lists, where the artists
-    /// listed are followed. Their menus offer Unfollow.
-    pub in_library: bool,
+    /// The artist is followed, as those the library lists are.
+    pub followed: bool,
     /// The app keeps downloads, so offers to download.
     pub downloads: bool,
     /// The song playing mixes into the next, or just mixed in from the
@@ -34,6 +32,18 @@ pub struct Context {
     pub enhances: bool,
     /// A Party's guest may play a song at once for everyone.
     pub party_now: bool,
+    /// The song is up next in the queue, and the user may take it out.
+    pub queued: bool,
+    /// It can be swapped for another in the Party's queue.
+    pub swap: bool,
+    /// Pinned to Quick access.
+    pub pinned: bool,
+    /// The playlist is the user's own.
+    pub own: bool,
+    /// The menu is on the playlist's own page, whose songs can be reordered.
+    pub on_page: bool,
+    /// This device plays the song, so its sound can be lined up.
+    pub sound_sync: bool,
 }
 
 /// A line's icon, which each app draws from its own set.
@@ -43,6 +53,7 @@ pub enum Icon {
     Shuffle,
     PlayNext,
     AddQueue,
+    AddPlaylist,
     Artist,
     Album,
     Radio,
@@ -51,12 +62,21 @@ pub enum Icon {
     Heart,
     Open,
     Library,
+    /// Saved, or followed.
+    Check,
+    Pin,
+    Edit,
+    /// The order of a list.
+    Order,
+    Swap,
+    Speaker,
     /// Reporting a mix: each app's warning circle.
     Report,
     /// Sharing a link.
     Link,
     /// A song's vocals: each app's lyrics microphone.
     Vocals,
+    More,
 }
 
 /// What a line does, to the item its menu is for unless it says.
@@ -66,20 +86,26 @@ pub enum Action {
     AddToQueue,
     /// Plays the song at once in the Party, for everyone.
     PlayForAll,
+    RemoveFromQueue,
+    SwapSong,
     /// Opens a page: an artist's, an album's, the item's own.
     Browse(String),
     /// Opens the album of a song that came without one (Home's cards,
     /// search rows, music videos), found first by
     /// `song_version::album_of`.
     FindAlbum,
+    /// Opens `Menu::artists`.
+    Artists,
+    /// Opens `Menu::more`.
+    More,
     /// The song, then its radio.
     SongRadio,
     /// An artist's radio, by their page's id.
     ArtistRadio(String),
     /// An artist's shuffle, by their page's id.
     ArtistShuffle(String),
-    /// Downloads the song, or deletes its download.
-    ToggleDownload,
+    Download,
+    RemoveDownload,
     /// Saves the song as an audio file where the user picks.
     SaveToFile,
     /// Has the song's Enhanced vocals made next (docs/tonearm-lab.md).
@@ -98,22 +124,104 @@ pub enum Action {
     RemoveDownloads(String),
     /// Saves an album or playlist to the library, or takes it out.
     Library { playlist: String, save: bool },
+    /// Whether it is saved, or the user's own, is not known from the list it
+    /// was in: its page says. Holds the place of Save or Edit until then.
+    Finding,
     /// Follows an artist's channel, or stops.
     Follow { channel: String, follow: bool },
+    EditPlaylist,
+    EditOrder,
+    /// Pins to Quick access, or unpins.
+    TogglePin,
+    /// Lists Quick access's folders, to move the pin into one.
+    MovePin,
+    SoundSync,
     /// Shares the mix into or out of the song playing as a link
     /// (docs/transition-share.md).
     ShareTransition,
     /// Reports the last mix heard as sounding off (docs/mix-reports.md).
     ReportMix,
-    /// Shares this link to the playlist, on YouTube Music or Spotify.
+    /// Shares this link to the item, on YouTube Music or Spotify.
     Share(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Line {
     pub label: String,
+    /// The label where there is little room, as under a button's icon.
+    pub short: String,
     pub icon: Icon,
     pub action: Action,
+    /// It is so already: liked, saved, followed, pinned.
+    pub on: bool,
+}
+
+impl Line {
+    fn new(label: impl Into<String>, icon: Icon, action: Action) -> Self {
+        let label = label.into();
+        Line { short: label.clone(), label, icon, action, on: false }
+    }
+
+    fn short(self, short: &str) -> Self {
+        Line { short: short.into(), ..self }
+    }
+
+    fn on(self, on: bool) -> Self {
+        Line { on, ..self }
+    }
+}
+
+/// An item's menu.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Menu {
+    /// The big buttons, three at most. Each place has one meaning in every
+    /// menu, so the hand learns it: the first starts (or pins what plays
+    /// already), the middle keeps, the last is always Share.
+    pub buttons: Vec<Line>,
+    /// A song's heart.
+    pub like: Option<Line>,
+    pub lines: Vec<Line>,
+    /// What Go to artist opens for a song by several.
+    pub artists: Vec<Line>,
+    /// What More opens.
+    pub more: Vec<Line>,
+}
+
+impl Menu {
+    /// Every line in one list, for a menu drawn without buttons or lists
+    /// that open.
+    pub fn flat(self) -> Vec<Line> {
+        let (share, mut out): (Vec<Line>, Vec<Line>) =
+            self.buttons.into_iter().partition(|line| matches!(line.action, Action::Share(_)));
+        out.retain(|line| line.action != Action::Finding);
+        // What can go from the queue leads.
+        let lead = self.lines.iter().take_while(|line| matches!(line.action, Action::RemoveFromQueue | Action::SwapSong)).count();
+        out.splice(0..0, self.lines[..lead].iter().cloned());
+        for line in self.lines.into_iter().skip(lead) {
+            match line.action {
+                Action::Artists => out.extend(self.artists.iter().map(|artist| {
+                    let label = format!("Go to {}", artist.label);
+                    Line { short: label.clone(), label, ..artist.clone() }
+                })),
+                Action::More => out.extend(self.more.iter().cloned()),
+                _ => out.push(line),
+            }
+        }
+        out.extend(self.like);
+        out.extend(share);
+        out
+    }
+
+    /// Adds the lines that aren't used much behind More, or the only one of
+    /// them as it is.
+    fn fold(&mut self, mut more: Vec<Line>) {
+        if more.len() > 1 {
+            self.lines.push(Line::new("More", Icon::More, Action::More));
+            self.more = more;
+        } else {
+            self.lines.append(&mut more);
+        }
+    }
 }
 
 /// An album or playlist that can be fetched for its songs from YouTube
@@ -136,130 +244,182 @@ pub fn is_library_page(id: &str) -> bool {
     id.starts_with("FEmusic_library") || id.starts_with("FEmusic_liked")
 }
 
-/// The lines of `item`'s menu: a song's, an artist's, an album's or
-/// playlist's, or Open for anything else with a page.
-pub fn lines(item: &Item, context: &Context) -> Vec<Line> {
-    let mut out = Vec::new();
-    let mut line = |label: &str, icon: Icon, action: Action| {
-        out.push(Line {
-            label: label.to_string(),
-            icon,
-            action,
-        })
-    };
-    // Each linked artist, with their page.
-    let linked: Vec<(&str, &str)> = item
-        .artists
-        .iter()
-        .filter_map(|(name, id)| Some((name.as_str(), id.as_deref()?)))
-        .collect();
-    let several = linked.len() > 1;
+/// `item`'s menu: a song's, an artist's, an album's or playlist's, or Open
+/// for anything else with a page.
+pub fn menu(item: &Item, context: &Context) -> Menu {
     if let Some(video_id) = &item.video_id {
-        if !context.playing {
-            line("Play next", Icon::PlayNext, Action::PlayNext);
-            line("Add to queue", Icon::AddQueue, Action::AddToQueue);
-            if context.party_now {
-                line(&Pick::Now.label("", 1), Icon::Play, Action::PlayForAll);
-            }
-        }
-        for (name, id) in &linked {
-            let label = if several { format!("Go to {name}") } else { "Go to artist".into() };
-            line(&label, Icon::Artist, Action::Browse(id.to_string()));
-        }
-        if let Some((_, id)) = &item.album {
-            line("Go to album", Icon::Album, Action::Browse(id.clone()));
-        } else if !item.subtitle.split(" • ").any(|p| p == "Episode") {
-            // An episode has a show, not an album.
-            line("Go to album", Icon::Album, Action::FindAlbum);
-        }
-        line("Song radio", Icon::Radio, Action::SongRadio);
-        if context.playing && context.mix {
-            line("Share transition", Icon::Open, Action::ShareTransition);
-        }
-        if context.playing && context.last_mix {
-            line("Report last mix", Icon::Report, Action::ReportMix);
-        }
-        // Each linked artist's own radio, as Spotify offers.
-        for (name, id) in &linked {
-            let label = if several { format!("{name} radio") } else { "Artist radio".into() };
-            line(&label, Icon::Radio, Action::ArtistRadio(id.to_string()));
-        }
-        if context.downloads {
-            if offline::is_downloaded(video_id) {
-                line("Remove download", Icon::Trash, Action::ToggleDownload);
-            } else if !offline::is_downloading(video_id) {
-                line("Download", Icon::Download, Action::ToggleDownload);
-            }
-            line("Save to file…", Icon::Download, Action::SaveToFile);
-        }
-        if context.enhances && karaoke::kept_better(video_id).is_none() {
-            line("Enhance vocals", Icon::Vocals, Action::Enhance);
-        }
-        if context.signed_in {
-            if context.playing {
-                let label = if context.liked { "Unlike" } else { "Like" };
-                line(label, Icon::Heart, Action::LikePlaying);
-            } else {
-                line("Like", Icon::Heart, Action::Like);
-            }
-            line("Add to playlist", Icon::AddQueue, Action::AddToPlaylist);
-        }
-    } else if item.kind == Kind::Artist {
-        // No Open: tapping the artist opens them.
-        if let Some(id) = &item.browse_id {
-            line("Shuffle", Icon::Shuffle, Action::ArtistShuffle(id.clone()));
-            line("Start radio", Icon::Radio, Action::ArtistRadio(id.clone()));
-            // An artist's page id is their channel. The menu does not say
-            // whether they are followed, but the library only lists
-            // artists that are.
-            if context.signed_in && id.starts_with("UC") {
-                let follow = !context.in_library;
-                let label = if follow { "Follow" } else { "Unfollow" };
-                line(
-                    label,
-                    Icon::Artist,
-                    Action::Follow {
-                        channel: id.clone(),
-                        follow,
-                    },
-                );
-            }
-        }
+        song_menu(item, video_id, context)
+    } else if let (Kind::Artist, Some(id)) = (item.kind, &item.browse_id) {
+        artist_menu(item, id, context)
     } else if is_collection(item) {
-        line("Play", Icon::Play, Action::Play);
-        line("Shuffle", Icon::Shuffle, Action::Shuffle);
+        list_menu(item, context)
+    } else {
+        let open = item.browse_id.clone().map(|id| Line::new("Open", Icon::Open, Action::Browse(id)));
+        let lines = open.into_iter().chain(pin_lines(item, context)).collect();
+        Menu { buttons: share_line(item).into_iter().collect(), lines, ..Menu::default() }
+    }
+}
+
+fn song_menu(item: &Item, video_id: &str, context: &Context) -> Menu {
+    let mut menu = Menu::default();
+    let mut pin = pin_lines(item, context);
+    if !context.playing {
+        menu.buttons.push(Line::new("Play next", Icon::PlayNext, Action::PlayNext));
+    } else if !pin.is_empty() {
+        menu.buttons.push(pin.remove(0));
+    }
+    if context.signed_in {
+        menu.buttons.push(Line::new("Add to playlist", Icon::AddPlaylist, Action::AddToPlaylist).short("Playlist"));
+        let action = if context.playing { Action::LikePlaying } else { Action::Like };
+        menu.like = Some(Line::new(if context.liked { "Unlike" } else { "Like" }, Icon::Heart, action).on(context.liked));
+    }
+    menu.buttons.extend(share_line(item));
+
+    let lines = &mut menu.lines;
+    if context.queued {
+        lines.push(Line::new("Remove from queue", Icon::Trash, Action::RemoveFromQueue));
+    }
+    if context.swap {
+        lines.push(Line::new("Swap song", Icon::Swap, Action::SwapSong));
+    }
+    lines.push(Line::new("Start radio", Icon::Radio, Action::SongRadio));
+    if !context.playing {
+        lines.push(Line::new("Add to queue", Icon::AddQueue, Action::AddToQueue));
+        if context.party_now {
+            lines.push(Line::new(Pick::Now.label("", 1), Icon::Play, Action::PlayForAll));
+        }
+    }
+    if let Some((_, id)) = &item.album {
+        lines.push(Line::new("Go to album", Icon::Album, Action::Browse(id.clone())));
+    } else if !item.subtitle.split(" • ").any(|p| p == "Episode") {
+        // An episode has a show, not an album.
+        lines.push(Line::new("Go to album", Icon::Album, Action::FindAlbum));
+    }
+    add_artists(&mut menu, item);
+    if context.downloads {
+        if offline::is_downloaded(video_id) {
+            menu.lines.push(Line::new("Remove download", Icon::Trash, Action::RemoveDownload));
+        } else if !offline::is_downloading(video_id) {
+            menu.lines.push(Line::new("Download", Icon::Download, Action::Download));
+        }
+    }
+
+    let mut more = pin;
+    if context.downloads {
+        more.push(Line::new("Save to file…", Icon::Download, Action::SaveToFile));
+    }
+    if context.sound_sync {
+        more.push(Line::new("Sound sync", Icon::Speaker, Action::SoundSync));
+    }
+    if context.playing && context.mix {
+        more.push(Line::new("Share transition", Icon::Open, Action::ShareTransition));
+    }
+    if context.playing && context.last_mix {
+        more.push(Line::new("Report last mix", Icon::Report, Action::ReportMix));
+    }
+    if context.enhances && karaoke::kept_better(video_id).is_none() {
+        more.push(Line::new("Enhance vocals", Icon::Vocals, Action::Enhance));
+    }
+    menu.fold(more);
+    menu
+}
+
+fn artist_menu(item: &Item, id: &str, context: &Context) -> Menu {
+    let mut buttons = vec![Line::new("Shuffle", Icon::Shuffle, Action::ArtistShuffle(id.into()))];
+    if let Some(channel) = channel_of(id).filter(|_| context.signed_in) {
+        let action = Action::Follow { channel: channel.into(), follow: !context.followed };
+        buttons.push(if context.followed {
+            Line::new("Unfollow", Icon::Check, action).short("Following").on(true)
+        } else {
+            Line::new("Follow", Icon::Artist, action)
+        });
+    }
+    buttons.extend(share_line(item));
+    let mut lines = vec![Line::new("Start radio", Icon::Radio, Action::ArtistRadio(id.into()))];
+    lines.extend(pin_lines(item, context));
+    Menu { buttons, lines, ..Menu::default() }
+}
+
+fn list_menu(item: &Item, context: &Context) -> Menu {
+    let mut menu = Menu { buttons: vec![Line::new("Play", Icon::Play, Action::Play)], ..Menu::default() };
+    if context.own {
+        menu.buttons.push(Line::new("Edit playlist", Icon::Edit, Action::EditPlaylist).short("Edit"));
+    } else if context.signed_in {
+        menu.buttons.extend(save_line(item));
+    }
+    menu.buttons.extend(share_line(item));
+
+    menu.lines.push(Line::new("Shuffle", Icon::Shuffle, Action::Shuffle));
+    // Liked Music keeps the order songs were liked in.
+    if context.own && context.on_page && item.browse_id.as_deref() != Some("VLLM") {
+        menu.lines.push(Line::new("Edit order", Icon::Order, Action::EditOrder));
+    }
+    // A playlist's "artist" is only whoever made it.
+    let playlist = item.kind == Kind::Playlist || item.browse_id.as_deref().is_some_and(|id| id.starts_with("VL"));
+    if !playlist {
+        add_artists(&mut menu, item);
+    }
+    if context.downloads {
         let kept = offline::lists::id_of(item).filter(|id| offline::lists::is_kept(id));
-        match kept.filter(|_| context.downloads) {
-            Some(id) if id == offline::smart::ID => line("Turn off smart downloads", Icon::Trash, Action::RemoveDownloads(id)),
-            Some(id) => line("Remove downloads", Icon::Trash, Action::RemoveDownloads(id)),
-            None if context.downloads => line("Download all", Icon::Download, Action::DownloadAll),
-            None => {}
-        }
-        // An album's artists. A playlist's "artist" is only whoever made
-        // it, so it offers none.
-        let playlist = item.kind == Kind::Playlist
-            || item.browse_id.as_deref().is_some_and(|id| id.starts_with("VL"));
-        for (name, id) in linked.iter().filter(|_| !playlist) {
-            let label = if several { format!("Go to {name}") } else { "Go to artist".into() };
-            line(&label, Icon::Artist, Action::Browse(id.to_string()));
-        }
-        // No Open: tapping it opens it. The user's own playlists add Edit
-        // playlist instead, where the app knows them to be theirs.
-        if let Some((playlist, saved)) = item.library.clone().filter(|_| context.signed_in) {
-            let (label, icon) = if saved {
-                ("Remove from library", Icon::Trash)
-            } else {
-                ("Save to library", Icon::Library)
-            };
-            line(label, icon, Action::Library { playlist, save: !saved });
-        }
-    } else if let Some(id) = &item.browse_id {
-        line("Open", Icon::Open, Action::Browse(id.clone()));
+        menu.lines.push(match kept {
+            Some(id) if id == offline::smart::ID => Line::new("Turn off smart downloads", Icon::Trash, Action::RemoveDownloads(id)),
+            Some(id) => Line::new("Remove download", Icon::Trash, Action::RemoveDownloads(id)),
+            None => Line::new("Download", Icon::Download, Action::DownloadAll),
+        });
     }
-    if let Some(link) = share_link(item) {
-        line("Share", Icon::Link, Action::Share(link));
+    menu.lines.extend(pin_lines(item, context));
+    menu
+}
+
+/// Go to artist: their page, or the list of them where several have one, in
+/// the order they are credited.
+fn add_artists(menu: &mut Menu, item: &Item) {
+    let linked = item.artists.iter().filter_map(|(name, id)| Some((name, id.as_ref()?)));
+    let mut artists: Vec<Line> = linked.map(|(name, id)| Line::new(name, Icon::Artist, Action::Browse(id.clone()))).collect();
+    if artists.len() > 1 {
+        menu.lines.push(Line::new("Go to artist", Icon::Artist, Action::Artists));
+        menu.artists = artists;
+    } else if let Some(only) = artists.pop() {
+        menu.lines.push(Line::new("Go to artist", Icon::Artist, only.action));
     }
-    out
+}
+
+/// Pin or Unpin, and once pinned, moving it to a folder.
+fn pin_lines(item: &Item, context: &Context) -> Vec<Line> {
+    if !quick_access::can_pin(item) {
+        return Vec::new();
+    }
+    if !context.pinned {
+        return vec![Line::new("Pin to Quick access", Icon::Pin, Action::TogglePin).short("Pin")];
+    }
+    vec![
+        Line::new("Unpin from Quick access", Icon::Pin, Action::TogglePin).short("Pinned").on(true),
+        Line::new("Move to folder…", Icon::Library, Action::MovePin),
+    ]
+}
+
+/// Save or Saved, for an album or playlist a library can hold.
+fn save_line(item: &Item) -> Option<Line> {
+    if let Some((playlist, saved)) = item.library.clone() {
+        let action = Action::Library { playlist, save: !saved };
+        return Some(if saved {
+            Line::new("Remove from library", Icon::Check, action).short("Saved").on(true)
+        } else {
+            Line::new("Save to library", Icon::Library, action).short("Save")
+        });
+    }
+    let id = item.browse_id.as_deref()?;
+    let held = id.starts_with("MPREb_") || id.starts_with("VL") && !matches!(id, "VLLM" | "VLSE");
+    held.then(|| Line::new("Save to library", Icon::Library, Action::Finding).short("Save"))
+}
+
+fn share_line(item: &Item) -> Option<Line> {
+    share_link(item).map(|link| Line::new("Share", Icon::Link, Action::Share(link)))
+}
+
+/// An artist's channel, from their page's id or the library's page of them.
+fn channel_of(id: &str) -> Option<&str> {
+    Some(id.strip_prefix("MPLA").unwrap_or(id)).filter(|id| id.starts_with("UC"))
 }
 
 /// The link anyone can open to a playlist with this page id: Spotify's for
@@ -276,16 +436,33 @@ pub fn playlist_link(browse_id: &str) -> Option<String> {
     Some(format!("https://music.youtube.com/playlist?list={list}"))
 }
 
-/// A playlist's link to share, for its menu. Not a song's or an album's.
+/// The link anyone can open to a song, album, artist or playlist: Spotify's
+/// for one of its own, otherwise YouTube Music's. None for what has no page
+/// there, as a release not out yet or a mix of Tonearm's.
 fn share_link(item: &Item) -> Option<String> {
-    if item.video_id.is_some() {
-        return None;
+    const SITE: &str = "https://music.youtube.com";
+    if let Some(id) = &item.video_id {
+        let plain = id.len() == 11 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+        return plain.then(|| format!("{SITE}/watch?v={id}"));
     }
-    let by_page = item.browse_id.as_deref().and_then(playlist_link);
-    by_page.or_else(|| {
-        let list = item.playlist_id.as_deref().filter(|_| item.kind == Kind::Playlist)?;
-        playlist_link(&format!("VL{list}"))
-    })
+    let page = item.browse_id.as_deref().unwrap_or_default();
+    for (prefix, kind) in [(spotify::ARTIST_PAGE, "artist"), (spotify::ALBUM_PAGE, "album")] {
+        if let Some(id) = page.strip_prefix(prefix) {
+            return Some(format!("https://open.spotify.com/{kind}/{id}"));
+        }
+    }
+    if let Some(channel) = channel_of(page) {
+        return Some(format!("{SITE}/channel/{channel}"));
+    }
+    if let Some(link) = playlist_link(page) {
+        return Some(link);
+    }
+    // An album's songs are a playlist too, whose link opens the album.
+    let behind = item.library.as_ref().map(|(list, _)| list).or(item.playlist_id.as_ref());
+    if let Some(list) = behind.filter(|list| list.starts_with("OLAK") || item.kind == Kind::Playlist) {
+        return playlist_link(&format!("VL{list}"));
+    }
+    page.starts_with("MPREb_").then(|| format!("{SITE}/browse/{page}"))
 }
 
 #[cfg(test)]
@@ -304,6 +481,24 @@ mod share_tests {
         );
         assert_eq!(playlist_link("VLLM"), None);
         assert_eq!(playlist_link("MPREb_album"), None);
+    }
+
+    #[test]
+    fn everything_with_a_page_has_a_link() {
+        let page = |kind, id: &str| Item { kind, browse_id: Some(id.into()), ..Item::default() };
+        let song = |id: &str| Item { video_id: Some(id.into()), ..Item::default() };
+        assert_eq!(share_link(&song("dQw4w9WgXcQ")).as_deref(), Some("https://music.youtube.com/watch?v=dQw4w9WgXcQ"));
+        assert_eq!(share_link(&song("spotify:track:1")), None);
+        for id in ["UCa", "MPLAUCa"] {
+            assert_eq!(share_link(&page(Kind::Artist, id)).as_deref(), Some("https://music.youtube.com/channel/UCa"));
+        }
+        let album = page(Kind::Album, "MPREb_1");
+        assert_eq!(share_link(&album).as_deref(), Some("https://music.youtube.com/browse/MPREb_1"));
+        let saved = Item { library: Some(("OLAK1".into(), true)), ..album };
+        assert_eq!(share_link(&saved).as_deref(), Some("https://music.youtube.com/playlist?list=OLAK1"));
+        for id in ["upcoming:1", "tonearm:dj:1", "VLLM"] {
+            assert_eq!(share_link(&page(Kind::Playlist, id)), None);
+        }
     }
 }
 
@@ -414,71 +609,131 @@ pub fn artist_songs(client: &Client, id: &str, shuffle: bool) -> Result<Vec<Item
 mod tests {
     use super::*;
 
-    fn labels(item: &Item, context: &Context) -> Vec<String> {
-        lines(item, context).into_iter().map(|l| l.label).collect()
+    const ID: &str = "dQw4w9WgXcQ";
+
+    fn labels(lines: &[Line]) -> Vec<&str> {
+        lines.iter().map(|l| l.label.as_str()).collect()
     }
 
-    #[test]
-    fn a_song_offers_its_artists_and_album() {
-        let song = Item {
+    fn buttons(menu: &Menu) -> Vec<&str> {
+        menu.buttons.iter().map(|l| l.short.as_str()).collect()
+    }
+
+    fn song() -> Item {
+        Item {
             kind: Kind::Song,
-            video_id: Some("v".into()),
+            video_id: Some(ID.into()),
             artists: vec![("A".into(), Some("UCa".into())), ("B".into(), None)],
             album: Some(("Album".into(), "MPREb_1".into())),
             ..Item::default()
-        };
-        let signed_in = Context { signed_in: true, ..Context::default() };
-        assert_eq!(
-            labels(&song, &signed_in),
-            ["Play next", "Add to queue", "Go to artist", "Go to album", "Song radio", "Artist radio", "Like", "Add to playlist"]
-        );
-        // The song playing is liked or not, as its heart says.
-        let playing = Context { playing: true, liked: true, ..signed_in };
-        // In a Party, one more for a guest who may change what's playing.
-        let guest = lines(&song, &Context { party_now: true, ..signed_in });
-        assert_eq!((guest[2].label.as_str(), &guest[2].action), ("Play now for everyone", &Action::PlayForAll));
-        assert!(!lines(&song, &Context { party_now: true, ..playing }).iter().any(|l| l.action == Action::PlayForAll));
-        assert_eq!(labels(&song, &playing), ["Go to artist", "Go to album", "Song radio", "Artist radio", "Unlike", "Add to playlist"]);
+        }
+    }
+
+    fn signed_in() -> Context {
+        Context { signed_in: true, ..Context::default() }
     }
 
     #[test]
-    fn an_artist_offers_follow_outside_the_library() {
-        let artist = Item {
-            kind: Kind::Artist,
-            browse_id: Some("UCx".into()),
-            ..Item::default()
-        };
-        let context = Context { signed_in: true, ..Context::default() };
-        assert_eq!(labels(&artist, &context), ["Shuffle", "Start radio", "Follow"]);
-        let library = Context { in_library: true, ..context };
-        assert_eq!(labels(&artist, &library).last().unwrap(), "Unfollow");
-        assert_eq!(labels(&artist, &Context::default()), ["Shuffle", "Start radio"]);
+    fn a_song_keeps_its_places() {
+        let menu = menu(&song(), &Context { downloads: true, ..signed_in() });
+        assert_eq!(buttons(&menu), ["Play next", "Playlist", "Share"]);
+        assert_eq!(labels(&menu.lines), ["Start radio", "Add to queue", "Go to album", "Go to artist", "Download", "More"]);
+        assert_eq!(labels(&menu.more), ["Pin to Quick access", "Save to file…"]);
+        assert_eq!(menu.like.map(|l| (l.label, l.action, l.on)), Some(("Like".into(), Action::Like, false)));
+        // B has no page, so Go to artist goes straight to A.
+        assert_eq!(menu.lines[3].action, Action::Browse("UCa".into()));
     }
 
     #[test]
-    fn an_album_offers_play_and_saving() {
+    fn the_song_playing_pins_where_others_play_next() {
+        let context = Context { playing: true, liked: true, downloads: true, last_mix: true, sound_sync: true, ..signed_in() };
+        let on = menu(&song(), &context);
+        assert_eq!(buttons(&on), ["Pin", "Playlist", "Share"]);
+        assert_eq!(labels(&on.lines), ["Start radio", "Go to album", "Go to artist", "Download", "More"]);
+        assert_eq!(labels(&on.more), ["Save to file…", "Sound sync", "Report last mix"]);
+        assert_eq!(on.like.map(|l| (l.label, l.action, l.on)), Some(("Unlike".into(), Action::LikePlaying, true)));
+        let pinned = menu(&song(), &Context { pinned: true, ..context });
+        assert_eq!((pinned.buttons[0].short.as_str(), pinned.buttons[0].on), ("Pinned", true));
+        assert_eq!(pinned.more[0].action, Action::MovePin);
+    }
+
+    #[test]
+    fn a_song_in_the_queue_can_go_first_of_all() {
+        let menu = menu(&song(), &Context { queued: true, swap: true, party_now: true, ..signed_in() });
+        assert_eq!(buttons(&menu), ["Play next", "Playlist", "Share"]);
+        assert_eq!(labels(&menu.lines)[..5], ["Remove from queue", "Swap song", "Start radio", "Add to queue", "Play now for everyone"]);
+        assert_eq!(labels(&menu.flat())[..3], ["Remove from queue", "Swap song", "Play next"]);
+    }
+
+    #[test]
+    fn several_artists_open_a_list() {
+        let artists = vec![("B".into(), Some("UCb".into())), ("No page".into(), None), ("A".into(), Some("UCa".into()))];
+        let menu = menu(&Item { artists, ..song() }, &signed_in());
+        assert!(menu.lines.iter().any(|l| l.action == Action::Artists));
+        assert_eq!(labels(&menu.artists), ["B", "A"]);
+        let flat = menu.flat();
+        assert!(labels(&flat).windows(2).any(|two| two == ["Go to B", "Go to A"]), "one list has no list to open");
+        assert!(!flat.iter().any(|l| matches!(l.action, Action::Artists | Action::More | Action::Finding)));
+    }
+
+    #[test]
+    fn signed_out_share_is_still_last() {
+        let menu = menu(&song(), &Context::default());
+        assert_eq!(buttons(&menu), ["Play next", "Share"]);
+        assert_eq!(menu.like, None);
+        // One line is not worth a list of its own.
+        assert_eq!(labels(&menu.lines).last(), Some(&"Pin to Quick access"));
+    }
+
+    #[test]
+    fn an_artist_offers_follow() {
+        let artist = Item { kind: Kind::Artist, browse_id: Some("MPLAUCx".into()), ..Item::default() };
+        let menu_of = |context: &Context| menu(&artist, context);
+        assert_eq!(buttons(&menu_of(&signed_in())), ["Shuffle", "Follow", "Share"]);
+        let followed = menu_of(&Context { followed: true, ..signed_in() });
+        assert_eq!(buttons(&followed), ["Shuffle", "Following", "Share"]);
+        assert_eq!(followed.buttons[1].action, Action::Follow { channel: "UCx".into(), follow: false });
+        assert_eq!(labels(&followed.lines), ["Start radio", "Pin to Quick access"]);
+        assert_eq!(buttons(&menu_of(&Context::default())), ["Shuffle", "Share"]);
+    }
+
+    #[test]
+    fn an_album_offers_saving() {
         let album = Item {
             kind: Kind::Album,
             browse_id: Some("MPREb_1".into()),
-            artists: vec![("A".into(), Some("UCa".into())), ("B".into(), Some("UCb".into()))],
+            artists: vec![("A".into(), Some("UCa".into()))],
             library: Some(("OLAK1".into(), true)),
             ..Item::default()
         };
-        let context = Context { signed_in: true, ..Context::default() };
-        assert_eq!(labels(&album, &context), ["Play", "Shuffle", "Go to A", "Go to B", "Remove from library"]);
-        let downloads = Context { downloads: true, ..context };
-        assert_eq!(labels(&album, &downloads)[2], "Download all");
+        let context = Context { downloads: true, ..signed_in() };
+        let saved = menu(&album, &context);
+        assert_eq!(buttons(&saved), ["Play", "Saved", "Share"]);
+        assert_eq!(labels(&saved.lines), ["Shuffle", "Go to artist", "Download", "Pin to Quick access"]);
+        // From a list that doesn't say whether it is saved, its place is held.
+        let unknown = menu(&Item { library: None, ..album }, &context);
+        assert_eq!((buttons(&unknown), &unknown.buttons[1].action), (vec!["Play", "Save", "Share"], &Action::Finding));
     }
 
     #[test]
-    fn a_playlist_offers_no_artist() {
+    fn the_users_own_playlist_offers_editing() {
         let playlist = Item {
             kind: Kind::Playlist,
             browse_id: Some("VLPL1".into()),
             artists: vec![("Someone".into(), Some("UCa".into()))],
             ..Item::default()
         };
-        assert_eq!(labels(&playlist, &Context::default()), ["Play", "Shuffle", "Share"]);
-        assert_eq!(labels(&live::card(), &Context::default()), ["Open"]);
+        let own = Context { own: true, on_page: true, ..signed_in() };
+        let menu_of = |context: &Context| menu(&playlist, context);
+        assert_eq!(buttons(&menu_of(&own)), ["Play", "Edit", "Share"]);
+        assert_eq!(labels(&menu_of(&own).lines), ["Shuffle", "Edit order", "Pin to Quick access"]);
+        assert_eq!(labels(&menu_of(&signed_in()).lines), ["Shuffle", "Pin to Quick access"]);
+        let liked = Item { browse_id: Some("VLLM".into()), ..playlist.clone() };
+        assert_eq!(buttons(&menu(&liked, &signed_in())), ["Play"]);
+    }
+
+    #[test]
+    fn a_card_without_songs_opens() {
+        assert_eq!(labels(&menu(&live::card(), &Context::default()).lines)[0], "Open");
     }
 }

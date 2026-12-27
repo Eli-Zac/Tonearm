@@ -4,7 +4,7 @@
 //! by themselves or another list has them.
 
 use super::waiting::{self, Why};
-use super::{cover_file, downloads_dir, now, smart, state, write_atomic, Event, EVENTS};
+use super::{cover_file, downloads_dir, now, smart, state, undo, write_atomic, Event, EVENTS};
 use crate::innertube::model::{Header, Item, Kind, Page, PageKind, Shelf};
 use crate::innertube::Client;
 use serde_json::{json, Value};
@@ -161,53 +161,110 @@ fn video_ids(songs: &[Item]) -> Vec<String> {
 }
 
 /// Lets go of a list, and of its songs nothing else keeps. How many of
-/// them went. Blocks on the disk.
+/// them went. `undo::put_back` brings it back for a little while, but for
+/// smart downloads, which are turned off. Blocks on the disk.
 pub fn forget(id: &str) -> usize {
-    if id == smart::ID {
+    let smart = id == smart::ID;
+    if smart {
         smart::switch_off();
     }
-    let songs = {
+    let list = {
         let mut lists = lists();
         let Some(at) = lists.iter().position(|list| list.id() == id) else { return 0 };
         let list = lists.remove(at);
         save(&lists);
-        list.songs
+        list
     };
-    if let Some(cover) = cover_file(id) {
-        let _ = std::fs::remove_file(cover);
+    let unneeded = unneeded(&list.songs);
+    let waiting = waiting::cancel_unless_asked(&unneeded);
+    let gone = only_for_lists(unneeded);
+    let removed = gone.len();
+    let list = Gone { list, waiting };
+    if smart {
+        super::delete(&gone);
+        list.settle();
+    } else {
+        undo::keep(undo::Removed { songs: super::take(&gone), skipped: Vec::new(), list: Some(list) });
     }
-    let removed = clear_unneeded(&songs);
     EVENTS.emit(Event::Changed);
     removed
+}
+
+/// A list let go of, with those of its songs that were still to come.
+pub(super) struct Gone {
+    list: List,
+    waiting: Vec<Item>,
+}
+
+impl Gone {
+    /// It stays gone: its cover goes too, unless it was downloaded again.
+    pub(super) fn settle(self) {
+        if let Some(cover) = cover_file(self.list.id()).filter(|_| !is_kept(self.list.id())) {
+            let _ = std::fs::remove_file(cover);
+        }
+    }
+
+    pub(super) fn put_back(self) {
+        let mut lists = lists();
+        if !lists.iter().any(|list| list.id() == self.list.id()) {
+            lists.push(self.list);
+            save(&lists);
+        }
+        drop(lists);
+        waiting::queue(self.waiting, Why::List);
+    }
 }
 
 /// Removes those of `songs` that no list has and that weren't downloaded by
 /// themselves, here or still to come. How many went.
 pub(super) fn clear_unneeded(songs: &[String]) -> usize {
-    let unneeded: HashSet<String> = {
-        let lists = lists();
-        songs.iter().filter(|id| !lists.iter().any(|list| list.has(id))).cloned().collect()
-    };
+    let unneeded = unneeded(songs);
     waiting::cancel_unless_asked(&unneeded);
-    let gone: Vec<String> = {
-        let state = state();
-        unneeded.into_iter().filter(|id| state.downloads.get(id).is_some_and(|saved| !saved.own)).collect()
-    };
+    let gone = only_for_lists(unneeded);
     super::delete(&gone);
     gone.len()
 }
 
-/// The download of a song in lists was removed by hand: it stays away.
-pub(super) fn skip(video_id: &str) {
+/// Those of `songs` that no list has.
+fn unneeded(songs: &[String]) -> HashSet<String> {
+    let lists = lists();
+    songs.iter().filter(|id| !lists.iter().any(|list| list.has(id))).cloned().collect()
+}
+
+/// Those of `songs` here that weren't downloaded by themselves.
+fn only_for_lists(songs: HashSet<String>) -> Vec<String> {
+    let state = state();
+    songs.into_iter().filter(|id| state.downloads.get(id).is_some_and(|saved| !saved.own)).collect()
+}
+
+/// The downloads of songs in lists were removed by hand: they stay away.
+/// The lists that had any, by page id, for `unskip`.
+pub(super) fn skip(video_ids: &[String]) -> Vec<(String, String)> {
     let mut lists = lists();
-    let mut any = false;
-    for list in lists.iter_mut().filter(|list| list.has(video_id)) {
-        list.skipped.push(video_id.to_string());
-        any = true;
+    let mut skipped = Vec::new();
+    for list in lists.iter_mut() {
+        for id in video_ids.iter().filter(|id| list.has(id)).collect::<Vec<_>>() {
+            list.skipped.push(id.clone());
+            skipped.push((list.id().to_string(), id.clone()));
+        }
     }
-    if any {
+    if !skipped.is_empty() {
         save(&lists);
     }
+    skipped
+}
+
+/// Undoes `skip`, by what it gave.
+pub(super) fn unskip(skipped: &[(String, String)]) {
+    if skipped.is_empty() {
+        return;
+    }
+    let mut lists = lists();
+    for list in lists.iter_mut() {
+        let id = list.id().to_string();
+        list.skipped.retain(|song| !skipped.iter().any(|(page, back)| *page == id && back == song));
+    }
+    save(&lists);
 }
 
 /// The lists, newest first, each saying how much of it is here: "Playlist •
@@ -373,9 +430,7 @@ pub(super) fn changed(id: &str, songs: Vec<Item>) {
 pub fn cancel_all() {
     let asked = waiting::waiting_for(|why| why != Why::Upkeep);
     let all = waiting::queued().into_iter().collect();
-    for id in &asked {
-        skip(id);
-    }
+    skip(&asked);
     waiting::cancel(&all);
 }
 

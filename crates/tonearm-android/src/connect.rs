@@ -654,9 +654,18 @@ impl Tonearm {
 
     /// Remove from queue while a remote: `index` is the song's place in the
     /// remote's view (0 is the one playing).
-    pub(crate) fn connect_remote_remove(&self, index: usize) {
+    /// Gives the song taken out.
+    pub(crate) fn connect_remote_remove(&self, index: usize) -> Option<Item> {
+        let mut link = LINK.lock().unwrap();
+        let link = link.as_mut()?;
+        let item = link.remote()?.songs.get(index).filter(|_| index > 0).cloned();
+        link.remote_remove(index);
+        item
+    }
+
+    pub(crate) fn connect_remote_put_back(&self, item: Item, index: usize) {
         if let Some(link) = LINK.lock().unwrap().as_mut() {
-            link.remote_remove(index);
+            link.remote_put_back(item, index);
         }
     }
 

@@ -223,6 +223,14 @@ impl Lines<'_> {
             I::Report => icons.get_warning_circle(),
             I::Link => icons.get_link(),
             I::Vocals => icons.get_lyrics(),
+            I::AddPlaylist => icons.get_add_circle(),
+            I::Check => icons.get_check_circle(),
+            I::Pin => icons.get_pin(),
+            I::Edit => icons.get_edit(),
+            I::Order => icons.get_list_numbers(),
+            I::Swap => icons.get_swap(),
+            I::Speaker => icons.get_speaker_high(),
+            I::More => icons.get_dots(),
         }
     }
 }
@@ -262,7 +270,7 @@ impl App {
         match source {
             PAGE_ITEM => {
                 if let Some(item) = self.item_at(source, id) {
-                    self.item_lines(&mut lines, &item, false);
+                    self.item_lines(&mut lines, &item, false, None);
                     // A song on the user's own playlist can come out of it.
                     let own = self
                         .page
@@ -280,18 +288,7 @@ impl App {
             QUEUE_ITEM | PLAYING => {
                 let playing = source == PLAYING || id == self.player.borrow().queue.index();
                 if let Some(item) = self.item_at(source, id) {
-                    // A song up next: first of all, it can go, as on the
-                    // phone. Not the one playing, and for a Party guest only
-                    // their own.
-                    if source == QUEUE_ITEM && !playing && (!self.party_guest() || self.party_own_song(id)) {
-                        let trash = lines.icons.get_trash();
-                        lines.glyph("Remove from queue", trash, Action::OutOfQueue(id, item.clone()));
-                    }
-                    if source == QUEUE_ITEM && self.party_can_swap(id) {
-                        let swap = lines.icons.get_swap();
-                        lines.glyph("Swap song", swap, Action::SwapInParty(id));
-                    }
-                    self.item_lines(&mut lines, &item, playing);
+                    self.item_lines(&mut lines, &item, playing, (source == QUEUE_ITEM).then_some(id));
                 }
             }
             PAGE => self.page_lines(&mut lines),
@@ -299,7 +296,7 @@ impl App {
             // its card, ending with Unpin.
             QUICK_ACCESS => {
                 if let Some(item) = self.item_at(source, id) {
-                    self.item_lines(&mut lines, &item, false);
+                    self.item_lines(&mut lines, &item, false, None);
                 } else if let Some(crate::Shown::Folder(name)) = self.pinned_row(id) {
                     // A folder: Rename and Delete only.
                     let (edit, trash) = (lines.icons.get_edit(), lines.icons.get_trash());
@@ -315,7 +312,7 @@ impl App {
             // Typed and recent searches are only text, and offer nothing.
             SUGGESTION | LISTENING | PLAYED => {
                 if let Some(item) = self.item_at(source, id) {
-                    self.item_lines(&mut lines, &item, false);
+                    self.item_lines(&mut lines, &item, false, None);
                 }
             }
             SORT => self.sort_lines(&mut lines),
@@ -327,31 +324,41 @@ impl App {
         self.ui.set_menu_entries(ModelRc::new(VecModel::from(entries)));
     }
 
-    fn item_lines(self: &Rc<Self>, lines: &mut Lines, item: &Item, playing: bool) {
-        // The lines both apps offer, from the core, then the desktop's own.
+    /// The lines both apps offer, from the core, then the desktop's own.
+    /// `queued` is the item's place in the queue, when opened there.
+    fn item_lines(self: &Rc<Self>, lines: &mut Lines, item: &Item, playing: bool, queued: Option<usize>) {
         let context = core_menu::Context {
             signed_in: self.client.signed_in(),
             playing,
-            liked: self.player.borrow().liked,
-            in_library: self.on_library_page(),
+            liked: playing && self.player.borrow().liked,
+            followed: self.on_library_page(),
             downloads: true,
             mix: playing && self.share_pair().is_some(),
             last_mix: playing && tonearm_core::mix_report::last().is_some(),
             enhances: self.can_enhance(item),
             party_now: self.party_guest_picks_now(),
+            // For a Party guest only their own.
+            queued: queued.is_some_and(|at| !playing && (!self.party_guest() || self.party_own_song(at))),
+            swap: queued.is_some_and(|at| self.party_can_swap(at)),
+            pinned: self.quick_access.borrow().contains(item),
+            own: self.is_own(item),
+            on_page: false,
+            sound_sync: false,
         };
-        for line in core_menu::lines(item, &context) {
+        for line in core_menu::menu(item, &context).flat() {
             let icon = lines.icon(line.icon);
             let action = match line.action {
                 core_menu::Action::PlayNext => Action::PlayNext(item.clone()),
                 core_menu::Action::AddToQueue => Action::AddToQueue(item.clone()),
                 core_menu::Action::PlayForAll => Action::PlayForAll(item.clone()),
+                core_menu::Action::RemoveFromQueue => Action::OutOfQueue(queued.unwrap_or_default(), item.clone()),
+                core_menu::Action::SwapSong => Action::SwapInParty(queued.unwrap_or_default()),
                 core_menu::Action::Browse(id) => Action::Browse(id),
                 core_menu::Action::FindAlbum => Action::FindAlbum(item.clone()),
                 core_menu::Action::SongRadio => Action::Radio(item.clone()),
                 core_menu::Action::ArtistRadio(id) => Action::Artist(id.clone(), false, PlayingFrom::artist(item, &id, false)),
                 core_menu::Action::ArtistShuffle(id) => Action::Artist(id.clone(), true, PlayingFrom::artist(item, &id, true)),
-                core_menu::Action::ToggleDownload => Action::ToggleDownload(item.clone()),
+                core_menu::Action::Download | core_menu::Action::RemoveDownload => Action::ToggleDownload(item.clone()),
                 core_menu::Action::SaveToFile => Action::SaveToFile(item.clone()),
                 core_menu::Action::Enhance => Action::Enhance(item.clone()),
                 core_menu::Action::Like => Action::Like(item.clone()),
@@ -366,14 +373,17 @@ impl App {
                 core_menu::Action::RemoveDownloads(id) => Action::RemoveDownloads(id),
                 core_menu::Action::Library { playlist, save } => Action::Library(playlist, save, item.title.clone()),
                 core_menu::Action::Follow { channel, follow } => Action::Follow(channel, follow, item.title.clone()),
+                core_menu::Action::EditPlaylist => Action::EditPlaylistOf(item.browse_id.clone().unwrap_or_default()),
+                core_menu::Action::TogglePin => Action::Pin(item.clone()),
+                core_menu::Action::MovePin => Action::PinPlaces(item.clone()),
+                // Not in a flat list, or only on the phone.
+                core_menu::Action::Artists
+                | core_menu::Action::More
+                | core_menu::Action::Finding
+                | core_menu::Action::EditOrder
+                | core_menu::Action::SoundSync => continue,
             };
             lines.glyph(line.label, icon, action);
-        }
-        // The user's own playlist in a list: Edit playlist, as its page's
-        // menu has. Known as theirs from its page, or by their name under it.
-        if let Some(id) = item.browse_id.as_deref().filter(|_| item.video_id.is_none() && self.is_own(item)) {
-            let edit = lines.icons.get_edit();
-            lines.glyph("Edit playlist", edit, Action::EditPlaylistOf(id.to_string()));
         }
         // Anything else with a page: a Spotify playlist can be copied.
         let other = item.video_id.is_none() && item.kind != Kind::Artist && !is_collection(item);
@@ -383,7 +393,6 @@ impl App {
         if let Some(id) = &item.browse_id {
             self.sync_lines(lines, id, &item.title);
         }
-        self.pin_line(lines, item);
     }
 
     /// Sync's lines for a playlist: "Sync with …" to pair it, or, once it
@@ -442,8 +451,8 @@ impl App {
         lines.glyph(label, icon, Action::CopyToYouTube(id.to_string(), title.to_string()));
     }
 
-    /// "Pin to Quick access", or "Unpin from Quick access" when it is
-    /// pinned. Quick access is the side menu's list of shortcuts.
+    /// "Pin to Quick access", or "Move in Quick access" when it is
+    /// pinned, for the open page. Quick access is the side menu's list of shortcuts.
     fn pin_line(&self, lines: &mut Lines, item: &Item) {
         if !quick_access::can_pin(item) {
             return;

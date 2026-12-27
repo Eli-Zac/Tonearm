@@ -375,7 +375,12 @@ fn person(here: &Here, m: &Member) -> PartyPerson {
     PartyPerson { id: m.id.clone(), name: m.name.clone(), line: m.line(), host: m.host, colour: here.colour(&m.adder()) }
 }
 
-fn adder_set(video_id: &str, who: &Adder) {
+/// Who a song in the host's queue was added by, if anyone.
+pub(crate) fn adder_now(video_id: &str) -> Option<Adder> {
+    ADDERS.lock().unwrap().as_ref()?.get(video_id).cloned()
+}
+
+pub(crate) fn adder_set(video_id: &str, who: &Adder) {
     ADDERS.lock().unwrap().get_or_insert_with(HashMap::new).insert(video_id.to_string(), who.clone());
 }
 
@@ -898,12 +903,13 @@ impl Tonearm {
         Some(queue)
     }
 
-    /// A guest takes out a song of their own: the host does it.
-    pub(crate) fn party_take_out(&self, index: usize) {
+    /// A guest takes out a song of their own: the host does it. Gives it.
+    pub(crate) fn party_take_out(&self, index: usize) -> Option<Song> {
         let party = PARTY.lock().unwrap();
-        if let Some(here) = party.as_ref().filter(|h| own_song(h, index)) {
-            here.live.send(json!({ "type": "take_out", "item": party_song(&here.songs[index].0) }));
-        }
+        let here = party.as_ref().filter(|h| own_song(h, index))?;
+        let song = here.songs[index].0.clone();
+        here.live.send(json!({ "type": "take_out", "item": party_song(&song) }));
+        Some(song)
     }
 
     /// As host, the place to play the queued song at `at` from, with nobody's
@@ -1840,7 +1846,7 @@ impl Tonearm {
                 }
                 let at = self.queue.lock().unwrap().find_queued(|s| s.video_id == id);
                 if let Some(at) = at {
-                    self.remove_from_queue(at as u32);
+                    self.guest_took_out(at);
                 }
             }
             "move" if !reorder => RESEND.store(true, Ordering::SeqCst),

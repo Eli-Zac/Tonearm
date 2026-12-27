@@ -2661,6 +2661,10 @@ fun PillButton(
     tall: Boolean = false,
     /** Greyed and not pressable, as Continue before a sign in is done. */
     enabled: Boolean = true,
+    /** The icon over the words, as a menu's big buttons. */
+    stacked: Boolean = false,
+    /** Read out in place of [text], where that is cut short. */
+    says: String = text,
     onClick: () -> Unit,
 ) {
     val press = remember { MutableInteractionSource() }
@@ -2673,17 +2677,10 @@ fun PillButton(
         overPicture -> if (pressed) Color(0xB3747474) else Color(0x995C5C5C)
         else -> if (pressed) Color(0x24FFFFFF) else Color(0x14FFFFFF)
     }
-    Row(
-        modifier.height(if (small) 30.dp else if (tall) 48.dp else 36.dp).clip(Tonearm.iconShape).background(background)
-            .clickable(enabled = enabled, interactionSource = press, indication = null, onClick = onClick)
-            .padding(horizontal = if (small) 12.dp else 18.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        // Centred when the button is made wider than its words.
-        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-    ) {
-        icon?.invoke()
+    val words = @Composable {
         Text(
             text,
+            modifier = if (says == text) Modifier else Modifier.semantics { contentDescription = says },
             color = when {
                 !enabled -> Tonearm.faint
                 primary && danger -> Color.White
@@ -2691,10 +2688,30 @@ fun PillButton(
                 danger -> Color(0xFFFF8095)
                 else -> Tonearm.text
             },
-            fontFamily = Tonearm.font, fontWeight = FontWeight.SemiBold, fontSize = if (small) 13.sp else if (tall) 16.sp else 14.sp, maxLines = 1,
+            fontFamily = Tonearm.font, fontWeight = FontWeight.SemiBold,
+            fontSize = if (small || stacked) 13.sp else if (tall) 16.sp else 14.sp, maxLines = 1,
         )
     }
+    val box = modifier.height(if (stacked) STACKED else if (small) 30.dp else if (tall) 48.dp else 36.dp)
+        .clip(Tonearm.iconShape).background(background)
+        .clickable(enabled = enabled, interactionSource = press, indication = null, onClick = onClick)
+        .padding(horizontal = if (stacked) 4.dp else if (small) 12.dp else 18.dp)
+    if (stacked) {
+        Column(box, Arrangement.spacedBy(7.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
+            icon?.invoke()
+            words()
+        }
+    } else {
+        // Centred when the button is made wider than its words.
+        Row(box, Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
+            icon?.invoke()
+            words()
+        }
+    }
 }
+
+/** The height of a stacked [PillButton], for its bone too. */
+val STACKED = 76.dp
 
 /** Undo and Redo, as every editor has them (the mix editor, Edit order),
  *  greyed when there is nothing to go back or forward to. [step] is told

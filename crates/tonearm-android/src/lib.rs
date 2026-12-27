@@ -39,6 +39,7 @@ mod playing;
 mod playing_from;
 mod profile;
 mod put_back;
+mod queue_undo;
 mod quick;
 mod reorder;
 mod resume;
@@ -57,7 +58,7 @@ pub use cast::{CastDevice, CastKind, CastState};
 pub use downloads::{DownloadMarks, DownloadProgress, DownloadStep, PageDownload};
 pub use lyrics::{LyricLine, Lyrics, Syllable};
 pub use mix::MixRow;
-pub use menu::{MenuAction, MenuIcon, MenuLine};
+pub use menu::{Menu, MenuAction, MenuIcon, MenuLine, MenuPlace};
 pub use pages::{Chip, Header, Item, ItemKind, Link, Page, Shelf, ShelfLayout};
 pub use profile::{Profile, TopArtist};
 pub use search::{SuggestedSearch, Suggestions};
@@ -1067,23 +1068,6 @@ impl Tonearm {
         self.changed();
     }
 
-    /// Remove from queue: the song at `index` in `queue()`, never the one
-    /// playing. A Tonearm Connect remote asks the active device; a Party
-    /// guest takes out only their own.
-    pub fn remove_from_queue(&self, index: u32) {
-        if party::guest() {
-            return self.party_take_out(index as usize);
-        }
-        if self.connect_remote_view().is_some() {
-            self.connect_remote_remove(index as usize);
-            self.changed();
-            return;
-        }
-        if self.queue.lock().unwrap().remove(index as usize, |a, b| a.video_id == b.video_id) {
-            self.changed();
-        }
-    }
-
     // ------------------------------------------------------ a song's menu
 
     /// Play next: right after the song playing, as on desktop. Gives what
@@ -1122,35 +1106,27 @@ impl Tonearm {
     }
 
     /// What an item's long press offers, as the desktop's right click does.
-    /// `in_library` is true on the library and its lists, whose artists
-    /// are followed.
-    pub fn menu(&self, item: Item, in_library: bool) -> Vec<MenuLine> {
+    pub fn menu(&self, item: Item, place: menu::MenuPlace) -> menu::Menu {
         let playing = item.video_id.is_some()
             && self.queue.lock().unwrap().current().map(|s| &s.video_id) == item.video_id.as_ref();
-        let liked = playing && item.video_id.as_ref().is_some_and(|id| self.liked.lock().unwrap().get(id) == Some(&true));
         let context = tonearm_core::menu::Context {
             signed_in: self.client.signed_in(),
             playing,
-            liked,
-            in_library,
+            liked: item.video_id.as_ref().is_some_and(|id| self.liked.lock().unwrap().get(id) == Some(&true)),
+            followed: place.followed,
             downloads: true,
             mix: playing && self.share_pair().is_some(),
             last_mix: playing && tonearm_core::mix_report::last().is_some(),
             enhances: tonearm_core::mix_lessons::is_developer(),
             party_now: self.party_guest_picks_now(),
+            queued: place.queued,
+            swap: place.queued && item.video_id.clone().is_some_and(|id| self.party_can_swap(id)),
+            pinned: self.is_pinned(item.clone()),
+            own: place.own,
+            on_page: place.on_page,
+            sound_sync: place.sound_sync,
         };
-        let mut lines = menu::lines(&item, &context);
-        // Pin, move or unpin, as the desktop's menu offers: the app turns
-        // the menu into Quick access and its folders.
-        if self.can_pin(item.clone()) {
-            let pinned = self.is_pinned(item);
-            lines.push(menu::MenuLine {
-                label: if pinned { "Move in Quick access" } else { "Pin to Quick access" }.into(),
-                icon: menu::MenuIcon::Pin,
-                action: menu::MenuAction::TogglePin,
-            });
-        }
-        lines
+        menu::menu(&item, &context)
     }
 
     /// Whether a song is in any of the user's playlists, for the mini

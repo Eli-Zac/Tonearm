@@ -1412,6 +1412,21 @@ impl Link {
         self.remote_command("remove", json!({ "item": party::song_json(&item), "index": index - 1 }))
     }
 
+    /// Undoes [`Link::remote_remove`]: `item` goes back to `index` in the view
+    /// at once, and the active device is asked to play it next, then to move
+    /// it there, which every version knows.
+    pub fn remote_put_back(&mut self, item: Item, index: usize) -> bool {
+        let Some(remote) = self.remote.as_mut() else { return false };
+        let index = index.clamp(1, remote.songs.len().max(1));
+        let song = party::song_json(&item);
+        remote.songs.insert(index.min(remote.songs.len()), item);
+        if let Some(next) = remote.state["next"].as_array_mut() {
+            next.insert((index - 1).min(next.len()), song.clone());
+        }
+        self.remote_command("add", json!({ "item": song, "next": true }));
+        index == 1 || self.remote_command("move", json!({ "item": song, "from": 0, "to": index - 1 }))
+    }
+
     /// A drag in the queue while a remote: the song at `from` in
     /// [`Remote::songs`] goes to `to` (neither 0, the one playing) in the view
     /// at once, and the active device is asked to move it too.

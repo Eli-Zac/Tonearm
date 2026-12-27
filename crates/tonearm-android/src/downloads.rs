@@ -211,27 +211,20 @@ impl Tonearm {
         Ok(offline::save_to_file(Some(resolver), &http, &pages::core_item(&item), std::path::Path::new(&path))?)
     }
 
-    /// A song's menu "Download" or "Remove download". Gives what to tell
-    /// the user.
-    pub fn toggle_download(&self, item: Item) -> String {
-        let Some(video_id) = item.video_id.clone() else {
-            return String::new();
-        };
-        if offline::is_downloaded(&video_id) {
-            self.remove_download(video_id)
-        } else if offline::is_downloading(&video_id) {
-            format!("{} is downloading", item.title)
-        } else {
-            self.download(vec![item])
-        }
-    }
-
-    /// Deletes a song's download. Blocks on the disk.
+    /// Removes a song's download. Blocks on the disk.
     pub fn remove_download(&self, video_id: String) -> String {
         let title = offline::title_of(&video_id).unwrap_or_default();
-        offline::remove(&video_id);
+        offline::remove(&[video_id]);
         changed();
         format!("Removed {title} from downloads")
+    }
+
+    /// Brings back the last downloads removed. Gives what to tell the user,
+    /// if anything. Blocks on the disk.
+    pub fn undo_remove_download(&self) -> String {
+        let back = offline::undo::put_back();
+        changed();
+        if back { String::new() } else { "The files are gone already".into() }
     }
 
     /// The title of a song being downloaded or saved, for the download
@@ -246,9 +239,7 @@ impl Tonearm {
     /// page header. Songs not downloaded are passed over. Blocks on the disk.
     pub fn remove_downloads(&self, video_ids: Vec<String>) -> String {
         let saved: Vec<String> = video_ids.into_iter().filter(|id| offline::is_downloaded(id)).collect();
-        for id in &saved {
-            offline::remove(id);
-        }
+        offline::remove(&saved);
         changed();
         match saved.len() {
             0 => "Nothing here is downloaded".into(),
