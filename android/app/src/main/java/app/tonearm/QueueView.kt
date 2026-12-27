@@ -284,7 +284,8 @@ private fun QueuePane(core: Core, party: PartyUi, onAsk: (PartyAsk?) -> Unit, on
                         drag,
                         list,
                         rowPx,
-                        upNext.size,
+                        // Below the first heading, which would look like Now playing.
+                        1..upNext.indexOfLast { it is UpNext.Track },
                         enabled = !fixed,
                         inset = SIDE,
                         // Headings stay put: only songs are picked up.

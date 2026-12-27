@@ -58,17 +58,29 @@ class RowDrag {
     /** Where the first draggable row would sit in the view, scrolled or
      *  not; kept from the last time one was in sight, as what is above the
      *  rows can be any height. */
-    private var rowsTop = 0f
+    private var rowsTop by mutableFloatStateOf(0f)
+    /** The places a held row may take. */
+    private var slots by mutableStateOf(0..0)
 
     val active get() = from >= 0
 
-    /** Where the held row would drop among [count] rows, measured from one
-     *  in sight; [place] gives a visible item's place among them, or -1. */
-    fun target(list: LazyListState, rowPx: Float, count: Int, place: (LazyListItemInfo) -> Int): Int {
+    /** Where the held row would drop among [slots], measured from a row in
+     *  sight; [place] gives a visible item's place, or -1. */
+    fun target(list: LazyListState, rowPx: Float, slots: IntRange, place: (LazyListItemInfo) -> Int): Int {
+        this.slots = slots
         list.layoutInfo.visibleItemsInfo.firstNotNullOfOrNull { info ->
             place(info).takeIf { it >= 0 }?.let { info to it }
         }?.let { (info, at) -> rowsTop = info.offset - at * rowPx }
-        return ((fingerY - grab - rowsTop) / rowPx).roundToInt().coerceIn(0, (count - 1).coerceAtLeast(0))
+        return ((fingerY - grab - rowsTop) / rowPx).roundToInt().coerceIn(slots.first, slots.last.coerceAtLeast(slots.first))
+    }
+
+    /** Where the raised copy sits: on the finger, but in the view and never
+     *  past the first or last place it could drop. */
+    fun liftedY(rowPx: Float): Float {
+        val highest = (viewHeight - rowPx).coerceAtLeast(0f)
+        val first = (rowsTop + slots.first * rowPx).coerceIn(0f, highest)
+        val last = (rowsTop + slots.last * rowPx).coerceIn(first, highest)
+        return (fingerY - grab).coerceIn(first, last)
     }
 }
 
@@ -76,8 +88,8 @@ class RowDrag {
  * The list's side of a [RowDrag]: caught here, ahead of the list, so the
  * list doesn't scroll instead, and so the drag lives on when the row
  * scrolls away. Only a press on the handle picks a row up, the rows ending
- * [inset] short of the list's right edge. [place] gives a visible item's place among the [count] rows that
- * move, or -1 for anything else in the list; [onMove] is told a drop that
+ * [inset] short of the list's right edge. [place] gives a visible item's place among the rows, or
+ * -1 for one that isn't picked up; a held row drops only in [slots]; [onMove] is told a drop that
  * moved one, from place to place.
  */
 @Composable
@@ -85,7 +97,7 @@ fun Modifier.rowDrag(
     drag: RowDrag,
     list: LazyListState,
     rowPx: Float,
-    count: Int,
+    slots: IntRange,
     enabled: Boolean = true,
     inset: Dp = 0.dp,
     place: (LazyListItemInfo) -> Int,
@@ -96,7 +108,7 @@ fun Modifier.rowDrag(
     val edgePx = with(density) { 72.dp.toPx() }
     val latestPlace by rememberUpdatedState(place)
     val latestMove by rememberUpdatedState(onMove)
-    val latestCount by rememberUpdatedState(count)
+    val latestSlots by rememberUpdatedState(slots)
     // Near the list's top or bottom edge the list scrolls under the held
     // row, faster the closer it gets and the longer it is held there. By the
     // clock, so it is as fast on any screen.
@@ -122,7 +134,7 @@ fun Modifier.rowDrag(
             held += seconds
             val speed = edgeSpeed + (edgeSpeedHeld - edgeSpeed) * (held / 1.5f).coerceAtMost(1f)
             list.scrollBy(near * with(density) { speed.toPx() } * seconds)
-            drag.to = drag.target(list, rowPx, latestCount, latestPlace)
+            drag.to = drag.target(list, rowPx, latestSlots, latestPlace)
         }
     }
     return this
@@ -140,6 +152,7 @@ fun Modifier.rowDrag(
                 down.consume()
                 drag.grab = down.position.y - row.offset
                 drag.fingerY = down.position.y
+                drag.target(list, rowPx, latestSlots, latestPlace)
                 drag.from = at
                 drag.to = at
                 try {
@@ -149,10 +162,10 @@ fun Modifier.rowDrag(
                         change.consume()
                         if (!change.pressed) break
                         drag.fingerY = change.position.y.coerceIn(0f, drag.viewHeight)
-                        drag.to = drag.target(list, rowPx, latestCount, latestPlace)
+                        drag.to = drag.target(list, rowPx, latestSlots, latestPlace)
                     }
                     val a = drag.from
-                    val b = drag.target(list, rowPx, latestCount, latestPlace)
+                    val b = drag.target(list, rowPx, latestSlots, latestPlace)
                     if (a >= 0 && a != b) latestMove(a, b)
                 } finally {
                     drag.from = -1
@@ -205,9 +218,9 @@ fun Modifier.rowShift(drag: RowDrag, i: Int, rowPx: Float): Modifier {
     }
 }
 
-/** Where the held row's raised copy rides: on the finger, within the view. */
+/** Where the held row's raised copy rides. */
 fun Modifier.liftedAt(drag: RowDrag, rowPx: Float): Modifier = offset {
-    IntOffset(0, (drag.fingerY - drag.grab).coerceIn(0f, (drag.viewHeight - rowPx).coerceAtLeast(0f)).roundToInt())
+    IntOffset(0, drag.liftedY(rowPx).roundToInt())
 }
 
 /** A row's look: raised, with a shadow, when [lifted]. */

@@ -361,7 +361,7 @@ private fun PartyPage(core: Core, ui: PartyUi, p: PartyView, onAsk: (PartyAsk?) 
                 drag,
                 list,
                 rowPx,
-                members.size,
+                members.indices,
                 enabled = p.canOrder,
                 // One item above the members, and one below.
                 place = { info -> (info.index - 1).takeIf { it in members.indices } ?: -1 },

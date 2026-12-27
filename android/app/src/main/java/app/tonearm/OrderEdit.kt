@@ -101,7 +101,7 @@ class OrderEdit(val songs: List<Item>) {
 fun Modifier.orderDrag(edit: OrderEdit?, list: LazyListState): Modifier {
     if (edit == null) return this
     val rowPx = with(LocalDensity.current) { ORDER_ROW.toPx() }
-    return rowDrag(edit.drag, list, rowPx, edit.songs.size, enabled = !edit.saving, place = edit::place) { a, b ->
+    return rowDrag(edit.drag, list, rowPx, edit.songs.indices, enabled = !edit.saving, place = edit::place) { a, b ->
         edit.dragged(a, b)
     }
 }
