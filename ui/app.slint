@@ -13979,6 +13979,8 @@ export component AppWindow inherits Window {
     in property <string> tonearm-note;
     in property <bool> tonearm-busy;
     // A sign in code was emailed, so the code box shows.
+    // Not with music videos off, when the video would only be a still picture.
+    property <bool> version-switch: root.track-other && root.videos-choice != 0;
     in property <bool> tonearm-code-sent;
     // A pairing code for another device, with how long it has left.
     in property <string> tonearm-pair-code;
@@ -18684,7 +18686,7 @@ export component AppWindow inherits Window {
                         foot: 80px;
                         within: root.panel-hovered;
                         video: root.track-video;
-                        other: root.track-other;
+                        other: root.version-switch;
                         is-video: root.track-is-video;
                         full => { root.video-full-asked(true); }
                         switch => { root.switch-version(); }
@@ -21424,7 +21426,7 @@ export component AppWindow inherits Window {
                 left: 12px;
                 masked: !root.mix-anim;
                 video: root.track-video;
-                other: root.track-other;
+                other: root.version-switch;
                 is-video: root.track-is-video;
                 full => { root.video-full-asked(true); }
                 switch => { root.switch-version(); }

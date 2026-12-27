@@ -648,7 +648,11 @@ private fun CoverFace(
             val scope = rememberCoroutineScope()
             // Looked up once Now playing has finished sliding up, so the
             // search doesn't compete with the animation.
-            val other by produceState<Pair<Boolean, Boolean>?>(null, song.id) {
+            // None with music videos off: the video would be a still picture.
+            val videosOn = remember(Prefs.version) { core.musicVideosNow(false) }
+            val other by produceState<Pair<Boolean, Boolean>?>(null, song.id, videosOn) {
+                value = null
+                if (!videosOn) return@produceState
                 kotlinx.coroutines.delay(700)
                 value = withContext(Dispatchers.IO) {
                     runCatching { core.hasOtherVersion() to core.playingIsVideo() }.getOrNull()
