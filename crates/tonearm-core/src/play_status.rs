@@ -302,6 +302,11 @@ pub struct Now<'a> {
 
 /// What the line says; empty for nothing.
 pub fn line(now: &Now) -> String {
+    line_with(now, dev_status)
+}
+
+/// As `line`, with what the Status line page has on.
+fn line_with(now: &Now, on: impl Fn(DevStatus) -> bool) -> String {
     let (percent, starved) = streams().song(now.video_id).map_or((None, false), |s| (s.switching, s.starved));
     let here = now.viewer == Viewer::Here;
     let percent = percent.filter(|_| here);
@@ -312,7 +317,7 @@ pub fn line(now: &Now) -> String {
     if now.mixing && now.viewer != Viewer::Connect {
         return "Mixing".into();
     }
-    if let Some(percent) = percent.filter(|_| dev_status(DevStatus::Switches)) {
+    if let Some(percent) = percent.filter(|_| on(DevStatus::Switches)) {
         return switching(percent);
     }
     if let Some((playing, next)) = now.waits {
@@ -322,7 +327,7 @@ pub fn line(now: &Now) -> String {
                 "Downloading next song" => next,
                 _ => None,
             };
-            let coming = coming.filter(|_| here && dev_status(DevStatus::Progress));
+            let coming = coming.filter(|_| here && on(DevStatus::Progress));
             return match coming.and_then(|id| streams().percent_here(id)) {
                 Some(percent) => format!("{line} • {percent}%"),
                 None => line,
@@ -487,6 +492,7 @@ mod tests {
     #[test]
     fn a_song_that_changes_source_shows_where_it_is_and_then_its_new_quality() {
         let id = "status-song";
+        let line = |now: &Now| line_with(now, |_| false);
         link_given(LOW, id, "visionOS");
         streams_from(id, LOW);
         assert_eq!(line(&playing(id)), "Quality: Normal AAC 128 kbps");
@@ -495,6 +501,7 @@ mod tests {
         link_given(HIGH, id, "YouTube Music");
         switching(LOW, Some(40));
         assert_eq!(line(&playing(id)), "Quality: Normal AAC 128 kbps");
+        assert_eq!(line_with(&playing(id), |s| s == DevStatus::Switches), "Switching source • 40%");
         starved(LOW, true);
         assert_eq!(line(&playing(id)), "Switching source • 40%");
         for viewer in [Viewer::Connect, Viewer::Party] {
