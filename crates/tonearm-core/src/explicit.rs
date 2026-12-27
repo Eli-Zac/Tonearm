@@ -32,7 +32,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const RECHECK_DAYS: u64 = 60;
 /// Answers from before this moment, when the lookups last got better, are
 /// asked for again.
-const RULES_SINCE: u64 = 1798391317;
+const RULES_SINCE: u64 = 1798391647;
 /// The most songs waiting to be looked up.
 const WAITING: usize = 400;
 /// Between two songs of a list. Deezer allows 50 requests in 5 seconds.
@@ -307,9 +307,22 @@ fn look_up(client: &Client, song: &Song, swears: bool) -> Result<bool, String> {
     if let Some(said) = title_says(&song.title) {
         return Ok(said);
     }
-    if clean_title(&song.title, &song.artist).is_empty() || song.artist.is_empty() || song.seconds <= 0.0 {
+    if clean_title(&song.title, &song.artist).is_empty() || song.artist.is_empty() {
         return Ok(false);
     }
+    // Search's first page and Home's cards come without lengths.
+    let timed;
+    let song = if song.seconds > 0.0 {
+        song
+    } else {
+        let (items, _) = client.queue(Some(&song.id), None)?;
+        let seconds = items.iter().find(|i| i.video_id.as_deref() == Some(&song.id)).map_or(0.0, Item::duration_secs);
+        if seconds <= 0.0 {
+            return Ok(false);
+        }
+        timed = Song { seconds, ..song.clone() };
+        &timed
+    };
     let deezer = on_deezer(song)?;
     // Most songs end here, with one small request.
     if !swears && !deezer.map_or(song.video, |d| d.explicit) {
@@ -520,7 +533,9 @@ mod tests {
         let client = Client::public();
         let song = |id: &str, title: &str, seconds: f32, video: bool| Song { id: id.into(), title: title.into(), artist: "Metro Boomin".into(), seconds, video };
         let chopped = "Too Many Nights (ChoppedNotSlopped) (feat. Don Toliver)";
-        assert_eq!(look_up(&client, &song("8uoebWDLS10", chopped, 200.0, true), false), Ok(true));
+        for seconds in [200.0, 0.0] {
+            assert_eq!(look_up(&client, &song("8uoebWDLS10", chopped, seconds, true), false), Ok(true));
+        }
         assert_eq!(look_up(&client, &song("T1yDdUs0uLg", "Too Many Nights (feat. Don Toliver)", 200.0, false), false), Ok(false));
     }
 
