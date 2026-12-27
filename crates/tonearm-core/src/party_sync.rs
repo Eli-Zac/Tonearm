@@ -24,6 +24,20 @@ use std::time::{Duration, Instant};
 
 /// Milliseconds on this device's own steady clock, from the first time any
 /// code asked. It never jumps, unlike the wall clock.
+#[cfg(target_os = "android")]
+pub fn mono_ms() -> u64 {
+    // `Instant` stops while a phone sleeps, which left another device's song
+    // behind by the time slept. This one runs on.
+    static START: OnceLock<u64> = OnceLock::new();
+    let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: only writes to `t`; every Android has this clock.
+    unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut t) };
+    let now = t.tv_sec as u64 * 1000 + t.tv_nsec as u64 / 1_000_000;
+    now - START.get_or_init(|| now).min(&now)
+}
+
+/// The same; a computer that slept opens its connection again.
+#[cfg(not(target_os = "android"))]
 pub fn mono_ms() -> u64 {
     static START: OnceLock<Instant> = OnceLock::new();
     START.get_or_init(Instant::now).elapsed().as_millis() as u64

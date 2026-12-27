@@ -13,6 +13,7 @@ use crate::party_turns::Turns;
 use crate::queue::Queue;
 use serde_json::{json, Value};
 use crate::live::{Incoming, Options, Socket};
+use crate::party_sync::mono_ms;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
@@ -836,8 +837,12 @@ pub struct Clock {
     position_ms: u64,
     duration_ms: u64,
     pub playing: bool,
-    at: Instant,
+    /// When that was, by [`mono_ms`].
+    at: u64,
     out_ms: u64,
+    /// When the host measured the place (`at_srv`), while how long ago that
+    /// was isn't known: see [`Clock::catch_up`].
+    unaged: Option<u64>,
 }
 
 /// The most of a host's `out_ms` that is believed.
@@ -880,9 +885,21 @@ impl Clock {
             position_ms,
             duration_ms: state["duration_ms"].as_u64().unwrap_or(0),
             playing,
-            at: Instant::now(),
+            at: mono_ms(),
+            unaged: state["at_srv"].as_u64().filter(|_| playing && !stored && server_now.is_none()),
             out_ms: state["out_ms"].as_u64().unwrap_or(0).min(MAX_OUT_MS),
         }
+    }
+
+    /// The server's clock, known only now: a state that came before it was
+    /// (the first one on connecting, up to [`STATE_EVERY`] old) gets its age
+    /// added. True when that moved the place.
+    pub fn catch_up(&mut self, server_now: u64) -> bool {
+        let Some(at) = self.unaged.take() else { return false };
+        let came = server_now.saturating_sub(mono_ms().saturating_sub(self.at));
+        let age = came.saturating_sub(at).min(STATE_EVERY.as_millis() as u64 * 2);
+        self.position_ms += age;
+        age > 0
     }
 
     /// How much later the host's own sound is heard than its engine's place
@@ -895,7 +912,7 @@ impl Clock {
 
     /// Where the song is now, in milliseconds.
     pub fn position_ms(&self) -> u64 {
-        let ran = if self.playing { self.at.elapsed().as_millis() as u64 } else { 0 };
+        let ran = if self.playing { mono_ms().saturating_sub(self.at) } else { 0 };
         let position = self.position_ms + ran;
         if self.duration_ms > 0 { position.min(self.duration_ms) } else { position }
     }
@@ -908,7 +925,8 @@ impl Clock {
     /// next state says how it went: a new place, playing or paused.
     pub fn expect(&mut self, position_ms: Option<u64>, playing: Option<bool>) {
         self.position_ms = position_ms.unwrap_or_else(|| self.position_ms());
-        self.at = Instant::now();
+        self.at = mono_ms();
+        self.unaged = None;
         if let Some(playing) = playing {
             self.playing = playing;
         }
@@ -1580,6 +1598,15 @@ mod tests {
         assert_eq!(Clock::of_at(&paused, true, Some(58_000)).position_ms(), 1000);
         // Without a shared clock it is as it was: a live state is taken as it comes.
         assert_eq!(Clock::of_at(&state, false, None).position_ms(), 1000);
+        // The clock known a moment after: the age is added then, once.
+        let mut late = Clock::of_at(&state, false, None);
+        assert!(late.catch_up(58_000));
+        assert!((9000..9100).contains(&late.position_ms()));
+        assert!(!late.catch_up(70_000));
+        // Not over what was asked for here meanwhile.
+        let mut asked = Clock::of_at(&state, false, None);
+        asked.expect(Some(5000), None);
+        assert!(!asked.catch_up(58_000));
     }
 
     #[test]

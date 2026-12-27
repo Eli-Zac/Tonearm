@@ -1271,6 +1271,9 @@ impl Link {
                     }
                     self.remote = Some(remote);
                 }
+                if let (Some(clock), Some(now)) = (self.remote.as_mut().and_then(|r| r.clock.as_mut()), self.live.server_now()) {
+                    changed |= clock.catch_up(now);
+                }
                 self.send_levels();
                 if became {
                     self.since = None;
