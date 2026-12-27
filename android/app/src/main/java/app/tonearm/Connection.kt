@@ -11,6 +11,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import uniffi.tonearm_android.isNetworkFailure
 
 /**
  * Whether the phone can reach the internet, as Android sees it, kept up to
@@ -50,16 +51,6 @@ object Connection {
     private fun NetworkCapabilities.isUsable() =
         hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
             hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-}
-
-/** Whether a failure's message says the network could not be reached. */
-internal fun isNetworkFailure(message: String): Boolean {
-    val m = message.lowercase()
-    return listOf(
-        "network error", "dns failed", "unable to resolve", "timed out", "timeout", "unreachable",
-        "connection refused", "connection reset", "could not reach", "couldn't reach", "can't reach",
-        "no address associated", "failed to connect", "network is",
-    ).any { it in m }
 }
 
 /** Runs [again] when the phone comes back online, for whatever [failed]

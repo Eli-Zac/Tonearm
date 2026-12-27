@@ -69,6 +69,7 @@ import uniffi.tonearm_android.InviteOpened
 import uniffi.tonearm_android.SleepTimer
 import uniffi.tonearm_android.Suggestions
 import uniffi.tonearm_android.isLibraryPage
+import uniffi.tonearm_android.isNetworkFailure
 import uniffi.tonearm_android.playingFromHome
 import uniffi.tonearm_android.playingFromItem
 import uniffi.tonearm_android.playingFromLibrary
@@ -1834,7 +1835,7 @@ fun SearchScreen(core: Core, actions: Actions, onSearched: (String?) -> Unit = {
             )
         } else if (!results) {
             // Nothing typed: the moods and genres, as Explore lists them.
-            MoodsGrid(core, moodsList) { tapped.open(it.browseId ?: return@MoodsGrid, it.params, it.title) }
+            MoodsGrid(core, moodsList, onDownloads = { tapped.open(DOWNLOADS_ROUTE, null, "Downloads") }) { tapped.open(it.browseId ?: return@MoodsGrid, it.params, it.title) }
         } else {
             PageView(
                 key = resultsKey,

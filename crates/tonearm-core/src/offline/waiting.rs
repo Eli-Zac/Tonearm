@@ -45,6 +45,24 @@ pub enum Held {
     Space,
 }
 
+impl Held {
+    pub fn words(self) -> &'static str {
+        match self {
+            Held::Wifi => "Waiting for Wi-Fi",
+            Held::Connection => "Waiting for a connection",
+            Held::Space => "Not enough space",
+        }
+    }
+
+    /// The same where there is little room.
+    pub fn short(self) -> &'static str {
+        match self {
+            Held::Wifi | Held::Connection => "Waiting",
+            Held::Space => "No space",
+        }
+    }
+}
+
 /// What downloads have to go by at a moment.
 #[derive(Clone, Copy)]
 struct Terms {

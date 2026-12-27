@@ -2,7 +2,8 @@
 //! links in subtitles that lead to those pages.
 
 use crate::innertube::model::{Header, Item, Page, PageKind};
-use crate::{on_ui, App, PageHeader, Place, PlayingFrom, Route, Run};
+use crate::offline::{lists, page};
+use crate::{on_ui, App, PageDownload, PageHeader, Place, PlayingFrom, Route, Run};
 use slint::{Model, ModelRc, VecModel};
 use std::rc::Rc;
 
@@ -465,28 +466,21 @@ impl App {
                 .filter_map(|(_, s)| s.video_id)
                 .collect()
         };
-        let saved = ids.iter().filter(|id| crate::offline::is_downloaded(id)).count();
-        let busy = ids.iter().any(|id| {
-            !crate::offline::is_downloaded(id) && crate::offline::is_downloading(id)
+        let list = self.page_as_list().and_then(|item| lists::id_of(&item));
+        let download = page::of(list.as_deref(), &ids).map_or_else(PageDownload::default, |now| PageDownload {
+            step: match now.step {
+                page::Step::NotYet => 1,
+                page::Step::Coming => 2,
+                page::Step::Saved => 3,
+            },
+            far: now.far,
+            label: now.label.into(),
+            short: now.short.into(),
+            percent: now.percent.map_or(-1, i32::from),
+            words: now.words().into(),
         });
-        let (download, progress) = if ids.is_empty() {
-            (0, 0.0)
-        } else if saved == ids.len() {
-            (3, 1.0)
-        } else if busy {
-            // Counts the songs on their way as part done, as the phone does.
-            let part: f32 = ids
-                .iter()
-                .filter(|id| !crate::offline::is_downloaded(id) && crate::offline::is_downloading(id))
-                .map(|id| crate::offline::progress(id))
-                .sum();
-            (2, (saved as f32 + part) / ids.len() as f32)
-        } else {
-            (1, 0.0)
-        };
-        if data.download != download || (data.download_progress - progress).abs() > f32::EPSILON {
+        if data.download != download {
             data.download = download;
-            data.download_progress = progress;
             self.ui.set_header(data);
         }
     }

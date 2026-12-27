@@ -625,7 +625,7 @@ impl App {
         if fit < 4 && data.can_like {
             lines.glyph(if data.liked { "Remove from library" } else { "Save to library" }, heart, Action::Hero(4));
         }
-        if fit < 5 && data.download != 0 && data.download != 3 {
+        if fit < 5 && data.download.step != 0 && data.download.step != 3 {
             lines.glyph("Download all", download, Action::Hero(5));
         }
     }

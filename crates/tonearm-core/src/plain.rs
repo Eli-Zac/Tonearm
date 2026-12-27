@@ -49,6 +49,37 @@ const TECHNICAL: [&str; 12] = [
 const BRACKETED: [&str; 5] =
     ["cannot reach the device", "refused a secure connection", "lost the connection", "couldn't start the player", "couldn't play the stream"];
 
+/// How a message says the network could not be reached.
+const NETWORK: [&str; 14] = [
+    "network error", "dns failed", "unable to resolve", "timed out", "timeout", "unreachable", "connection refused",
+    "connection reset", "could not reach", "couldn't reach", "can't reach", "no address associated", "failed to connect", "network is",
+];
+
+pub fn is_network(message: &str) -> bool {
+    let low = message.to_ascii_lowercase();
+    NETWORK.iter().any(|says| low.contains(says))
+}
+
+/// What stands in the place of a page that couldn't load, over Try again.
+#[derive(Clone, PartialEq, Debug)]
+pub struct CannotLoad {
+    pub title: &'static str,
+    pub line: String,
+    /// Offers Downloads too, as they play without a connection.
+    pub downloads: bool,
+}
+
+pub fn cannot_load(message: &str, online: bool) -> CannotLoad {
+    if online {
+        return CannotLoad { title: "Couldn't load this page", line: plain(message), downloads: is_network(message) };
+    }
+    CannotLoad {
+        title: "You're offline",
+        line: "Check your connection. This page loads by itself once you're back online, and songs you've downloaded still play.".into(),
+        downloads: true,
+    }
+}
+
 /// `message` as people can read it. What already is comes back as it was,
 /// and so does anything before the technical part: "Couldn't rename the
 /// playlist: Network error: https://…" keeps its start.
@@ -239,6 +270,15 @@ mod tests {
             let once = put_plainly(&raw);
             assert_eq!(put_plainly(&once), once);
         }
+    }
+
+    #[test]
+    fn a_page_offers_downloads_without_a_connection() {
+        assert_eq!(cannot_load("anything", false).title, "You're offline");
+        assert!(cannot_load("anything", false).downloads);
+        let unreached = cannot_load(&format!("Network error: {DNS}"), true);
+        assert!(unreached.downloads && unreached.line.starts_with("Couldn't reach YouTube Music"));
+        assert!(!cannot_load("The server answered 500", true).downloads);
     }
 
     #[test]

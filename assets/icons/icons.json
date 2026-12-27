@@ -107,7 +107,7 @@
     },
     "on": {
       "color": "accent",
-      "use": "a mode or panel that is on, a song saved, a device playing"
+      "use": "a mode or panel that is on, a song saved or downloaded, a device playing"
     },
     "off": {
       "color": "faint",
@@ -261,7 +261,8 @@
       "weights": [
         "regular",
         "fill"
-      ]
+      ],
+      "note": "fill: downloaded, a song's mark and a page's button; never check-circle, which is saved"
     },
     {
       "name": "settings",

@@ -68,6 +68,7 @@ mod music_video;
 #[cfg(windows)]
 mod notify;
 mod onboarding;
+mod online;
 mod output_device;
 mod update;
 mod overscroll;
@@ -2032,6 +2033,7 @@ impl App {
         self.ui.set_chips_held(false);
         self.ui.set_ro_can_lift(false);
         self.ui.set_page_empty("".into());
+        self.ui.set_page_failed(CannotLoad::default());
         self.ui.set_can_back(self.history.borrow().len() > 1);
         self.ui.set_can_forward(!self.forward.borrow().is_empty());
         self.show_now();
@@ -2351,7 +2353,10 @@ impl App {
                     }
                     app.match_spotify(id, tracks);
                 }
-                Err(message) => app.toast_problem(message),
+                Err(message) => {
+                    app.set_starting("");
+                    app.toast_problem(message);
+                }
             });
         });
     }
@@ -3157,10 +3162,19 @@ impl App {
                 // An empty page keeps no hero, or the skeleton would stay.
                 // One whose header came, an empty playlist's, keeps it: the
                 // failure was only at more of it.
-                if self.page.borrow().items.is_empty() && self.page.borrow().header.is_none() {
-                    self.ui.set_header(PageHeader::default());
+                let nothing = {
+                    let page = self.page.borrow();
+                    page.items.is_empty() && page.header.is_none()
+                };
+                if !nothing {
+                    self.toast_problem(message);
+                    return;
                 }
-                self.toast_problem(message)
+                self.ui.set_header(PageHeader::default());
+                // The chips held up for it go too: the page says it all.
+                self.ui.set_chips_held(false);
+                self.page.borrow().rows.set_vec(Vec::new());
+                self.show_cannot_load(&message);
             }
         }
     }
@@ -5581,7 +5595,11 @@ impl App {
                             app.dj_over(0.0, 0.0);
                             app.change_by("Tonearm DJ's pick can't play").next();
                         }
-                        app.toast(message);
+                        if message == innertube::player::WANTS_SIGN_IN && !app.client.signed_in() {
+                            app.toast_with("YouTube wants a sign in for this song", "Sign in", |app| app.open_sign_in());
+                        } else {
+                            app.toast(message);
+                        }
                     }
                 }
             });
@@ -8048,7 +8066,7 @@ impl App {
             return;
         }
         let Some(found) = found.filter(|l| !l.lines.is_empty()) else {
-            self.ui.set_lyrics_state(3);
+            self.ui.set_lyrics_state(if online::now() { 3 } else { 4 });
             return;
         };
         state.found = Some(found.clone());
@@ -9140,6 +9158,45 @@ impl App {
 
     // ------------------------------------------------------------- sign in
 
+    /// The internet came or went. Back, whatever failed without it is
+    /// asked for again.
+    fn online_changed(self: &Rc<Self>, online: bool) {
+        self.ui.set_online(online);
+        if !online {
+            let failed = self.ui.get_page_failed();
+            if !failed.title.is_empty() {
+                self.show_cannot_load(&failed.line);
+            }
+            return;
+        }
+        offline::connection_changed();
+        self.friends_refresh();
+        if self.ui.get_lyrics_state() == 4 {
+            self.lyrics.borrow_mut().generation = 0;
+            self.load_lyrics();
+        }
+        // Signed in, but not yet known as whom: finding out opens the page
+        // again as well.
+        if self.client.signed_in() && self.ui.get_account_name().is_empty() {
+            self.check_account();
+        } else if !self.ui.get_page_failed().title.is_empty() {
+            self.retry_page();
+        }
+    }
+
+    fn show_cannot_load(&self, message: &str) {
+        let now = tonearm_core::plain::cannot_load(message, self.ui.get_online());
+        self.ui.set_page_failed(CannotLoad { title: now.title.into(), line: now.line.into(), downloads: now.downloads });
+    }
+
+    /// Asks again for a page that couldn't load.
+    fn retry_page(self: &Rc<Self>) {
+        let current = self.history.borrow().last().cloned();
+        if let Some(route) = current {
+            self.open(route, false);
+        }
+    }
+
     fn check_account(self: &Rc<Self>) {
         let client = self.client.clone();
         // Just signed in (`sign_in_with` says "Checking"), rather than
@@ -9166,8 +9223,7 @@ impl App {
                     }
                 }
                 Ok(None) => {
-                    app.client.set_cookie(None);
-                    app.ui.set_signed_in(false);
+                    app.drop_sign_in();
                     app.ui.set_settings_note(
                         "YouTube Music did not accept that cookie. Copy a fresh one and try again."
                             .into(),
@@ -9180,9 +9236,7 @@ impl App {
                 // account with YouTube switched off, and signing in again
                 // would not help.
                 Err(message) if message.starts_with("YouTube Music rejected the sign in") => {
-                    app.client.set_cookie(None);
-                    store::clear("session");
-                    app.ui.set_signed_in(false);
+                    app.drop_sign_in();
                     // A page that failed with the old sign in opens again
                     // as it is signed out.
                     let current = app.history.borrow().last().cloned();
@@ -9198,7 +9252,11 @@ impl App {
                         .into(),
                     );
                 }
-                Err(message) => app.ui.set_settings_note(plain(&message).into()),
+                // Not reached: still signed in, as far as anyone knows.
+                Err(message) => {
+                    app.ui.set_signed_in(app.client.signed_in());
+                    app.ui.set_settings_note(plain(&message).into());
+                }
             });
         });
     }
@@ -9358,17 +9416,22 @@ impl App {
         });
     }
 
-    fn sign_out(self: &Rc<Self>) {
-        // Signed out first, so a refresh under way cannot save it again.
+    /// Lets go of the YouTube Music sign in everywhere it is held.
+    fn drop_sign_in(&self) {
+        // The client first, so a refresh under way cannot save it again.
         self.client.set_cookie(None);
-        forget_pages();
-        tonearm_core::youtube_account::left();
         store::clear("session");
         store::clear(OWN_SESSION);
         if let Some(resolver) = &self.resolver {
             resolver.set_cookie(None);
         }
         self.ui.set_signed_in(false);
+    }
+
+    fn sign_out(self: &Rc<Self>) {
+        self.drop_sign_in();
+        forget_pages();
+        tonearm_core::youtube_account::left();
         self.ui.set_account_name("".into());
         self.ui.set_account_handle("".into());
         self.account_photo.borrow_mut().clear();
@@ -11149,6 +11212,7 @@ translate: Cell::new(load_translate()),
         }
     });
     on!(on_search_edited, |app, text| app.suggest_edited(&text));
+    on!(on_page_retry, |app| app.retry_page());
     on!(on_search_tab_picked, |app, tab| app.pick_search_tab(tab.max(0) as usize));
     on!(on_suggestion_picked, |app, index| app
         .suggestion_picked(index as usize));
@@ -11402,7 +11466,7 @@ translate: Cell::new(load_translate()),
     on!(on_open_spotify_web, |_app| services::open_browser("https://open.spotify.com/"));
     on!(on_onboarding_next, |app| app.onboarding_next());
     on!(on_onboarding_back, |app| app.onboarding_back());
-    on!(on_onboarding_without_account, |app| app.onboarding_without_account());
+    on!(on_onboarding_without, |app| app.onboarding_without());
     on!(on_spotify_sign_in, |app| sign_in::open_for(&app, sign_in::Service::Spotify));
     on!(on_sync_open, |app, key, side| app.sync_open(&key, side));
     on!(on_sync_act, |app, key, action| app.sync_act(key.to_string(), action));
@@ -11614,6 +11678,7 @@ translate: Cell::new(load_translate()),
         }
     });
 
+    online::watch(|online| on_ui(move |app| app.online_changed(online)));
     app.open(Route::Home, true);
     if signed_in {
         app.check_account();

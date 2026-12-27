@@ -36,7 +36,7 @@ private var moodsPage: Page? = null
  * stripe down its left edge. A button opens that mood's page.
  */
 @Composable
-fun MoodsGrid(core: Core, state: androidx.compose.foundation.lazy.LazyListState = androidx.compose.foundation.lazy.rememberLazyListState(), onOpen: (Item) -> Unit) {
+fun MoodsGrid(core: Core, state: androidx.compose.foundation.lazy.LazyListState = androidx.compose.foundation.lazy.rememberLazyListState(), onDownloads: () -> Unit, onOpen: (Item) -> Unit) {
     var page by remember { mutableStateOf(moodsPage) }
     var error by remember { mutableStateOf<String?>(null) }
     var attempt by remember { mutableIntStateOf(0) }
@@ -54,7 +54,7 @@ fun MoodsGrid(core: Core, state: androidx.compose.foundation.lazy.LazyListState 
     val pinned = LocalPinnedHeight.current
     if (shown == null) {
         Box(Modifier.padding(top = pinned)) {
-            error?.let { FailedNote(it, Modifier.fillMaxSize(), retry) } ?: MoodsSkeleton()
+            error?.let { LoadFailed(it, onDownloads, retry) } ?: MoodsSkeleton()
         }
         return
     }

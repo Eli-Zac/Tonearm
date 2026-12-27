@@ -389,6 +389,25 @@ export struct ArtistAside {
     latest-new: bool,
 }
 
+// Shown in the place of a page that couldn't load: the core's words.
+export struct CannotLoad {
+    title: string,
+    line: string,
+    downloads: bool,
+}
+
+// A page's download button, as the core words it (offline/page.rs).
+// step: 0 no songs to save, 1 not saved, 2 on its way, 3 saved. far is how
+// much is saved (0 to 1), percent -1 while it waits.
+export struct PageDownload {
+    step: int,
+    far: float,
+    label: string,
+    short: string,
+    percent: int,
+    words: string,
+}
+
 // The top of a detail page.
 // kind: 0 none (the plain title strip), 1 artist, 2 album, 3 playlist,
 //       4 single or EP, 5 podcast, 6 profile, 7 other
@@ -424,10 +443,7 @@ export struct PageHeader {
     mixing: bool,
     // A Tonearm mix, which always mixes: the Mix button stays on.
     mix-locked: bool,
-    // The download button: 0 none, 1 not all saved, 2 downloading,
-    // 3 every song saved. download-progress is how much is saved (0 to 1).
-    download: int,
-    download-progress: float,
+    download: PageDownload,
     // A playlist's service, shown by its label: 0 none, 1 YouTube Music,
     // 2 Spotify.
     service: int,
@@ -961,13 +977,17 @@ export struct StatusPart {
 component OdoDigit inherits Rectangle {
     in property <int> turns;
     in property <color> tint: Theme.dim;
+    in property <length> font-size: 12px;
+    // Every digit as wide as the widest, for a number whose width sets
+    // something else's.
+    in property <bool> even;
     property <float> eased: root.turns;
     animate eased { duration: 450ms; easing: cubic-bezier(0.33, 1, 0.68, 1); }
     property <float> pos: clamp(root.eased, root.turns - 10, root.turns + 10);
     property <int> digit: mod(floor(root.pos), 10);
     property <float> along: root.pos - floor(root.pos);
     // Even room while it turns, so what follows holds still, then its own.
-    property <length> wide: abs(root.eased - root.turns) < 0.01 ? now.preferred-width : zero.preferred-width;
+    property <length> wide: !root.even && abs(root.eased - root.turns) < 0.01 ? now.preferred-width : zero.preferred-width;
     animate wide { duration: 200ms; easing: ease-out; }
     preferred-width: root.wide;
     min-width: root.wide;
@@ -977,7 +997,7 @@ component OdoDigit inherits Rectangle {
         y: 0;
         height: root.height;
         text: "0";
-        font-size: 12px;
+        font-size: root.font-size;
         font-weight: 500;
         opacity: 0;
         vertical-alignment: center;
@@ -987,7 +1007,7 @@ component OdoDigit inherits Rectangle {
         y: -root.along * root.height;
         height: root.height;
         text: root.digit;
-        font-size: 12px;
+        font-size: root.font-size;
         font-weight: 500;
         color: root.tint;
         vertical-alignment: center;
@@ -998,7 +1018,7 @@ component OdoDigit inherits Rectangle {
         y: (1 - root.along) * root.height;
         height: root.height;
         text: mod(root.digit + 1, 10);
-        font-size: 12px;
+        font-size: root.font-size;
         font-weight: 500;
         color: root.tint;
         vertical-alignment: center;
@@ -1256,53 +1276,76 @@ component Spinner inherits Rectangle {
 // The ring where a download's icon was, drawn as the icon font's own circle
 // at the role's size: Phosphor's circle has a 96-unit radius and a 16-unit
 // line in its 256-unit box, so it is as big and as heavy as the glyph it
-// stands in for, at any role.
+// stands in for, at any role. `stretch` draws its two halves that far apart,
+// joined by straight lines: a pill of the same height, line and ends, still
+// filling clockwise from the top of its left end.
 component DownloadRing inherits Rectangle {
     in property <float> progress;
-    // The percentage in the middle, for a ring with room for it.
-    in property <bool> numbered;
-    property <int> percent: clamp(floor(root.progress * 100), 0, 99);
     in property <IconRole> role: IconRole.mark;
-    width: IconSize.of(root.role);
-    height: IconSize.of(root.role);
-    // Short of a full turn, as an arc that ends where it starts draws nothing.
-    property <angle> sweep: clamp(root.progress, 0, 0.999) * 360deg;
-    property <length> line: IconSize.of(root.role) / 16;
+    in property <length> stretch;
+    property <length> size: IconSize.of(root.role);
+    width: root.size + root.stretch;
+    height: root.size;
+    property <length> radius: root.size * 96 / 256;
+    property <length> line: root.size / 16;
+    property <length> left: root.size / 2;
+    property <length> right: root.left + root.stretch;
+    property <length> top: root.size / 2 - root.radius;
+    property <length> bottom: root.size / 2 + root.radius;
+    // The part done, as far as it gets along each side and round each end.
+    property <length> half: root.radius * 3.14159265;
+    property <length> done: clamp(root.progress, 0, 1) * 2 * (root.stretch + root.half);
+    property <length> over: min(root.done, root.stretch);
+    property <angle> down: clamp((root.done - root.stretch) / root.half, 0, 1) * 180deg;
+    property <length> under: clamp(root.done - root.stretch - root.half, 0px, root.stretch);
+    property <angle> up: clamp((root.done - root.stretch * 2 - root.half) / root.half, 0, 1) * 180deg;
+    // Slint fits a path's box inside its element less the line's width, so
+    // each is that much bigger, or it would come out smaller than the glyph.
     Path {
-        width: 100%;
-        height: 100%;
-        viewbox-width: 256;
-        viewbox-height: 256;
+        x: -root.line / 2;
+        y: -root.line / 2;
+        width: root.width + root.line;
+        height: root.height + root.line;
+        viewbox-width: root.width / 1px;
+        viewbox-height: root.height / 1px;
         stroke: Theme.faint;
         stroke-width: root.line;
-        MoveTo { x: 128; y: 32; }
-        ArcTo { x: 128; y: 224; radius-x: 96; radius-y: 96; sweep: true; }
-        ArcTo { x: 128; y: 32; radius-x: 96; radius-y: 96; sweep: true; }
+        MoveTo { x: root.left / 1px; y: root.top / 1px; }
+        LineTo { x: root.right / 1px; y: root.top / 1px; }
+        ArcTo { x: root.right / 1px; y: root.bottom / 1px; radius-x: root.radius / 1px; radius-y: root.radius / 1px; sweep: true; }
+        LineTo { x: root.left / 1px; y: root.bottom / 1px; }
+        ArcTo { x: root.left / 1px; y: root.top / 1px; radius-x: root.radius / 1px; radius-y: root.radius / 1px; sweep: true; }
     }
     if root.progress > 0: Path {
-        width: 100%;
-        height: 100%;
-        viewbox-width: 256;
-        viewbox-height: 256;
+        x: -root.line / 2;
+        y: -root.line / 2;
+        width: root.width + root.line;
+        height: root.height + root.line;
+        viewbox-width: root.width / 1px;
+        viewbox-height: root.height / 1px;
         stroke: Theme.accent;
         stroke-width: root.line;
-        MoveTo { x: 128; y: 32; }
+        stroke-line-cap: round;
+        MoveTo { x: root.left / 1px; y: root.top / 1px; }
+        LineTo { x: (root.left + root.over) / 1px; y: root.top / 1px; }
         ArcTo {
-            x: 128 + 96 * sin(root.sweep);
-            y: 128 - 96 * cos(root.sweep);
-            radius-x: 96;
-            radius-y: 96;
-            large-arc: root.sweep > 180deg;
+            x: (root.left + root.over + root.radius * sin(root.down)) / 1px;
+            y: (root.size / 2 - root.radius * cos(root.down)) / 1px;
+            radius-x: root.radius / 1px;
+            radius-y: root.radius / 1px;
             sweep: true;
         }
-    }
-    if root.numbered: HorizontalLayout {
-        x: (root.width - self.width) / 2;
-        y: 0;
-        width: self.preferred-width;
-        height: root.height;
-        if root.percent >= 10: OdoDigit { turns: floor(root.percent / 10); tint: Theme.text; }
-        OdoDigit { turns: root.percent; tint: Theme.text; }
+        LineTo {
+            x: (root.left + root.over + root.radius * sin(root.down) - root.under) / 1px;
+            y: (root.size / 2 - root.radius * cos(root.down)) / 1px;
+        }
+        ArcTo {
+            x: (root.left + root.over + root.radius * sin(root.down) - root.under - root.radius * sin(root.up)) / 1px;
+            y: (root.size / 2 - root.radius * cos(root.down) - root.radius * (1 - cos(root.up))) / 1px;
+            radius-x: root.radius / 1px;
+            radius-y: root.radius / 1px;
+            sweep: true;
+        }
     }
 }
 
@@ -6395,10 +6438,15 @@ component HeroIcon inherits Rectangle {
     in property <string> tip;
     out property <bool> hovered: (touch.has-hover && !Scroll.active);
     out property <IconTone> tone: root.on ? IconTone.on : (touch.has-hover && !Scroll.active) ? IconTone.strong : IconTone.idle;
+    // Wider by this at the right, the icon staying where it is.
+    in property <length> stretch;
     callback clicked;
-    width: max(40px, IconSize.of(root.role) + 13px);
-    height: self.width;
+    out property <length> side: max(40px, IconSize.of(root.role) + 13px);
+    width: root.side + root.stretch;
+    height: root.side;
     if root.icon != "": Icon {
+        x: 0;
+        width: root.side;
         text: root.icon;
         fill: root.fill;
         tone: root.tone;
@@ -6406,7 +6454,7 @@ component HeroIcon inherits Rectangle {
     }
     @children
     if root.dot && root.on: Rectangle {
-        x: (parent.width - 4px) / 2;
+        x: (root.side - 4px) / 2;
         y: parent.height - 3px;
         width: 4px;
         height: 4px;
@@ -6422,6 +6470,121 @@ component HeroIcon inherits Rectangle {
     touch := TouchArea {
         mouse-cursor: Scroll.active ? default : pointer;
         clicked => { root.clicked(); }
+    }
+}
+
+// A HeroIcon for something that takes a while. While it is on its way the
+// icon's own circle stretches into a pill, saying what it does inside and
+// how far it is round the edge, and closes into the icon filled in once
+// done. It takes
+// at most `room` of its row: the short words where the full ones don't
+// fit, and stays a ring where neither does.
+component HeroProgress inherits HeroIcon {
+    in property <string> glyph;
+    in property <bool> busy;
+    in property <bool> done;
+    in property <float> progress;
+    in property <string> label;
+    in property <string> short;
+    // -1 for none.
+    in property <int> percent: -1;
+    in property <length> room;
+    on: root.done;
+
+    property <length> font: 13px;
+    property <string> widest: root.percent >= 0 ? "00%" : "";
+    label-measure := Text {
+        visible: false;
+        text: root.label + (root.label != "" && root.percent >= 0 ? " " : "") + root.widest;
+        font-size: root.font;
+        font-weight: 500;
+    }
+    short-measure := Text {
+        visible: false;
+        text: root.short + (root.short != "" && root.percent >= 0 ? " " : "") + root.widest;
+        font-size: root.font;
+        font-weight: 500;
+    }
+    property <bool> label-fits: label-measure.preferred-width + 1px <= root.room;
+    property <bool> short-fits: short-measure.preferred-width + 1px <= root.room;
+
+    // What it last said, kept while it closes.
+    property <string> said;
+    property <int> said-percent: -1;
+    function say() {
+        if root.busy {
+            root.said = root.label-fits ? root.label : root.short;
+            root.said-percent = root.percent;
+        }
+    }
+    init => { root.say(); }
+    changed busy => { root.say(); }
+    changed label => { root.say(); }
+    changed percent => { root.say(); }
+    changed label-fits => { root.say(); }
+
+    // The words fill the pill's straight part exactly, end to end, so they
+    // are in its middle.
+    property <length> open: root.busy && (root.label-fits || root.short-fits) ? ceil(words.preferred-width / 1px) * 1px : 0px;
+    // Done, the ring fills before it closes.
+    animate open { duration: 320ms; delay: root.busy ? 0ms : 220ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    property <float> far: root.busy ? root.progress : root.done ? 1 : 0;
+    animate far { duration: 220ms; easing: ease-out; }
+    property <bool> ringed: root.busy || root.open > 0.5px;
+    stretch: min(root.open, max(0px, root.room));
+
+    Icon {
+        x: 0;
+        width: root.side;
+        text: root.glyph;
+        fill: root.done;
+        role: root.role;
+        tone: root.tone;
+        opacity: root.ringed ? 0 : 1;
+        animate opacity { duration: 120ms; }
+    }
+    if root.ringed: DownloadRing {
+        x: (root.side - IconSize.of(root.role)) / 2;
+        y: (root.side - self.height) / 2;
+        role: root.role;
+        progress: root.far;
+        stretch: root.stretch;
+    }
+    // As tall as the pill inside, so a turning digit stays in it, in whole
+    // pixels each side of its middle.
+    Rectangle {
+        x: root.side / 2;
+        y: (root.side - self.height) / 2;
+        width: root.stretch;
+        height: floor(IconSize.of(root.role) * 96 / 256 / 1px) * 2px;
+        clip: true;
+        opacity: root.busy ? 1 : 0;
+        animate opacity { duration: 160ms; delay: root.busy ? 100ms : 0ms; }
+        words := HorizontalLayout {
+            x: max(0px, (parent.width - self.width) / 2);
+            y: 0;
+            width: self.preferred-width;
+            height: parent.height;
+            // An empty text is still a space wide.
+            if root.said != "": Text {
+                text: root.said;
+                color: Theme.text;
+                font-size: root.font;
+                font-weight: 500;
+                vertical-alignment: center;
+            }
+            // A space, as wide as the font's.
+            if root.said != "" && root.said-percent >= 0: Rectangle { width: root.font * 0.244; }
+            if root.said-percent >= 10: OdoDigit { turns: floor(root.said-percent / 10); tint: Theme.text; font-size: root.font; even: true; }
+            if root.said-percent >= 0: OdoDigit { turns: root.said-percent; tint: Theme.text; font-size: root.font; even: true; }
+            if root.said-percent >= 0: Text {
+                text: "%";
+                color: Theme.text;
+                font-size: root.font;
+                font-weight: 500;
+                vertical-alignment: center;
+            }
+        }
     }
 }
 
@@ -10995,7 +11158,7 @@ component DetailHeader inherits Rectangle {
     property <length> w2: root.data.can-mix && !root.data.mix-locked ? root.step : 0px;
     property <length> w3: root.data.can-follow ? 126px : 0px;
     property <length> w4: root.data.can-like ? root.step : 0px;
-    property <length> w5: root.data.download != 0 ? root.step : 0px;
+    property <length> w5: root.data.download.step != 0 ? root.step : 0px;
     property <length> used: root.play-w + 48px;
     property <bool> show1: root.used + root.w1 <= root.room;
     property <bool> show2: root.show1 && root.used + root.w1 + root.w2 <= root.room;
@@ -11405,22 +11568,20 @@ component DetailHeader inherits Rectangle {
                 clicked => { root.like(); }
             }
         }
-        // Saves every song on the page. Filled once all are saved, a ring
-        // of how far while they download.
-        if root.data.download != 0 && root.show5: VerticalLayout {
+        // Saves every song on the page. It grows into the room the row has
+        // left, so it never puts another button out.
+        if root.data.download.step != 0 && root.show5: VerticalLayout {
             alignment: center;
-            HeroIcon {
-                icon: root.data.download == 2 ? "" : Icons.download;
-                fill: root.data.download == 3;
-                on: root.data.download == 3;
-                tip: root.data.download == 3 ? "Downloaded" : root.data.download == 2 ? "Downloading" : "Download all";
-                if root.data.download == 2: DownloadRing {
-                    x: (parent.width - self.width) / 2;
-                    y: (parent.height - self.height) / 2;
-                    role: IconRole.page;
-                    progress: root.data.download-progress;
-                    numbered: true;
-                }
+            HeroProgress {
+                glyph: Icons.download;
+                busy: root.data.download.step == 2;
+                done: root.data.download.step == 3;
+                progress: root.data.download.far;
+                label: root.data.download.label;
+                short: root.data.download.short;
+                percent: root.data.download.percent;
+                room: root.room - root.used - root.w1 - root.w2 - root.w3 - root.w4 - root.w5;
+                tip: root.data.download.words;
                 clicked => { root.download(); }
             }
         }
@@ -12767,6 +12928,11 @@ export component AppWindow inherits Window {
     in property <int> search-tab: -1;
     // A search that found nothing: its message, shown in the middle of the page.
     in property <string> page-empty;
+    // Why the page couldn't load, shown there with Try again.
+    in property <CannotLoad> page-failed;
+    callback page-retry();
+    // Whether this computer has the internet.
+    in property <bool> online: true;
     callback search-tab-picked(int);
     in property <string> page-subtitle;
     in property <bool> page-playable;
@@ -13778,7 +13944,7 @@ export component AppWindow inherits Window {
     in property <bool> onboarding-shown: true;
     callback onboarding-next();
     callback onboarding-back();
-    callback onboarding-without-account();
+    callback onboarding-without();
     out property <bool> hotkeys-focused: hotkeys.has-focus;
     public function focus-hotkeys() { hotkeys.focus(); }
     public function focus-search() { search.take-focus(); }
@@ -15245,6 +15411,41 @@ export component AppWindow inherits Window {
                             font-size: 15px;
                         }
                     }
+                    // A page that couldn't load says so in its own place.
+                    if !root.loading && root.rows.length == 0 && root.page-failed.title != "": VerticalLayout {
+                        alignment: center;
+                        spacing: 8px;
+                        padding-bottom: 80px;
+                        Text {
+                            text: root.page-failed.title;
+                            horizontal-alignment: center;
+                            color: Theme.text;
+                            font-size: 22px;
+                            font-weight: 700;
+                            wrap: word-wrap;
+                        }
+                        Text {
+                            text: root.page-failed.line;
+                            horizontal-alignment: center;
+                            color: Theme.dim;
+                            font-size: 15px;
+                            wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            alignment: center;
+                            padding-top: 12px;
+                            spacing: 10px;
+                            if root.page-failed.downloads: PillButton {
+                                text: "Downloads";
+                                primary: true;
+                                clicked => { root.navigate(4); }
+                            }
+                            PillButton {
+                                text: "Try again";
+                                clicked => { root.page-retry(); }
+                            }
+                        }
+                    }
                     // Holds the list in place while it is pulled past its ends.
                     Rectangle {
                         clip: true;
@@ -16160,7 +16361,7 @@ export component AppWindow inherits Window {
                                 font-weight: 600;
                             }
                             Text {
-                                text: root.you-name != "" ? root.you-name : "Not signed in";
+                                text: root.you-name != "" ? root.you-name : root.signed-in ? "Signed in" : "Not signed in";
                                 color: Theme.text;
                                 font-size: 36px;
                                 font-weight: 800;
@@ -17847,7 +18048,7 @@ export component AppWindow inherits Window {
                         logo: @image-url("youtubemusic.svg");
                         brand: #ff0000;
                         title: "YouTube Music";
-                        subtitle: root.signed-in ? "Signed in as " + root.account-name : "Not signed in";
+                        subtitle: !root.signed-in ? "Not signed in" : root.account-name != "" ? "Signed in as " + root.account-name : "Signed in";
                         clicked => { root.settings-page = 2; }
                     }
                     SubpageRow {
@@ -20081,10 +20282,11 @@ export component AppWindow inherits Window {
                             }
                         }
                     }
-                    if root.friends-state == 1: HorizontalLayout {
+                    if root.friends-state == 1 && (!root.online || root.friends-note == ""): HorizontalLayout {
                         padding-left: 8px;
                         Text {
-                            text: "Loading…";
+                            text: !root.online ? "You're offline. Your friends show once you're back online." : "Loading…";
+                            wrap: word-wrap;
                             color: Theme.dim;
                             font-size: 14px;
                         }
@@ -20317,7 +20519,7 @@ export component AppWindow inherits Window {
                         }
                     }
                     // Below what it is about, so nothing above it moves.
-                    if root.friends-note != "": HorizontalLayout {
+                    if root.friends-note != "" && (root.online || root.friends-state != 1): HorizontalLayout {
                         padding-left: 8px;
                         padding-right: 8px;
                         padding-top: 4px;
@@ -20461,7 +20663,8 @@ export component AppWindow inherits Window {
                         padding-right: 12px;
                         padding-bottom: 8px;
                         Text {
-                            text: !root.connect-live ? "Connecting to your other devices…"
+                            text: !root.online ? "You're offline. Your other devices show once you're back online."
+                                : !root.connect-live ? "Connecting to your other devices…"
                                 : "Open Tonearm on another device signed in to your account, or check that speakers and TVs are on the same Wi-Fi.";
                             color: Theme.dim;
                             font-size: 14px;
@@ -20824,6 +21027,18 @@ export component AppWindow inherits Window {
                             height: self.bar-h;
                             y: parent.height * 3 / 4 - self.bar-h / 2;
                             corner: self.width / 2;
+                        }
+                        // Fetching a song to analyse needs the internet.
+                        if !root.online && !(root.mix-from.analysed && root.mix-to.analysed): Text {
+                            x: 0px;
+                            y: parent.height / 2 - 12px;
+                            width: parent.width;
+                            height: 24px;
+                            text: "You're offline. The waveforms show once you're back.";
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            color: Theme.text;
+                            font-size: 13px;
                         }
                         // Drag a song along to change where they meet.
                         out-touch := TouchArea {
@@ -21803,10 +22018,10 @@ export component AppWindow inherits Window {
                     appear-after: 300ms;
                 }
             }
-            if root.lyrics-state == 0 || root.lyrics-state == 3: Text {
+            if root.lyrics-state == 0 || root.lyrics-state >= 3: Text {
                 x: 20px;
                 height: 40px;
-                text: root.lyrics-state == 3 ? "No lyrics for this track" : "Play a song to see its lyrics";
+                text: root.lyrics-state == 4 ? "You're offline. Lyrics show once you're back." : root.lyrics-state == 3 ? "No lyrics for this track" : "Play a song to see its lyrics";
                 color: Theme.dim;
                 font-size: 16px;
                 vertical-alignment: center;
@@ -23844,7 +24059,7 @@ export component AppWindow inherits Window {
                 if root.dj-wait != "": VerticalLayout {
                     spacing: 10px;
                     Text {
-                        text: root.dj-wait;
+                        text: root.online || root.dj-loading ? root.dj-wait : "You're offline. Genres show once you're back online.";
                         color: Theme.dim;
                         font-size: 14px;
                         wrap: word-wrap;
@@ -25040,8 +25255,9 @@ export component AppWindow inherits Window {
                                             font-size: 15px;
                                             wrap: word-wrap;
                                         }
-                                        if root.onboarding-step <= 1: Text {
-                                            text: "Without an account everything stays on this computer. Tonearm DJ, Tonearm Connect, friends and starting a Party need one. You can sign in later in Settings.";
+                                        if root.onboarding-step <= 2: Text {
+                                            text: root.onboarding-step == 2 ? "Without it you can search, browse and play, though YouTube refuses some songs. Your library, playlists and likes need it. You can sign in later in Settings."
+                                                : "Without an account everything stays on this computer. Tonearm DJ, Tonearm Connect, friends and starting a Party need one. You can sign in later in Settings.";
                                             color: Theme.faint;
                                             font-size: 13px;
                                             wrap: word-wrap;
@@ -25200,11 +25416,11 @@ export component AppWindow inherits Window {
                         clicked => { root.onboarding-back(); }
                     }
                     Rectangle { horizontal-stretch: 1; }
-                    if root.onboarding-step <= 1: PillButton {
-                        text: "Continue without an account";
-                        clicked => { root.onboarding-without-account(); }
+                    if root.onboarding-step <= 2: PillButton {
+                        text: root.onboarding-step == 2 ? "Continue without signing in" : "Continue without an account";
+                        clicked => { root.onboarding-without(); }
                     }
-                    if root.onboarding-step <= 1: Rectangle { width: 10px; }
+                    if root.onboarding-step <= 2: Rectangle { width: 10px; }
                     PillButton {
                         text: root.onboarding-step == 0 ? "Get started"
                             : root.onboarding-step == 3 && !root.onboarding-spotify ? "Not now"

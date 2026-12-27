@@ -54,7 +54,7 @@ mod undo;
 mod updates;
 mod version;
 pub use cast::{CastDevice, CastKind, CastState};
-pub use downloads::{DownloadMarks, DownloadProgress};
+pub use downloads::{DownloadMarks, DownloadProgress, DownloadStep, PageDownload};
 pub use lyrics::{LyricLine, Lyrics, Syllable};
 pub use mix::MixRow;
 pub use menu::{MenuAction, MenuIcon, MenuLine};
@@ -654,6 +654,11 @@ impl Tonearm {
             }
         }
         let mut shown = pages::page(&page);
+        // YouTube says whether an artist is followed even signed out, when
+        // following can't work.
+        if let Some(header) = shown.header.as_mut().filter(|_| !self.client.signed_in()) {
+            header.followed = None;
+        }
         let artist = page.header.as_ref().filter(|h| h.kind == PageKind::Artist && self.client.signed_in());
         if let (Some(artist), Some(header)) = (artist, shown.header.as_mut()) {
             let liked = liked_by::page_id(&artist.title, artist.channel_id.as_deref());
@@ -2505,6 +2510,26 @@ pub fn dj_lines(part: u8) -> Vec<DjLine> {
 #[uniffi::export]
 pub fn dj_is_new_day() -> bool {
     tonearm_core::dj::is_new_day()
+}
+
+/// Whether a failure's words say the network could not be reached.
+#[uniffi::export]
+pub fn is_network_failure(message: String) -> bool {
+    tonearm_core::plain::is_network(&message)
+}
+
+/// What stands in the place of a page that couldn't load, as on the desktop.
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct CannotLoad {
+    pub title: String,
+    pub line: String,
+    pub downloads: bool,
+}
+
+#[uniffi::export]
+pub fn cannot_load(message: String, online: bool) -> CannotLoad {
+    let now = tonearm_core::plain::cannot_load(&message, online);
+    CannotLoad { title: now.title.into(), line: now.line, downloads: now.downloads }
 }
 
 /// How many times the next part of a long page is tried before Try again

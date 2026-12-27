@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 use tonearm_core::innertube;
-use tonearm_core::offline::{self, lists, smart, Event, Held, Why};
+use tonearm_core::offline::{self, lists, page, smart, Event, Held, Why};
 
 /// Bumped by every download event, so the app knows to look again.
 static VERSION: AtomicU64 = AtomicU64::new(1);
@@ -34,6 +34,24 @@ pub struct DownloadMarks {
     pub waiting: String,
     /// As `downloads_version` was when these were read.
     pub version: u64,
+}
+
+/// `tonearm_core::offline::page::PageDownload`.
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct PageDownload {
+    pub step: DownloadStep,
+    pub far: f32,
+    pub label: String,
+    pub short: String,
+    pub percent: Option<u8>,
+    pub words: String,
+}
+
+#[derive(uniffi::Enum, Clone, Copy, Debug)]
+pub enum DownloadStep {
+    NotYet,
+    Coming,
+    Saved,
 }
 
 #[derive(uniffi::Record, Clone, Debug)]
@@ -90,13 +108,26 @@ impl Tonearm {
             .filter(|id| !offline::is_downloaded(id))
             .map(|id| DownloadProgress { progress: offline::progress(&id), video_id: id })
             .collect();
-        let waiting = match offline::held() {
-            Some(Held::Wifi) => "Waiting for Wi-Fi",
-            Some(Held::Connection) => "Waiting for a connection",
-            Some(Held::Space) => "Not enough space",
-            None => "",
-        };
+        let waiting = offline::held().map_or("", Held::words);
         DownloadMarks { saved, busy, lists: lists::ids(), waiting: waiting.into(), version }
+    }
+
+    /// The download button of the page with these songs, `list` its page id.
+    /// None with no songs to download.
+    pub fn page_download(&self, list: Option<String>, songs: Vec<String>) -> Option<PageDownload> {
+        let now = page::of(list.as_deref(), &songs)?;
+        Some(PageDownload {
+            step: match now.step {
+                page::Step::NotYet => DownloadStep::NotYet,
+                page::Step::Coming => DownloadStep::Coming,
+                page::Step::Saved => DownloadStep::Saved,
+            },
+            far: now.far,
+            label: now.label.into(),
+            short: now.short.into(),
+            percent: now.percent,
+            words: now.words(),
+        })
     }
 
     /// What finished or failed since last asked, to show the user.

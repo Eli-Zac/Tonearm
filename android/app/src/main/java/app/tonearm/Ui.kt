@@ -98,6 +98,7 @@ import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.ui.graphics.StrokeCap
 import uniffi.tonearm_android.DjHeader
+import uniffi.tonearm_android.DownloadStep
 import uniffi.tonearm_android.Episode
 import androidx.compose.ui.draw.clipToBounds
 import kotlin.math.pow
@@ -567,7 +568,7 @@ fun EpisodeRow(item: Item, episode: Episode, actions: Actions, onClick: () -> Un
                 EpisodeButton({ if (saved) actions.removeDownloads(listOf(id)) else actions.download(listOf(item)) }) {
                     when {
                         saved -> Icon(Icons.download, role = IconRole.Control, filled = true, tone = IconTone.On)
-                        busy != null -> DownloadRing(busy, 20.dp)
+                        busy != null -> DownloadRing(busy, IconRole.Control)
                         else -> Icon(Icons.download, role = IconRole.Control, tone = IconTone.Idle)
                     }
                 }
@@ -659,7 +660,7 @@ private fun InlineDownloadMark(videoId: String) {
         saved -> Box(Modifier.padding(end = 6.dp)) {
             Icon(Icons.download, role = IconRole.Mark, filled = true, tone = IconTone.On)
         }
-        busy != null -> Box(Modifier.padding(end = 6.dp)) { DownloadRing(busy, 14.dp) }
+        busy != null -> Box(Modifier.padding(end = 6.dp)) { DownloadRing(busy, IconRole.Mark) }
     }
 }
 
@@ -1745,64 +1746,68 @@ fun PageHeader(
             Modifier.fillMaxWidth().padding(start = 4.dp, end = 16.dp, top = 8.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            val channel = header.channelId
-            val following = followed
-            if (header.banner && channel != null && following != null) {
-                PillButton(
-                    if (following) "Following" else "Follow",
-                    modifier = Modifier.padding(start = 12.dp, end = 4.dp),
-                ) { followed = !following; actions.follow(channel, !following, header.title) }
-            }
-            val playlist = header.playlistId
-            val isSaved = saved
-            if (!header.banner && playlist != null && isSaved != null) {
-                SaveButton(isSaved) {
-                    saved = !isSaved
-                    actions.setSaved(playlist, !isSaved, header.title)
+            // These take the room the others leave, and the download's pill
+            // what is left of that, so it never pushes a button out.
+            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                val channel = header.channelId
+                val following = followed
+                if (header.banner && channel != null && following != null) {
+                    PillButton(
+                        if (following) "Following" else "Follow",
+                        modifier = Modifier.padding(start = 12.dp, end = 4.dp),
+                    ) { followed = !following; actions.follow(channel, !following, header.title) }
                 }
-            }
-            // Download, after save, as Spotify has it: an album's or
-            // playlist's songs, kept up to date from then on.
-            // Once it is, a tap offers to delete them again.
-            if (!header.banner && spotify == null) {
-                val downloads = LocalDownloads.current
-                var removing by remember { mutableStateOf(false) }
-                val kept = pageId?.takeIf { it in downloads.lists }
-                HeaderDownload(songs) {
+                val playlist = header.playlistId
+                val isSaved = saved
+                if (!header.banner && playlist != null && isSaved != null) {
+                    SaveButton(isSaved) {
+                        saved = !isSaved
+                        actions.setSaved(playlist, !isSaved, header.title)
+                    }
+                }
+                // Download, after save, as Spotify has it: an album's or
+                // playlist's songs, kept up to date from then on.
+                // Once it is, a tap offers to delete them again; with some
+                // missing and none on their way, it fetches those.
+                if (!header.banner && spotify == null) {
+                    val downloads = LocalDownloads.current
+                    var removing by remember { mutableStateOf(false) }
+                    val kept = pageId?.takeIf { it in downloads.lists }
+                    HeaderDownload(pageId, songs, Modifier.weight(1f, fill = false)) { step ->
+                        when {
+                            step == DownloadStep.SAVED || step == DownloadStep.COMING && kept != null -> removing = true
+                            pageId != null -> actions.downloadCollection(header.asItem(saved, pageId, pageParams))
+                            else -> actions.download(songs)
+                        }
+                    }
+                    if (removing) {
+                        val count = songs.count { downloads.isSaved(it.videoId) }
+                        ConfirmDialog(
+                            title = "Remove downloads?",
+                            text = if (kept != null) "${header.title} will no longer be saved on this phone. Songs you downloaded by themselves stay."
+                            else "${if (count == 1) "1 song" else "$count songs"} from ${header.title} will be deleted from this phone.",
+                            confirm = "Remove",
+                            onDismiss = { removing = false },
+                        ) {
+                            removing = false
+                            if (kept != null) actions.removeDownloadList(kept) else actions.removeDownloads(songs.mapNotNull { it.videoId })
+                        }
+                    }
+                }
+                // A Spotify playlist has only play and shuffle: its menu is
+                // for YouTube Music's.
+                if (pin != null) SideEffect { pin.saved = saved }
+                // A playlist or album's menu is at the top right (`CornerButtons`).
+                if (spotify == null && (header.banner || pin == null)) HeroIcon(Icons.dots, filled = true) {
+                    val item = header.asItem(saved, pageId, pageParams)
                     when {
-                        kept != null || songs.all { it.videoId == null || downloads.isSaved(it.videoId) } -> removing = true
-                        pageId != null -> actions.downloadCollection(header.asItem(saved, pageId, pageParams))
-                        else -> actions.download(songs)
-                    }
-                }
-                if (removing) {
-                    val count = songs.count { downloads.isSaved(it.videoId) }
-                    ConfirmDialog(
-                        title = "Remove downloads?",
-                        text = if (kept != null) "${header.title} will no longer be saved on this phone. Songs you downloaded by themselves stay."
-                        else "${if (count == 1) "1 song" else "$count songs"} from ${header.title} will be deleted from this phone.",
-                        confirm = "Remove",
-                        onDismiss = { removing = false },
-                    ) {
-                        removing = false
-                        if (kept != null) actions.removeDownloadList(kept) else actions.removeDownloads(songs.mapNotNull { it.videoId })
+                        header.banner -> actions.pageMenu(item, followed == true)
+                        // The user's own playlist: Edit playlist is the pen at
+                        // the top right, not in here.
+                        else -> actions.menu(item)
                     }
                 }
             }
-            // A Spotify playlist has only play and shuffle: its menu is
-            // for YouTube Music's.
-            if (pin != null) SideEffect { pin.saved = saved }
-            // A playlist or album's menu is at the top right (`CornerButtons`).
-            if (spotify == null && (header.banner || pin == null)) HeroIcon(Icons.dots, filled = true) {
-                val item = header.asItem(saved, pageId, pageParams)
-                when {
-                    header.banner -> actions.pageMenu(item, followed == true)
-                    // The user's own playlist: Edit playlist is the pen at
-                    // the top right, not in here.
-                    else -> actions.menu(item)
-                }
-            }
-            Spacer(Modifier.weight(1f))
             shuffle?.let { HeroIcon(Icons.shuffle, onClick = it) }
             // A Tonearm mix always mixes: no button to turn it off.
             if (canMix && !header.mixLocked) {
@@ -3630,10 +3635,25 @@ fun LogoLoader(modifier: Modifier = Modifier, width: Dp = 56.dp) {
 
 @Composable
 fun LoadFailed(message: String, onDownloads: () -> Unit, onRetry: () -> Unit) {
-    // Android says there is no connection, or the other end can't be reached
-    // though it says there is one.
-    val offline = !Connection.online
-    LoadFailedView(if (offline) null else message, offline || isNetworkFailure(message), onDownloads, onRetry)
+    val online = Connection.online
+    val said = remember(message, online) { uniffi.tonearm_android.cannotLoad(message, online) }
+    Column(
+        Modifier.fillMaxSize().padding(32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Title(said.title, size = 20.sp, weight = FontWeight.Bold)
+        Spacer(Modifier.height(8.dp))
+        Text(
+            said.line, color = Tonearm.dim, fontFamily = Tonearm.font, fontSize = 15.sp, lineHeight = 21.sp,
+            textAlign = TextAlign.Center, maxLines = 5, overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.height(20.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (said.downloads) PillButton("Downloads", primary = true, onClick = onDownloads)
+            PillButton("Try again", onClick = onRetry)
+        }
+    }
 }
 
 /** What couldn't load, said where it would have been in a sheet, a card or
@@ -3671,30 +3691,6 @@ internal fun joined(shelves: List<Shelf>, next: List<Shelf>): List<Shelf> {
         shelves.dropLast(1) + last.copy(items = last.items + first.items) + next.drop(1)
     } else {
         shelves + next
-    }
-}
-
-/** `message` null: the phone itself is offline. */
-@Composable
-private fun LoadFailedView(message: String?, downloads: Boolean, onDownloads: () -> Unit, onRetry: () -> Unit) {
-    Column(
-        Modifier.fillMaxSize().padding(32.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        Title(if (message == null) "You're offline" else "Couldn't load this page", size = 20.sp, weight = FontWeight.Bold)
-        Spacer(Modifier.height(8.dp))
-        Text(
-            message
-                ?: "Check your connection. This page loads by itself once you're back online, and songs you've downloaded still play.",
-            color = Tonearm.dim, fontFamily = Tonearm.font, fontSize = 15.sp, lineHeight = 21.sp,
-            textAlign = TextAlign.Center, maxLines = 5, overflow = TextOverflow.Ellipsis,
-        )
-        Spacer(Modifier.height(20.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (downloads) PillButton("Downloads", primary = true, onClick = onDownloads)
-            PillButton("Try again", onClick = onRetry)
-        }
     }
 }
 
@@ -3816,9 +3812,11 @@ fun RollingText(text: String, color: Color, size: androidx.compose.ui.unit.TextU
 
 /** A number whose digits turn as an odometer's do. Each wheel eases to
  *  where the number puts it, and shows at most one turn of a long way:
- *  a jump of many steps rolls its last ten and settles, never a blur. */
+ *  a jump of many steps rolls its last ten and settles, never a blur.
+ *  `even` keeps every digit as wide as the widest, for a number whose width
+ *  sets something else's. */
 @Composable
-fun Odometer(value: Float, decimals: Int, color: Color, size: androidx.compose.ui.unit.TextUnit, weight: FontWeight) {
+fun Odometer(value: Float, decimals: Int, color: Color, size: androidx.compose.ui.unit.TextUnit, weight: FontWeight, even: Boolean = false) {
     val style = androidx.compose.ui.text.TextStyle(
         color = color,
         fontFamily = Tonearm.font,
@@ -3834,14 +3832,14 @@ fun Odometer(value: Float, decimals: Int, color: Color, size: androidx.compose.u
             var turns = steps
             repeat(place + decimals) { turns /= 10 }
             // A new digit in front gets a wheel of its own.
-            androidx.compose.runtime.key(place) { OdometerWheel(turns, style) }
+            androidx.compose.runtime.key(place) { OdometerWheel(turns, style, even) }
         }
     }
 }
 
 /** One wheel of an [Odometer], at `turns` steps: its digit is the last. */
 @Composable
-private fun OdometerWheel(turns: Long, style: androidx.compose.ui.text.TextStyle) {
+private fun OdometerWheel(turns: Long, style: androidx.compose.ui.text.TextStyle, even: Boolean) {
     val target = turns.toFloat()
     val eased by animateFloatAsState(target, tween(450, easing = androidx.compose.animation.core.CubicBezierEasing(0.33f, 1f, 0.68f, 1f)), label = "wheel")
     // Read while drawing, so only the wheel's layer redraws.
@@ -3850,7 +3848,7 @@ private fun OdometerWheel(turns: Long, style: androidx.compose.ui.text.TextStyle
     val along = { pos() - kotlin.math.floor(pos()) }
     Box(Modifier.clipToBounds().animateContentSize(tween(200))) {
         // Even room while it turns, so what follows holds still, then its own.
-        Text(if (eased == target) "${digit()}" else "0", style = style, modifier = Modifier.graphicsLayer { alpha = 0f })
+        Text(if (!even && eased == target) "${digit()}" else "0", style = style, modifier = Modifier.graphicsLayer { alpha = 0f })
         val face = Modifier.matchParentSize()
         Text("${digit()}", style = style, modifier = face.graphicsLayer { translationY = -along() * size.height }.wrapContentWidth(unbounded = true))
         Text("${(digit() + 1) % 10}", style = style, modifier = face.graphicsLayer { translationY = (1f - along()) * size.height }.wrapContentWidth(unbounded = true))

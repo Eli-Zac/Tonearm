@@ -96,9 +96,43 @@ pub fn is_kept(id: &str) -> bool {
     lists().iter().any(|list| list.id() == id)
 }
 
+/// The lists asked for whose songs are still being looked up.
+static ASKED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn asked() -> MutexGuard<'static, Vec<String>> {
+    ASKED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub(super) fn is_asked(id: &str) -> bool {
+    asked().iter().any(|asked| asked == id)
+}
+
+/// Marks a list as asked for until it goes.
+struct Asked(String);
+
+impl Asked {
+    fn new(id: String) -> Self {
+        asked().push(id.clone());
+        EVENTS.emit(Event::Changed);
+        Asked(id)
+    }
+}
+
+impl Drop for Asked {
+    fn drop(&mut self) {
+        let mut asked = asked();
+        if let Some(at) = asked.iter().position(|id| *id == self.0) {
+            asked.remove(at);
+        }
+        drop(asked);
+        EVENTS.emit(Event::Changed);
+    }
+}
+
 /// Downloads a playlist or album whole and remembers it. Gives the songs
 /// that weren't here yet. Blocks on the network for what is in it.
 pub fn download(client: &Client, http: &ureq::Agent, item: &Item) -> Result<Vec<Item>, String> {
+    let _asked = id_of(item).map(Asked::new);
     let songs = songs_now(client, item)?;
     if songs.is_empty() {
         return Err("There are no songs in it".into());
@@ -311,7 +345,14 @@ fn due() -> bool {
 /// A list has these songs now: downloads the new ones, and lets go of those
 /// it lost.
 pub(super) fn changed(id: &str, songs: Vec<Item>) {
+    // Nothing to go by, as for a private playlist signed out: looked at
+    // again in a day, with what is here left alone.
     if songs.is_empty() {
+        let mut lists = lists();
+        if let Some(list) = lists.iter_mut().find(|list| list.id() == id) {
+            list.checked = now();
+            save(&lists);
+        }
         return;
     }
     let (new, lost) = {

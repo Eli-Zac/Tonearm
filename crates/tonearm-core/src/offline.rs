@@ -12,6 +12,7 @@
 //!   connection at all. Their lyrics are beside them (`lyrics_saved`).
 
 pub mod lists;
+pub mod page;
 pub mod smart;
 mod space;
 mod waiting;

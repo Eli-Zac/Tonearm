@@ -168,6 +168,7 @@ impl App {
                 _ => None,
             };
             on_ui(move |app| {
+                let failed = me.is_err() || matches!(list, Some(Err(_)));
                 let notices = {
                     let mut state = app.friends.borrow_mut();
                     state.fetching = false;
@@ -185,6 +186,10 @@ impl App {
                     }
                 };
                 if me.is_ok() {
+                    // Reached again: an earlier failure is over.
+                    if !failed {
+                        app.ui.set_friends_note("".into());
+                    }
                     app.ui.set_friends_loaded(true);
                 }
                 app.show_friends();

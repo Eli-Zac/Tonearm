@@ -14,12 +14,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathMeasure
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -27,7 +30,9 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import uniffi.tonearm_android.DownloadStep
 import uniffi.tonearm_android.Item
+import uniffi.tonearm_android.PageDownload
 import uniffi.tonearm_android.Tonearm as Core
 
 /** The Downloads page's route id, in a tab's stack like any page. */
@@ -44,6 +49,8 @@ class DownloadState {
     var lists by mutableStateOf(emptySet<String>())
     /** What those on their way wait for, "Waiting for Wi-Fi" say, or empty. */
     var waiting by mutableStateOf("")
+    /** The core's count of changes when these were read. */
+    var version by mutableStateOf(0uL)
 
     fun isSaved(id: String?) = id != null && id in saved
 
@@ -93,6 +100,7 @@ fun rememberDownloads(core: Core, onNote: (String) -> Unit): DownloadState {
                         state.busy = busy
                         state.lists = lists
                         state.waiting = marks.waiting
+                        state.version = marks.version
                     }
                     core.takeDownloadNotes()
                 }
@@ -107,25 +115,35 @@ fun rememberDownloads(core: Core, onNote: (String) -> Unit): DownloadState {
 
 /**
  * A ring that fills clockwise as a song downloads, as the desktop's
- * `DownloadRing`: a faint track, the accent over the part done. `numbered`
- * puts the percentage in the middle, for a ring with room for it.
+ * `DownloadRing`: a faint track, the accent over the part done. Drawn as the
+ * icon font's own circle at the role's size (a 96-unit radius and a 16-unit
+ * line in a 256-unit box), so it is as big and as heavy as the glyph it
+ * stands in for. `stretch` draws its two halves that far apart, joined by
+ * straight lines: a pill of the same height, line and ends, still filling
+ * clockwise from the top of its left end.
  */
 @Composable
-fun DownloadRing(progress: Float, size: Dp, stroke: Dp = 2.dp, numbered: Boolean = false) = Box(contentAlignment = Alignment.Center) {
-    Canvas(Modifier.size(size)) {
-        val width = stroke.toPx()
-        val inset = width / 2
-        val arc = Size(this.size.width - width, this.size.height - width)
-        drawArc(Color(0x33FFFFFF), 0f, 360f, false, Offset(inset, inset), arc, style = Stroke(width))
-        drawArc(
-            Tonearm.accent, -90f, 360f * progress.coerceIn(0f, 1f), false, Offset(inset, inset), arc,
-            style = Stroke(width, cap = StrokeCap.Round),
-        )
-    }
-    if (numbered) {
-        // Sized by the ring, not the system's text size, which would outgrow it.
-        val text = with(androidx.compose.ui.platform.LocalDensity.current) { (size * 0.42f).toSp() }
-        Odometer((progress * 100).toInt().coerceIn(0, 99).toFloat(), 0, Tonearm.text, text, FontWeight.Medium)
+fun DownloadRing(progress: Float, role: IconRole, stretch: Dp = 0.dp) {
+    val whole = remember { Path() }
+    val done = remember { Path() }
+    val along = remember { PathMeasure() }
+    Canvas(Modifier.size(role.size + stretch, role.size)) {
+        val radius = size.height * 96 / 256
+        val line = size.height / 16
+        val middle = size.height / 2
+        val (left, right) = middle to size.width - middle
+        whole.rewind()
+        whole.moveTo(left, middle - radius)
+        whole.lineTo(right, middle - radius)
+        whole.arcTo(Rect(Offset(right, middle), radius), -90f, 180f, false)
+        whole.lineTo(left, middle + radius)
+        whole.arcTo(Rect(Offset(left, middle), radius), 90f, 180f, false)
+        drawPath(whole, Tonearm.faint, style = Stroke(line))
+        if (progress <= 0f) return@Canvas
+        along.setPath(whole, false)
+        done.rewind()
+        along.getSegment(0f, along.length * progress.coerceAtMost(1f), done)
+        drawPath(done, Tonearm.accent, style = Stroke(line, cap = StrokeCap.Round))
     }
 }
 
@@ -140,44 +158,41 @@ fun DownloadMark(videoId: String) {
         val (saved, busy) = downloadOf(videoId)
         when {
             saved -> Icon(Icons.download, role = IconRole.Mark, filled = true, tone = IconTone.On)
-            busy != null -> DownloadRing(busy, 15.dp)
+            busy != null -> DownloadRing(busy, IconRole.Mark)
         }
     }
 }
 
 /**
  * A page's download button, in the row under its title beside the heart:
- * the plain icon to save every song, a ring of how many are saved while
- * they download, the filled accent icon once all are, as the desktop's
- * hero button.
+ * the plain icon to save every song, a pill saying how far it is while they
+ * download, filled in once all are, as a downloaded song's mark: a tick is
+ * the save button's.
  */
 @Composable
-fun HeaderDownload(songs: List<Item>, onDownload: () -> Unit) {
+fun HeaderDownload(pageId: String?, songs: List<Item>, modifier: Modifier = Modifier, onTap: (DownloadStep) -> Unit) {
     val downloads = LocalDownloads.current
     val ids = remember(songs) { songs.mapNotNull { it.videoId } }
     if (ids.isEmpty()) return
-    val all by remember(downloads, ids) { derivedStateOf { ids.all { it in downloads.saved } } }
-    // How much is saved, or null with none on its way. Counts the songs on
-    // their way as part done, so the ring moves while each one downloads,
-    // not only as each lands.
-    val done by remember(downloads, ids) {
-        derivedStateOf {
-            val (saved, busy) = downloads.saved to downloads.busy
-            if (ids.none { it in busy }) null
-            else ids.sumOf { if (it in saved) 1.0 else (busy[it] ?: 0f).toDouble() }.toFloat() / ids.size
-        }
+    // The core's rule and words, asked again as the marks move. Kept while
+    // more of a long page comes in, so the pill doesn't close and open.
+    val core = LocalContext.current.tonearmCore
+    var now by remember(pageId) { mutableStateOf<PageDownload?>(null) }
+    LaunchedEffect(ids, pageId, downloads.version) {
+        now = withContext(Dispatchers.IO) { core.pageDownload(pageId, ids) }
     }
-    Box(
-        Modifier.size(48.dp).clip(Tonearm.iconShape).clickable(onClick = onDownload),
-        contentAlignment = Alignment.Center,
-    ) {
-        val far = done
-        when {
-            all -> Icon(Icons.download, role = IconRole.Page, filled = true, tone = IconTone.On)
-            far != null -> DownloadRing(far, 24.dp, 2.5.dp, numbered = true)
-            else -> Icon(Icons.download, role = IconRole.Page, tone = IconTone.Idle)
-        }
-    }
+    HeroProgress(
+        Icons.download,
+        busy = now?.step == DownloadStep.COMING,
+        done = now?.step == DownloadStep.SAVED,
+        progress = now?.far ?: 0f,
+        label = now?.label.orEmpty(),
+        short = now?.short.orEmpty(),
+        percent = now?.percent?.toInt(),
+        says = now?.words ?: "Download",
+        modifier = modifier,
+        onClick = { now?.let { onTap(it.step) } },
+    )
 }
 
 /** Downloads' art: the download icon on a tile of the accent, as the
