@@ -133,7 +133,7 @@ fun OnboardingScreen(core: Core, onReady: () -> Unit) {
                     Title(TITLES[step], size = 28.sp, weight = FontWeight.ExtraBold, lines = 3)
                     val here = step == FINISHED && core.tonearmAccount() == null
                     Dim(if (here) FINISHED_HERE else ABOUT[step], 15.sp, lines = 6)
-                    if (step <= ACCOUNT) Dim(WITHOUT_ACCOUNT, 13.sp, lines = 6)
+                    if (step <= YOUTUBE) Dim(if (step == YOUTUBE) WITHOUT_YOUTUBE else WITHOUT_ACCOUNT, 13.sp, lines = 6)
                     if (note.isNotEmpty()) Dim(note, 14.sp, lines = 4)
                     when (step) {
                         ACCOUNT -> TonearmSignInCards(core, { note = it }) { refresh() }
@@ -157,12 +157,12 @@ fun OnboardingScreen(core: Core, onReady: () -> Unit) {
         val waiting = shown == ACCOUNT || shown == YOUTUBE
         val skip = shown == SPOTIFY && !core.spotifyLinked()
         // Over the main button, which keeps its place without it.
-        if (shown <= ACCOUNT) {
+        if (shown <= YOUTUBE) {
             PillButton(
-                "Continue without an account",
+                if (shown == YOUTUBE) "Continue without signing in" else "Continue without an account",
                 tall = true,
                 modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 12.dp),
-            ) { core.onboardingWithoutAccount(); note = ""; refresh() }
+            ) { core.onboardingWithout(shown.toUInt()); note = ""; refresh() }
         }
         PillButton(
             when (shown) { WELCOME -> "Get started"; FINISHED -> "Start listening"; else -> if (skip) "Not now" else "Continue" },
@@ -324,6 +324,7 @@ private val CHOICES = listOf(
 )
 
 private const val WITHOUT_ACCOUNT = "Without an account everything stays on this phone. Tonearm DJ, Tonearm Connect, friends and starting a Party need one. You can sign in later in Settings."
+private const val WITHOUT_YOUTUBE = "Without it you can search, browse and play, though YouTube refuses some songs. Your library, playlists and likes need it. You can sign in later in Settings."
 private const val FINISHED_HERE = "Your choices are kept on this phone. Sign in to Tonearm in Settings any time to have them on every device."
 
 private val TITLES = listOf(

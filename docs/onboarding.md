@@ -11,7 +11,7 @@ the Android build, from one list in the core.
 |---|------|--------|------|
 | 1 | Welcome | shown first, once per sign-in | — |
 | 2 | Tonearm account: emailed code, or scan the QR from a signed-in device | sign in, or continue without | `account::request_code`, `sign_in`, `pair_start`, `pair_claim` |
-| 3 | YouTube Music sign-in | **required** | the existing sign-in window (WebView2 on Windows, the web view on Android) |
+| 3 | YouTube Music sign-in | sign in, or continue without | the existing sign-in window (WebView2 on Windows, the web view on Android) |
 | 4 | Spotify | optional: Connect or Skip | the existing Spotify sign-in |
 | 5 | Your setup: mix style (Basic or Automix), crossfade length, music videos, sound quality | defaults picked; Continue keeps them | `settings` |
 | 6 | Done | — | — |
@@ -26,6 +26,9 @@ Back is always there; nothing is lost going back and forth.
   synced): steps 1 and 2 are passed. Back from the next page returns to the
   account's and asks again. Signing in later, in Settings, ends it, so signing
   out shows the whole screen once more.
+- **Going without YouTube Music** (`without_youtube`, kept the same way): step 3
+  is passed. Search, Explore and playing work, though YouTube refuses some songs
+  signed out; the library, playlists and likes need it. Signing in later ends it.
 - **Signed in, YouTube Music not**: the screen again, on step 3. YouTube
   refusing a saved sign-in (the 401s seen on 2026-12-17) counts as not signed
   in, so a sign-in lost by accident brings this page back rather than errors.

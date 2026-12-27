@@ -629,13 +629,11 @@ impl Tonearm {
         steps(state).into_iter().map(|step| ONBOARDING.iter().position(|s| *s == step).unwrap_or(0) as u32).collect()
     }
 
-    /// The page Back goes to from `now`, if any. Going back to the account's
-    /// page asks for one again.
+    /// The page Back goes to from `now`, if any. Going back to a sign
+    /// in's page asks for it again.
     pub fn onboarding_back(&self, now: u32) -> Option<u32> {
         let before = self.onboarding_before(now)?;
-        if ONBOARDING[before as usize] == tonearm_core::onboarding::Step::Account {
-            tonearm_core::onboarding::set_without_account(false);
-        }
+        tonearm_core::onboarding::ask_again(ONBOARDING[before as usize]);
         Some(before)
     }
 
@@ -646,9 +644,11 @@ impl Tonearm {
         ONBOARDING.iter().position(|s| *s == before).map(|at| at as u32)
     }
 
-    /// Continue without an account.
-    pub fn onboarding_without_account(&self) {
-        tonearm_core::onboarding::set_without_account(true);
+    /// Continue without the sign in the page `now` asks for.
+    pub fn onboarding_without(&self, now: u32) {
+        if let Some(step) = ONBOARDING.get(now as usize) {
+            tonearm_core::onboarding::go_without(*step);
+        }
     }
 
     /// Notes Spotify (3) or the mix choices (4) as done.

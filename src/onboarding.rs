@@ -115,18 +115,18 @@ impl App {
         self.onboarding_refresh();
     }
 
-    /// Continue without an account: the steps after it are next.
-    pub(crate) fn onboarding_without_account(&self) {
-        onboarding::set_without_account(true);
+    /// Continue without the sign in this page asks for: the steps after it
+    /// are next.
+    pub(crate) fn onboarding_without(&self) {
+        let Some(now) = SHOWN.get() else { return };
+        onboarding::go_without(now);
         self.onboarding_refresh();
     }
 
     pub(crate) fn onboarding_back(&self) {
         let steps = self.onboarding_steps();
         let Some(before) = SHOWN.get().and_then(|now| onboarding::before(now, &steps)) else { return };
-        if before == Step::Account {
-            onboarding::set_without_account(false);
-        }
+        onboarding::ask_again(before);
         SHOWN.set(Some(before));
         self.onboarding_refresh();
     }
