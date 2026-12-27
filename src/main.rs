@@ -1106,6 +1106,9 @@ struct App {
     /// Where the playing video's chapters start, in ms, for marking the one
     /// playing. Empty for a song or a video with none.
     chapter_starts: RefCell<Vec<u64>>,
+    /// The song the heart and the playlist tick are for, and how they last
+    /// stood for each song shown.
+    marks: RefCell<(Option<String>, HashMap<String, (bool, bool)>)>,
     /// Whether closing the window sends Tonearm to the tray.
     close_to_tray: Cell<bool>,
     /// Open while AI assistants may control Tonearm.
@@ -5646,6 +5649,21 @@ impl App {
             let seconds = |ms: &AtomicU64| ms.load(Ordering::SeqCst) as f32 / 1000.0;
             let status = &self.audio.status;
             self.dj_over(seconds(&status.position_ms), seconds(&status.duration_ms));
+    /// How the heart and the playlist tick last stood for the song coming
+    /// on, so a liked song's heart isn't empty until YouTube Music answers.
+    /// Keeps how they stand for the one going.
+    fn marks_for(&self, coming: Option<&str>) -> (bool, bool) {
+        let mut marks = self.marks.borrow_mut();
+        let (of, seen) = &mut *marks;
+        if let Some(id) = std::mem::replace(of, coming.map(str::to_owned)) {
+            seen.insert(id, (self.ui.get_liked(), self.ui.get_in_playlist()));
+        }
+        if !self.client.signed_in() {
+            seen.clear();
+        }
+        coming.and_then(|id| seen.get(id)).copied().unwrap_or_default()
+    }
+
         }
         let (item, generation) = {
             let mut player = self.player.borrow_mut();
@@ -5675,11 +5693,13 @@ impl App {
         ui.set_has_track(true);
         ui.set_track_title(item.title.as_str().into());
         ui.set_track_artist(artist.as_str().into());
+        let (was_liked, was_listed) = self.marks_for(item.video_id.as_deref());
+        self.player.borrow_mut().liked = was_liked;
         self.show_track_links(&item, &artist);
         ui.set_queue_index(index as i32);
         self.sync_up_next();
-        ui.set_liked(false);
-        ui.set_in_playlist(false);
+        ui.set_liked(was_liked);
+        ui.set_in_playlist(was_listed);
         if album.is_empty() {
             self.find_album(index, &item, generation);
         }
@@ -5698,22 +5718,25 @@ impl App {
         if start > 0.0 {
             self.seek_hold.set_start((start * 1000.0) as u64);
         }
-        // Whether the song is liked comes after. It only ever fills the
-        // heart, so a press made meanwhile isn't undone.
+        // Whether the song is liked comes after. It fills the heart, or
+        // empties one only remembered as full, so a press made meanwhile
+        // isn't undone.
         if let Some(video_id) = item.video_id.clone().filter(|_| self.client.signed_in()) {
             let client = self.client.clone();
             self.api.run(move || {
-                let liked = client.liked(&video_id).ok().flatten() == Some(true);
+                let answer = client.liked(&video_id).ok().flatten();
+                let liked = answer == Some(true);
                 let listed = client.in_a_playlist(&video_id).unwrap_or(false);
                 if !listed {
                     // A music-only track YouTube can't see: the playlists are read.
                     let client = client.clone();
                     let video_id = video_id.clone();
                     std::thread::spawn(move || {
-                        if client.in_a_playlist_read(&video_id).unwrap_or(false) {
+                        let Ok(listed) = client.in_a_playlist_read(&video_id) else { return };
+                        if listed || was_listed {
                             on_ui(move |app| {
                                 if app.player.borrow().generation == generation {
-                                    app.ui.set_in_playlist(true);
+                                    app.ui.set_in_playlist(listed);
                                 }
                             });
                         }
@@ -5724,10 +5747,11 @@ impl App {
                         app.ui.set_in_playlist(true);
                     }
                     let mut player = app.player.borrow_mut();
-                    if liked && player.generation == generation && !player.liked {
-                        player.liked = true;
+                    let changes = if liked { !player.liked } else { answer.is_some() && was_liked && player.liked };
+                    if changes && player.generation == generation {
+                        player.liked = liked;
                         drop(player);
-                        app.ui.set_liked(true);
+                        app.ui.set_liked(liked);
                     }
                 });
             });
@@ -6971,6 +6995,8 @@ impl App {
         }
         self.save_session();
         self.extend_with_radio();
+        // Playing all along: the button never shows Play in between.
+        self.ui.set_playing(self.audio.status.state.load(Ordering::SeqCst) == audio::PLAYING);
         self.prefetch_next();
     }
 
@@ -7833,7 +7859,18 @@ impl App {
             let result = client.rate(&video_id, liked);
             on_ui(move |app| match result {
                 Ok(()) => app.sync_soon(syncing::LIKED_MUSIC),
-                Err(message) => app.toast_problem(message),
+                Err(message) => {
+                    // The heart goes back, if that song still shows it.
+                    let mut player = app.player.borrow_mut();
+                    if player.liked == liked && player.queue.current().and_then(|i| i.video_id.as_ref()) == Some(&video_id) {
+                        player.liked = !liked;
+                        drop(player);
+                        app.ui.set_liked(!liked);
+                    } else {
+                        drop(player);
+                    }
+                    app.toast_problem(message);
+                }
             });
         });
     }
@@ -11025,6 +11062,7 @@ translate: Cell::new(load_translate()),
         close_to_tray: Cell::new(load_close_to_tray()),
         assistants: RefCell::default(),
         hidden: Cell::new(false),
+        marks: RefCell::default(),
         #[cfg(windows)]
         attached: Cell::new(false),
         out_of_sight: Cell::new(false),
