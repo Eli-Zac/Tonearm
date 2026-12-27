@@ -8,6 +8,7 @@
 //!   it is the clean one.
 //! - A music video goes by its song: explicit when the song is, and no clean
 //!   one is listed beside it.
+//!   One Deezer doesn't have is still looked for on YouTube Music.
 //! - With no badge on either, Deezer's label decides, if it lists the song as
 //!   explicit and no clean one.
 //! - A song no one labels goes by its lyrics, once they are shown.
@@ -27,6 +28,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// How long a song found not to be explicit is left before asking again.
 const RECHECK_DAYS: u64 = 60;
+/// "No"s from before this moment, when the lookups last got better, are
+/// asked again.
+const RULES_SINCE: u64 = 1798387432;
 /// The most songs waiting to be looked up.
 const WAITING: usize = 400;
 /// Between two songs of a list. Deezer allows 50 requests in 5 seconds.
@@ -170,7 +174,7 @@ pub fn show(item: &Item) -> bool {
         return true;
     }
     let Some(id) = item.video_id.as_deref() else { return false };
-    let fresh = answers().get(id).is_some_and(|(a, at)| a.by_user() || now().saturating_sub(*at) < RECHECK_DAYS * 86_400);
+    let fresh = answers().get(id).is_some_and(|(a, at)| a.by_user() || *at >= RULES_SINCE && now().saturating_sub(*at) < RECHECK_DAYS * 86_400);
     if FOUND.get().is_some() && !fresh && item.kind == Kind::Song && !item.episode && !crate::song_version::metered() {
         want(song_of(item, id), false);
     }
@@ -303,9 +307,10 @@ fn look_up(client: &Client, song: &Song, swears: bool) -> Result<bool, String> {
     }
     let deezer = on_deezer(song)?;
     // Most songs end here, with one small request.
-    if !deezer.explicit && !swears {
+    if !swears && !deezer.map_or(song.video, |d| d.explicit) {
         return Ok(false);
     }
+    let deezer = deezer.unwrap_or_default();
     Ok(decide(song.video, on_youtube(client, song)?, deezer, swears))
 }
 
@@ -357,7 +362,8 @@ fn on_youtube(client: &Client, song: &Song) -> Result<Listed, String> {
     Ok(listed)
 }
 
-fn on_deezer(song: &Song) -> Result<Listed, String> {
+/// None when Deezer doesn't have the song.
+fn on_deezer(song: &Song) -> Result<Option<Listed>, String> {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
     let agent = AGENT.get_or_init(|| crate::innertube::agent(Duration::from_secs(10)));
     let lead = song.artist.split([',', '&']).next().unwrap_or_default().trim().replace('"', "");
@@ -375,13 +381,14 @@ fn on_deezer(song: &Song) -> Result<Listed, String> {
     Ok(deezer_lists(song, songs))
 }
 
-fn deezer_lists(song: &Song, songs: &[Value]) -> Listed {
-    let mut listed = Listed::default();
+fn deezer_lists(song: &Song, songs: &[Value]) -> Option<Listed> {
+    let mut found = None;
     for other in songs {
         let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
         if !same(song, &text(&other["title"]), &text(&other["artist"]["name"]), other["duration"].as_f64().unwrap_or(0.0) as f32) {
             continue;
         }
+        let listed = found.get_or_insert_with(Listed::default);
         // 0 is not explicit, 1 explicit, 3 the clean version of one; the
         // rest say it isn't known.
         match other["explicit_content_lyrics"].as_u64() {
@@ -390,7 +397,7 @@ fn deezer_lists(song: &Song, songs: &[Value]) -> Listed {
             _ => {}
         }
     }
-    listed
+    found
 }
 
 // ----------------------------------------------------------------- lyrics
@@ -472,7 +479,7 @@ mod tests {
                 let song = song_of(item, id);
                 let deezer = on_deezer(&song);
                 let answer = if item.explicit { Ok(true) } else { look_up(&client, &song, false) };
-                let youtube = if deezer.as_ref().is_ok_and(|d| d.explicit) { on_youtube(&client, &song).ok() } else { None };
+                let youtube = if deezer.as_ref().is_ok_and(|d| d.map_or(song.video, |d| d.explicit)) { on_youtube(&client, &song).ok() } else { None };
                 println!(
                     "{} {:4} {:6} {} | {} | {deezer:?} {youtube:?}",
                     if item.explicit { "E " } else { "- " },
@@ -485,11 +492,21 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "asks YouTube Music and Deezer"]
+    fn live_too_many_nights() {
+        let client = Client::public();
+        let song = |id: &str, title: &str, seconds: f32, video: bool| Song { id: id.into(), title: title.into(), artist: "Metro Boomin".into(), seconds, video };
+        let chopped = "Too Many Nights (ChoppedNotSlopped) (feat. Don Toliver)";
+        assert_eq!(look_up(&client, &song("8uoebWDLS10", chopped, 200.0, true), false), Ok(true));
+        assert_eq!(look_up(&client, &song("T1yDdUs0uLg", "Too Many Nights (feat. Don Toliver)", 200.0, false), false), Ok(false));
+    }
+
+    #[test]
     fn deezer_counts_only_the_same_recording() {
         let song = Song { id: "x".into(), title: "HUMBLE.".into(), artist: "Kendrick Lamar".into(), seconds: 177.0, video: false };
         let row = |title: &str, artist: &str, secs: u32, code: u32| json!({"title": title, "artist": {"name": artist}, "duration": secs, "explicit_content_lyrics": code});
-        assert_eq!(deezer_lists(&song, &[row("HUMBLE.", "Kendrick Lamar", 177, 1), row("HUMBLE.", "Lullaby Players", 177, 3)]), EXPLICIT);
-        assert_eq!(deezer_lists(&song, &[row("HUMBLE. (SKRILLEX REMIX)", "Kendrick Lamar", 176, 1), row("HUMBLE.", "Kendrick Lamar", 230, 1)]), NONE);
-        assert_eq!(deezer_lists(&song, &[row("HUMBLE.", "Kendrick Lamar", 177, 1), row("HUMBLE.", "Kendrick Lamar", 177, 3)]), BOTH);
+        assert_eq!(deezer_lists(&song, &[row("HUMBLE.", "Kendrick Lamar", 177, 1), row("HUMBLE.", "Lullaby Players", 177, 3)]), Some(EXPLICIT));
+        assert_eq!(deezer_lists(&song, &[row("HUMBLE. (SKRILLEX REMIX)", "Kendrick Lamar", 176, 1), row("HUMBLE.", "Kendrick Lamar", 230, 1)]), None);
+        assert_eq!(deezer_lists(&song, &[row("HUMBLE.", "Kendrick Lamar", 177, 1), row("HUMBLE.", "Kendrick Lamar", 177, 3)]), Some(BOTH));
     }
 }

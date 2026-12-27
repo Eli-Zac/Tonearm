@@ -428,6 +428,7 @@ fn card_item(r: &Value) -> Item {
         title: r.get("title").map(text).unwrap_or_default(),
         subtitle: clean(r.get("subtitle").map(text).unwrap_or_default()),
         thumb: r.get("thumbnail").map(thumb).unwrap_or_default(),
+        explicit: is_explicit(r),
         ..Item::default()
     };
     let endpoint = r
@@ -1330,6 +1331,20 @@ mod tests {
             song.album,
             Some(("Random Access Memories".to_string(), "MPREb_1".to_string()))
         );
+    }
+
+    #[test]
+    fn a_top_result_keeps_its_explicit_badge() {
+        let card = |badges: Value| {
+            let v = json!({"musicCardShelfRenderer": {
+                "title": {"runs": [{"text": "Too Many Nights"}]},
+                "onTap": {"watchEndpoint": {"videoId": "v1"}},
+                "subtitleBadges": badges
+            }});
+            page(&v).shelves[0].items[0].explicit
+        };
+        assert!(card(json!([{"musicInlineBadgeRenderer": {"icon": {"iconType": "MUSIC_EXPLICIT_BADGE"}}}])));
+        assert!(!card(json!([])));
     }
 
     #[test]

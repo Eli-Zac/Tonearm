@@ -9623,10 +9623,9 @@ component TopResult inherits Rectangle {
                 font-weight: 800;
                 overflow: elide;
             }
-            RunLine {
+            ItemLine {
                 height: 18px;
-                runs: root.item.runs;
-                text: root.item.subtitle;
+                item: root.item;
                 open(b) => { root.open(b); }
                 menu => { root.menu(); }
             }

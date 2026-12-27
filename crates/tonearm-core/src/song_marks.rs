@@ -24,7 +24,7 @@ fn of_title(title: &str) -> &'static str {
     let any = |is: fn(&[&str], bool) -> bool| notes.iter().any(|note| is(&words(&note.text), note.bracketed));
     let main = main.to_lowercase();
     let main = words(&main);
-    if any(is_remix) || title.to_lowercase().starts_with("nightcore ") || main.len() > 1 && matches!(main.last(), Some(&"remix" | &"rmx")) {
+    if any(is_remix) || title.to_lowercase().starts_with("nightcore ") || main.len() > 1 && matches!(main.last(), Some(&"remix" | &"rmx" | &"refix" | &"refixed")) {
         "REMIX"
     } else if any(is_cover) || main.len() > 2 && is_cover(&main, false) {
         "COVER"
@@ -87,7 +87,10 @@ fn is_remix(note: &[&str], bracketed: bool) -> bool {
     }
     // The song made slower or faster by someone else, or into another.
     let says = |phrase: &[&str]| note.windows(phrase.len()).any(|w| w == phrase);
-    if ["slowed", "nightcore", "mashup", "bootleg"].iter().any(|w| note.contains(w)) || says(&["sped", "up"]) || says(&["speed", "up"]) {
+    const WORDS: [&str; 7] = ["slowed", "nightcore", "mashup", "bootleg", "refix", "refixed", "choppednotslopped"];
+    const PHRASES: [&[&str]; 5] =
+        [&["sped", "up"], &["speed", "up"], &["chopped", "screwed"], &["chopped", "and", "screwed"], &["chopped", "not", "slopped"]];
+    if WORDS.iter().any(|w| note.contains(w)) || PHRASES.iter().any(|p| says(p)) {
         return true;
     }
     // Someone's mix, but not the song's own in another cut or sound.
@@ -128,7 +131,7 @@ fn is_live(note: &[&str], bracketed: bool) -> bool {
         match (note.get(at + 1), note.get(at + 2)) {
             (None, _) => plain_before,
             (Some(next), after) => match *next {
-                "at" | "from" | "version" | "session" | "sessions" | "performance" | "acoustic" | "video" | "edit" | "mtv" | "bbc"
+                "at" | "from" | "version" | "session" | "sessions" | "performance" | "performed" | "acoustic" | "video" | "edit" | "mtv" | "bbc"
                 | "recording" | "concert" | "audio" | "unplugged" | "tour" | "official" | "hd" | "4k" | "hq" | "remastered" | "medley" => true,
                 // "Live in Paris", not "Live in the Moment".
                 "in" | "on" => bracketed && after.is_some() || after.is_some_and(|w| !matches!(*w, "the" | "my" | "a" | "your" | "me")),
@@ -178,6 +181,9 @@ mod tests {
             "Bad Guy x Blue (Mashup)",
             "Hide and Seek (Fred Falke Edit)",
             "Glue (DJ Seinfeld Flip)",
+            "Too Many Nights (ChoppedNotSlopped) (feat. Don Toliver)",
+            "Sicko Mode (Chopped & Screwed)",
+            "Too many nights x NYPD | IMPECTXR Refixed",
         ]);
         all("LIVE", &[
             "Hotel California (Live)",
@@ -191,6 +197,7 @@ mod tests {
             "Yellow (Live in Buenos Aires)",
             "Hotel California (Live 1977) [HD]",
             "Linger (SiriusXM Session)",
+            "Too Many Nights - LIVE (Metro Boomin, Future, Don Toliver) Performed By Don Toliver",
         ]);
         all("COVER", &[
             "Creep (Acoustic cover)",
