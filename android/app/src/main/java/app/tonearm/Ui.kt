@@ -18,6 +18,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.foundation.clickable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.tween
@@ -31,7 +32,9 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.vector.toPath
@@ -319,10 +322,26 @@ fun Picture(model: Any?, modifier: Modifier = Modifier.fillMaxSize(), steady: Bo
 }
 
 /** The thin line every cover and face has just inside its edge, so a dark one
- *  still ends somewhere on a black page. Not for one that runs to the edges
- *  of what it is on (`RectangleShape`). */
-fun Modifier.outlined(shape: Shape): Modifier =
-    if (shape === androidx.compose.ui.graphics.RectangleShape) this else border(1.dp, Tonearm.outline, shape)
+ *  still ends somewhere on a black page. Goes on what is clipped to [shape].
+ *  Not for one that runs to the edges of what it is on (`RectangleShape`),
+ *  nor on a blank (`LocalBones`), which it made stand out: it fades in with
+ *  the page's own rows, whether or not their pictures are here yet. */
+@Composable
+fun Modifier.outlined(shape: Shape): Modifier {
+    if (shape === androidx.compose.ui.graphics.RectangleShape || LocalBones.current) return this
+    val stayed = LocalStayed.current
+    val come = remember { Animatable(if (Arriving.now && !stayed) 0f else 1f) }
+    LaunchedEffect(Unit) { come.animateTo(1f, tween(ARRIVE_MS.toInt(), easing = LinearOutSlowInEasing)) }
+    return drawWithCache {
+        val edge = shape.createOutline(size, layoutDirection, this)
+        // Half of it falls outside the clip.
+        val line = androidx.compose.ui.graphics.drawscope.Stroke(2.dp.toPx())
+        onDrawWithContent {
+            drawContent()
+            drawOutline(edge, Tonearm.outline, alpha = come.value, style = line)
+        }
+    }
+}
 
 @Composable
 fun Art(url: String?, size: Dp, shape: Shape = Tonearm.artShape(size), modifier: Modifier = Modifier, width: Dp = size) {

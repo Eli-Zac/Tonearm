@@ -625,7 +625,7 @@ private fun QuickAccessSkeleton() {
         Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             repeat(3) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    repeat(3) { Bone(Modifier.weight(1f).aspectRatio(1f).outlined(Tonearm.tileShape), Tonearm.tileShape) }
+                    repeat(3) { Bone(Modifier.weight(1f).aspectRatio(1f), Tonearm.tileShape) }
                 }
             }
         }

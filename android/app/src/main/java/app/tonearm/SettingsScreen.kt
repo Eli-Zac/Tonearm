@@ -541,7 +541,7 @@ internal sealed interface AccountState {
 internal fun AccountPhoto(account: AccountState, size: androidx.compose.ui.unit.Dp, shape: androidx.compose.ui.graphics.Shape = CircleShape) {
     val a = (account as? AccountState.SignedIn)?.account
     when {
-        account is AccountState.Loading -> Bone(Modifier.size(size).outlined(shape), shape)
+        account is AccountState.Loading -> Bone(Modifier.size(size), shape)
         a != null && a.photo.isNotEmpty() -> Art(a.photo, size, shape)
         else -> Box(Modifier.size(size).clip(shape).background(Color(0x14FFFFFF)), contentAlignment = Alignment.Center) {
             ArtGlyph(Icons.artist, box = size, tone = IconTone.Idle)
