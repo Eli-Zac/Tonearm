@@ -1829,9 +1829,9 @@ component SkeletonPage inherits Rectangle {
             corner: 7px;
         }
         Rectangle {
-            x: 0;
+            x: 8px;
             y: 56px;
-            width: min(root.width - 10px, 560px);
+            width: root.width - 26px;
             height: 144px;
             border-radius: 12px;
             background: #ffffff08;
@@ -4249,6 +4249,7 @@ component AccountRow inherits VerticalLayout {
                 }
             }
             if root.subtitle != "": Text {
+                height: self.preferred-height;
                 text: root.subtitle;
                 color: Theme.dim;
                 font-size: 14px;
@@ -5199,16 +5200,21 @@ component ChoiceSetting inherits Rectangle {
             alignment: center;
             spacing: 2px;
             horizontal-stretch: 1;
+            // Wraps in a narrow window: a page is never wider than it.
             Text {
+                height: self.preferred-height;
                 text: root.title;
                 color: Theme.text;
                 font-size: 16px;
                 font-weight: 600;
+                wrap: word-wrap;
             }
             Text {
+                height: self.preferred-height;
                 text: root.options[root.selected];
                 color: Theme.dim;
                 font-size: 14px;
+                wrap: word-wrap;
             }
         }
         if !root.fixed: Icon {
@@ -5929,15 +5935,17 @@ component SettingRow inherits HorizontalLayout {
         alignment: center;
         spacing: 2px;
         horizontal-stretch: 1;
+        // Their heights measured at the width they got: left to the layout,
+        // one that wraps was measured a line short and ate the card's
+        // bottom room.
         Text {
+            height: self.preferred-height;
             text: root.title;
             color: Theme.text;
             font-size: 16px;
             font-weight: 600;
+            wrap: word-wrap;
         }
-        // Its height measured at the width it got: left to the layout, a
-        // subtitle that wraps was measured a line short and ate the card's
-        // bottom room.
         if root.subtitle != "": Text {
             height: self.preferred-height;
             text: root.subtitle;
@@ -8324,13 +8332,16 @@ component SongRow inherits SongSource {
                 progress: item.progress;
             }
         }
-        if !root.addable: Text {
+        if !root.addable: Rectangle {
             width: 40px;
-            text: item.duration;
-            color: Theme.dim;
-            font-size: 14px;
-            horizontal-alignment: right;
-            vertical-alignment: center;
+            // An hour or longer reaches out to the left, keeping the columns in line.
+            Text {
+                x: parent.width - self.width;
+                y: (parent.height - self.height) / 2;
+                text: item.duration;
+                color: Theme.dim;
+                font-size: 14px;
+            }
         }
         if root.columns.actions && !root.editing: VerticalLayout {
             width: ListColumns.actions;
@@ -9722,7 +9733,10 @@ component TopResult inherits Rectangle {
     // A link in its line: the artist's or album's page.
     callback open(string);
     property <bool> is-now: Now.is-current(item.key);
-    property <length> art-w: root.item.wide ? 200px : 112px;
+    // Smaller on a narrow page, leaving the name its room.
+    property <bool> small: root.width < 420px;
+    property <length> art-h: root.small ? 72px : 112px;
+    property <length> art-w: root.item.wide ? root.art-h * 16 / 9 : root.art-h;
     border-radius: 16px;
     clip: true;
     background: #ffffff0a;
@@ -9758,7 +9772,7 @@ component TopResult inherits Rectangle {
             x: 16px;
             y: (parent.height - self.height) / 2;
             width: root.art-w;
-            height: 112px;
+            height: root.art-h;
             corner: 8px;
             source: root.item.art;
             has: root.item.has-art;
@@ -9766,7 +9780,7 @@ component TopResult inherits Rectangle {
             round: root.item.round;
         }
         VerticalLayout {
-            x: 16px + root.art-w + 20px;
+            x: 16px + root.art-w + (root.small ? 12px : 20px);
             width: parent.width - self.x - 84px;
             alignment: center;
             spacing: 6px;
@@ -9774,7 +9788,7 @@ component TopResult inherits Rectangle {
                 live: touch.has-hover && !Scroll.active && root.item.song;
                 text: root.item.title;
                 color: root.is-now ? Theme.accent : Theme.text;
-                font-size: 26px;
+                font-size: root.small ? 20px : 26px;
                 font-weight: 800;
                 overflow: elide;
             }
@@ -15095,7 +15109,12 @@ export component AppWindow inherits Window {
     // Dragging an edge: the widths follow the mouse at once, not sliding.
     property <bool> resizing;
     // The side menu's width, sliding between its two sizes.
-    property <length> side: menu-collapsed ? SideMenu.folded : clamp(menu-width, 180px, 360px);
+    // Folded by its button, or for as long as an open side panel would leave
+    // the page beside it less than its 420 px.
+    property <bool> menu-folded: menu-collapsed || menu-squeezed;
+    property <bool> menu-squeezed: !menu-collapsed && panel != 0
+        && root.width - clamp(menu-width, 180px, 360px) - gap * 4 - 340px < 420px;
+    property <length> side: menu-folded ? SideMenu.folded : clamp(menu-width, 180px, 360px);
     animate side { duration: root.resizing ? 0ms : 240ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
     property <length> panel-width: max(340px, min(clamp(panel-wanted, 340px, 640px), root.width - side - gap * 4 - 420px));
     property <length> player-height: 84px;
@@ -15234,9 +15253,10 @@ export component AppWindow inherits Window {
             tempo: style >= 2 && header.mixing && fit-mixing,
             votes: header.voting && fit-votes,
             plays: style >= 1 && show-plays && column-room - taken >= plays-need,
-            album: style >= 2 && show-album,
+            album: style >= 2 && show-album
+                && (taken <= 0px || column-room - taken >= plays-need - ListColumns.plays - 12px),
             added-by: (header.collaborative || header.people) && fit-added-by,
-            actions: fit-actions,
+            actions: fit-actions && (taken <= 0px || column-room - taken >= 0px),
         };
     }
     // A banner page pulled down past its top (see the page list).
@@ -15651,7 +15671,7 @@ export component AppWindow inherits Window {
             NavItem {
                 icon: Icons.home;
                 label: "Home";
-                collapsed: root.menu-collapsed;
+                collapsed: root.menu-folded;
                 selected: root.nav == 0;
                 clicked => {
                     root.np-expanded = false;
@@ -15661,7 +15681,7 @@ export component AppWindow inherits Window {
             NavItem {
                 icon: Icons.explore;
                 label: "Explore";
-                collapsed: root.menu-collapsed;
+                collapsed: root.menu-folded;
                 selected: root.nav == 1;
                 clicked => {
                     root.np-expanded = false;
@@ -15671,7 +15691,7 @@ export component AppWindow inherits Window {
             NavItem {
                 icon: Icons.library;
                 label: "Library";
-                collapsed: root.menu-collapsed;
+                collapsed: root.menu-folded;
                 selected: root.nav == 2;
                 clicked => {
                     root.np-expanded = false;
@@ -15681,7 +15701,7 @@ export component AppWindow inherits Window {
             NavItem {
                 icon: Icons.download;
                 label: "Downloads";
-                collapsed: root.menu-collapsed;
+                collapsed: root.menu-folded;
                 selected: root.nav == 4;
                 clicked => {
                     root.np-expanded = false;
@@ -15693,7 +15713,7 @@ export component AppWindow inherits Window {
                 icon: Icons.repeat;
                 label: "Syncs";
                 can-fill: false;
-                collapsed: root.menu-collapsed;
+                collapsed: root.menu-folded;
                 selected: root.nav == 6;
                 clicked => {
                     root.np-expanded = false;
@@ -15703,13 +15723,13 @@ export component AppWindow inherits Window {
             // Tools for developers only, as the server decides.
             if root.developer: SideHeading {
                 text: "Developer";
-                collapsed: root.menu-collapsed;
+                collapsed: root.menu-folded;
             }
             if root.developer: NavItem {
                 icon: Icons.warning-circle;
                 label: "Mixes to fix";
                 can-fill: false;
-                collapsed: root.menu-collapsed;
+                collapsed: root.menu-folded;
                 selected: root.nav == 7;
                 clicked => {
                     root.np-expanded = false;
@@ -15721,7 +15741,7 @@ export component AppWindow inherits Window {
                 label: "Tonearm Lab";
                 can-fill: false;
                 takes-songs: true;
-                collapsed: root.menu-collapsed;
+                collapsed: root.menu-folded;
                 selected: root.nav == 9;
                 clicked => {
                     root.np-expanded = false;
@@ -15740,7 +15760,7 @@ export component AppWindow inherits Window {
                     spacing: 4px;
                     SideHeading {
                         text: "Quick access";
-                        collapsed: root.menu-collapsed;
+                        collapsed: root.menu-folded;
                     }
                     pinned-view := Scroller {
                         content-height: root.pinned-at.length * 64px - 4px;
@@ -15757,7 +15777,7 @@ export component AppWindow inherits Window {
                         for kind in root.pinned-kinds: Rectangle {
                             visible: kind.depth > 0 && self.opacity > 0;
                             // Folded, past the covers' left edge.
-                            x: root.menu-collapsed ? 0px : Edge.row + 4px;
+                            x: root.menu-folded ? 0px : Edge.row + 4px;
                             y: kind.slot * 64px - 4px;
                             animate y { duration: root.pins-folding ? 260ms : 0ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
                             opacity: kind.shown ? 1 : 0;
@@ -15772,7 +15792,7 @@ export component AppWindow inherits Window {
                             property <int> slot: root.pinned-kinds[i].slot;
                             lit: root.nav < 0 && entry.key != "" && entry.key == Now.page && self.slot != pin-drag.from;
                             visible: self.lit;
-                            x: root.menu-collapsed ? SideMenu.snug : 0;
+                            x: root.menu-folded ? SideMenu.snug : 0;
                             y: self.slot * 64px;
                             animate y { duration: root.pins-folding ? 260ms : 0ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
                             width: pinned-view.width - 2 * self.x;
@@ -15788,11 +15808,11 @@ export component AppWindow inherits Window {
                             opacity: !self.kind.shown ? 0 : SongDrag.on && SongDrag.pins-known && !self.kind.takes && !self.kind.folder ? 0.35 : 1;
                             animate opacity { duration: root.pins-folding || self.kind.shown ? 180ms : 0ms; }
                             visible: self.opacity > 0;
-                            x: root.menu-collapsed ? SideMenu.snug : 0;
+                            x: root.menu-folded ? SideMenu.snug : 0;
                             animate x { duration: 240ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
                             width: pinned-view.width - 2 * self.x;
                             item: entry;
-                            collapsed: root.menu-collapsed;
+                            collapsed: root.menu-folded;
                             lifted: self.kind.shown && self.kind.slot == pin-drag.from;
                             target: self.kind.shown && self.kind.slot == pin-drag.into;
                             begin => { pin-drag.begin(); }
@@ -15846,7 +15866,7 @@ export component AppWindow inherits Window {
         }
         // Quick access's thumb, on the sidebar's edge as every panel's is,
         // not in from it by the menu's padding.
-        if !root.menu-collapsed: ScrollThumb {
+        if !root.menu-folded: ScrollThumb {
             x: parent.width - self.width;
             y: pinned-view.absolute-position.y - parent.absolute-position.y;
             height: pinned-view.height;
@@ -15858,15 +15878,21 @@ export component AppWindow inherits Window {
         // Folds the menu down to its icons, or opens it out again: at the
         // bottom, to the right while open and centred while folded.
         IconButton {
-            x: root.menu-collapsed ? (parent.width - self.width) / 2 : parent.width - self.width - 12px;
+            x: root.menu-folded ? (parent.width - self.width) / 2 : parent.width - self.width - 12px;
             y: parent.height - self.height - 12px;
-            shape: root.menu-collapsed ? Shapes.open-left : Shapes.fold-left;
+            shape: root.menu-folded ? Shapes.open-left : Shapes.fold-left;
             cut-out: true;
             tone: IconTone.idle;
-            tip: root.menu-collapsed ? "Expand menu" : "Collapse menu";
+            tip: root.menu-folded ? "Expand menu" : "Collapse menu";
             clicked => {
-                root.menu-collapsed = !root.menu-collapsed;
-                root.menu-collapsed-changed(root.menu-collapsed);
+                if root.menu-squeezed {
+                    // Only the panel leaving makes room for it.
+                    if root.panel != 3 { root.show-panel(3); }
+                    if root.panel == 3 { root.show-panel(3); }
+                } else {
+                    root.menu-collapsed = !root.menu-collapsed;
+                    root.menu-collapsed-changed(root.menu-collapsed);
+                }
             }
         }
     }
@@ -15995,7 +16021,7 @@ export component AppWindow inherits Window {
                         height: parent.height;
                         content-height: sync-column.preferred-height;
                         sync-column := VerticalLayout {
-                            padding-left: 16px;
+                            padding-left: Edge.page;
                             padding-right: 22px;
                             padding-bottom: 24px;
                             spacing: 12px;
@@ -16192,6 +16218,7 @@ export component AppWindow inherits Window {
                                 }
                                 if row.kind == 1: SongRow {
                                     x: Edge.page - Edge.row;
+                                    y: 0;
                                     // The list's own songs, in the Compact view.
                                     dense: root.list-dense && (row.style == 1 || row.style == 2);
                                     // Edit order: songs step aside to open the
@@ -16423,6 +16450,7 @@ export component AppWindow inherits Window {
                                 }
                                 if row.kind == 20 && root.compact: ArtistSide {
                                     x: Edge.page;
+                                    width: min(ArtistColumn.width, parent.width - 2 * Edge.page);
                                     y: 16px;
                                     data: root.artist-aside;
                                     picture: root.header.art;
@@ -22242,7 +22270,7 @@ export component AppWindow inherits Window {
 
     // The side menu's right edge: dragged, it widens or narrows the menu.
     // Not while the editor covers it full screen.
-    if !root.menu-collapsed && root.full-t <= 0: EdgeHandle {
+    if !root.menu-folded && root.full-t <= 0: EdgeHandle {
         x: root.side + root.gap - 3px;
         y: root.top-bar;
         width: root.gap + 6px;
