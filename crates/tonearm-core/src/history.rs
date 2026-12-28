@@ -22,8 +22,9 @@ const LIMIT: usize = 1500;
 const FILE: &str = "history";
 
 /// Kind labels and play counts YouTube Music mixes into subtitles.
-const LABELS: [&str; 9] = [
+const LABELS: [&str; 10] = [
     "Song", "Video", "Single", "Album", "EP", "Playlist", "Episode", "Podcast", "Profile",
+    "Mixed playlist",
 ];
 const COUNTS: [&str; 6] = [" views", " plays", " likes", " audience", " subscribers", " songs"];
 
@@ -325,7 +326,8 @@ impl History {
         let latest = now >= entry.at;
         bump(&mut entry.score, &mut entry.at, weight, now);
         let artist = fold(&artist_of(item));
-        if !artist.is_empty() {
+        // Who made a playlist isn't an artist listened to.
+        if !artist.is_empty() && item.kind != Kind::Playlist {
             let (score, at) = self.artists.entry(artist).or_insert((0.0, now));
             bump(score, at, weight, now);
         }
@@ -486,6 +488,8 @@ impl History {
         let mut artists: Vec<(&String, f64)> = self
             .artists
             .iter()
+            // Counted from playlists by earlier versions.
+            .filter(|(name, _)| !matches!(name.as_str(), "mixed playlist" | "youtube music"))
             .map(|(name, (score, at))| (name, decayed(*score, *at, now)))
             .collect();
         artists.sort_by(|a, b| b.1.total_cmp(&a.1));
@@ -724,6 +728,18 @@ mod tests {
     #[test]
     fn artist_skips_labels_and_counts() {
         assert_eq!(artist_of(&song("a", "One", "Daft Punk")), "Daft Punk");
+    }
+
+    #[test]
+    fn a_playlist_adds_no_artist() {
+        let mut history = History::default();
+        for (id, line) in [("VLa", "Mixed playlist • YouTube Music • 40 songs"), ("VLb", "Playlist • Sam")] {
+            let list = Item { kind: Kind::Playlist, title: id.into(), subtitle: line.into(), browse_id: Some(id.into()), ..Item::default() };
+            history.record(&list, 0.5);
+        }
+        assert!(history.top_artists(5).is_empty());
+        history.record(&song("a", "One", "Daft Punk"), 1.0);
+        assert_eq!(history.top_artist_names(5), ["Daft Punk"]);
     }
 
     fn album(id: &str) -> Item {

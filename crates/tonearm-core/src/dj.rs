@@ -1783,6 +1783,9 @@ pub fn mixed_subtitle(item: &crate::innertube::model::Item) -> Option<String> {
         return None;
     }
     let line = item.subtitle.trim();
+    if line.starts_with("Mixed playlist") {
+        return Some(line.to_string());
+    }
     Some(match line.strip_prefix("Playlist") {
         Some(rest) => format!("Mixed playlist{rest}"),
         None if line.is_empty() => "Mixed playlist".to_string(),
