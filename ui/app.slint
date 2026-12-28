@@ -16766,11 +16766,11 @@ export component AppWindow inherits Window {
                         : root.hero-bottom - page-list.absolute-position.y;
                     // As Spotify does it: the bar at the top darkens bit by bit
                     // as the hero scrolls away. The page's name and play button
-                    // come in once the hero's own play button passes under it,
+                    // come in once the hero's own play button is all under it,
                     // and the column titles stick when they reach it.
                     property <float> bar-t: max(0, min(1, 1 - (self.hero-left - Hero.bar) / max(1px, root.hero-height + 12px - Hero.bar)));
                     property <bool> named: root.header.slim
-                        || self.hero-left < Hero.bar + 12px + Hero.chips(root.header) + Edge.page + Hero.disc;
+                        || self.hero-left < Hero.bar + 12px + Hero.chips(root.header) + Edge.page;
                     property <bool> stuck: self.hero-left < Hero.bar;
                     property <int> columns: root.rows.length > 1 && root.rows[1].kind == 6 ? root.rows[1].style : 0;
                     if root.header.kind != 0 && page-box.bar-t > 0: Rectangle {
