@@ -155,6 +155,9 @@ pub struct Shelf {
     /// Its rows carry their rank before the art: Explore's top songs, or a
     /// chart's songs.
     pub ranked: bool,
+    /// Only stands in for one on its way (`Blank`).
+    #[uniffi(default = false)]
+    pub blank: bool,
 }
 
 /// The top of an album, artist or playlist page.
@@ -416,7 +419,72 @@ pub(crate) fn shelf(s: &model::Shelf) -> Shelf {
         ranked: !s.carousel
             && (tonearm_core::explore::is_chart(s)
                 || s.items.iter().any(|i| i.trend != model::Trend::None)),
+        blank: false,
     }
+}
+
+/// The kinds of page there is something to stand in for (the core's `bones`).
+#[derive(uniffi::Enum, Clone, Copy, PartialEq, Debug)]
+pub enum Blank {
+    Shelves,
+    Explore,
+    Search,
+    /// One kind of search result.
+    SearchTab,
+    Artist,
+    Album,
+    Playlist,
+    /// A Spotify playlist, which has only play and shuffle.
+    Spotify,
+}
+
+/// What stands in for a page while it loads: one of the same shape, made up,
+/// which the app draws as blanks with the parts that draw the real one.
+#[uniffi::export]
+pub fn blank_page(kind: Blank, signed_in: bool) -> Page {
+    use tonearm_core::bones::{self, Of};
+    let made_up = bones::page(match kind {
+        Blank::Shelves => Of::Shelves,
+        Blank::Explore => Of::Explore,
+        Blank::Search => Of::Search { all: true },
+        Blank::SearchTab => Of::Search { all: false },
+        Blank::Artist => Of::Artist,
+        Blank::Album => Of::Album,
+        Blank::Playlist | Blank::Spotify => Of::Playlist,
+    });
+    let mut page = page(&made_up);
+    for shelf in &mut page.shelves {
+        shelf.blank = true;
+        // A chart's numbers leave room for its marks.
+        for item in shelf.items.iter_mut().filter(|_| shelf.ranked && kind == Blank::Explore) {
+            item.trend = Trend::Same;
+        }
+    }
+    if let Some(header) = &mut page.header {
+        match kind {
+            Blank::Artist => {
+                header.label = "Artist".into();
+                header.about = "Who they are and what they are known for, in the few lines there are to say it before it is cut short at the third of them.".into();
+                header.channel_id = signed_in.then(String::new);
+                header.followed = signed_in.then_some(false);
+            }
+            Blank::Album => header.label = "Album".into(),
+            _ => {}
+        }
+        if kind != Blank::Artist {
+            header.byline = "Whose it is".into();
+        }
+        if kind == Blank::Spotify || !signed_in {
+            header.saved = None;
+        }
+    }
+    page
+}
+
+/// A made up song or card, for a list of the app's own on its way.
+#[uniffi::export]
+pub fn blank_item(seed: u32) -> Item {
+    item(&tonearm_core::bones::item(seed as usize))
 }
 
 pub fn page(p: &model::Page) -> Page {

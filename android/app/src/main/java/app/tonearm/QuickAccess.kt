@@ -188,10 +188,7 @@ fun QuickAccessShelf(core: Core, actions: Actions) {
     ) {
         Column(Modifier.fillMaxWidth()) {
             // As every shelf's title (`shelf` in Ui.kt).
-            Title(
-                "Quick access", size = 20.sp, weight = FontWeight.Bold,
-                modifier = Modifier.padding(start = 16.dp, end = 8.dp, top = 22.dp, bottom = 10.dp),
-            )
+            QuickAccessTitle()
             HorizontalPager(
                 pager,
                 contentPadding = PaddingValues(horizontal = 16.dp),
@@ -272,12 +269,12 @@ fun QuickAccessShelf(core: Core, actions: Actions) {
             }
             if (pages > 1) {
                 Row(
-                    Modifier.fillMaxWidth().padding(top = 12.dp),
+                    Modifier.fillMaxWidth().padding(top = dotsGap),
                     horizontalArrangement = Arrangement.Center,
                 ) {
                     repeat(pages) { i ->
                         Box(
-                            Modifier.padding(horizontal = 4.dp).size(6.dp).clip(CircleShape)
+                            Modifier.padding(horizontal = 4.dp).size(dotSize).clip(CircleShape)
                                 .background(if (i == pager.currentPage) Tonearm.text else Tonearm.faint),
                         )
                     }
@@ -610,15 +607,23 @@ private fun FolderCard(folder: QuickFolder, modifier: Modifier, onOpen: () -> Un
     }
 }
 
+private val dotsGap = 12.dp
+private val dotSize = 6.dp
+
+/** As every shelf's title (`shelf` in Ui.kt), but there from the start, so it
+ *  never fades in. */
+@Composable
+private fun QuickAccessTitle() = Text(
+    "Quick access", Modifier.padding(start = 16.dp, end = 8.dp, top = 22.dp, bottom = 10.dp),
+    color = Tonearm.text, fontFamily = Tonearm.font, fontWeight = FontWeight.Bold, fontSize = 20.sp, lineHeight = 25.sp, maxLines = 1,
+)
+
 /** Quick access while its tiles are first read: its title, and three rows
  *  of three square bones in the tiles' places, the same size and spacing. */
 @Composable
 private fun QuickAccessSkeleton() {
     Column(Modifier.fillMaxWidth()) {
-        Title(
-            "Quick access", size = 20.sp, weight = FontWeight.Bold,
-            modifier = Modifier.padding(start = 16.dp, end = 8.dp, top = 22.dp, bottom = 10.dp),
-        )
+        QuickAccessTitle()
         Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             repeat(3) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -626,6 +631,8 @@ private fun QuickAccessSkeleton() {
                 }
             }
         }
+        // The page dots' room, as there is nearly always more than a page.
+        Spacer(Modifier.height(dotsGap + dotSize))
     }
 }
 
@@ -660,15 +667,7 @@ private fun QuickCard(
                 onLongClick = if (held) null else ({ actions.menu(item) }),
             ),
     ) {
-        // A bone sweeps where the cover is coming, as on every other cover
-        // (`Art`), stopping after a while if it never comes.
         val model = item.thumb.ifEmpty { null }
-        var loading by remember(model) { mutableStateOf(model != null) }
-        LaunchedEffect(model) {
-            kotlinx.coroutines.delay(8000)
-            loading = false
-        }
-        if (loading) Bone(Modifier.matchParentSize(), androidx.compose.ui.graphics.RectangleShape)
         val context = androidx.compose.ui.platform.LocalContext.current
         // A round's pixels are read for its edge colour, which a bitmap
         // kept on the graphics card can't give.
@@ -678,9 +677,6 @@ private fun QuickCard(
             }.build()
         }
         Picture(request, Modifier.fillMaxSize().then(if (round) Modifier.clip(CircleShape) else Modifier)) {
-            if (it is coil3.compose.AsyncImagePainter.State.Success || it is coil3.compose.AsyncImagePainter.State.Error) {
-                loading = false
-            }
             if (round && it is coil3.compose.AsyncImagePainter.State.Success) {
                 rim = rimColour(it.result.image)
             }

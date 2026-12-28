@@ -69,6 +69,7 @@ fun SwapSongSheet(offer: PartySwapOffer, core: Core, onToast: (String) -> Unit, 
             Field(query, { query = it }, "Find a song")
         }
         SheetLine()
+        ArrivesAfter(query.isNotBlank() && found == null)
         LazyColumn(Modifier.fillMaxWidth().height(pickHeight()), contentPadding = PaddingValues(vertical = 6.dp)) {
             val songs = found
             when {
@@ -77,7 +78,7 @@ fun SwapSongSheet(offer: PartySwapOffer, core: Core, onToast: (String) -> Unit, 
                     songs("Played lately", offer.lately, onPick)
                     if (offer.others.isEmpty() && offer.lately.isEmpty()) note("Search for any song on YouTube Music.")
                 }
-                songs == null -> items(6) { SkeletonRow(it, Modifier.padding(horizontal = 12.dp)) }
+                songs == null -> items(6) { Bones { SongPick(uniffi.tonearm_android.blankItem(it.toUInt())) {} } }
                 songs.isEmpty() -> note(failure ?: "No songs found")
                 else -> songs("", songs, onPick)
             }
@@ -90,13 +91,14 @@ private fun LazyListScope.note(text: String) = item { Dim(text, 14.sp, lines = 3
 private fun LazyListScope.songs(heading: String, songs: List<Item>, onPick: (Item) -> Unit) {
     if (songs.isEmpty()) return
     if (heading.isNotEmpty()) item { Title(heading, weight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)) }
-    items(songs) { song ->
-        ArtRow(
-            song.title,
-            song.line(),
-            art = { Art(song.thumb, 44.dp) },
-            modifier = Modifier.padding(horizontal = 8.dp).clip(Tonearm.rowShape).clickable { onPick(song) }
-                .height(60.dp).padding(horizontal = 12.dp),
-        )
-    }
+    items(songs) { song -> SongPick(song) { onPick(song) } }
 }
+
+@Composable
+private fun SongPick(song: Item, onClick: () -> Unit) = ArtRow(
+    song.title,
+    song.line(),
+    art = { Art(song.thumb, 44.dp) },
+    modifier = Modifier.padding(horizontal = 8.dp).clip(Tonearm.rowShape).clickable(onClick = onClick)
+        .height(60.dp).padding(horizontal = 12.dp),
+)

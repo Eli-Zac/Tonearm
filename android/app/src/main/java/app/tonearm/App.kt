@@ -65,6 +65,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import uniffi.tonearm_android.Blank
 import uniffi.tonearm_android.CastState
 import uniffi.tonearm_android.Item
 import uniffi.tonearm_android.CollabInvite
@@ -609,6 +610,7 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
             runPlay(waits = waits) { core.playWatch(item) }
         }
         override fun menu(item: Item) {
+            if (item.videoId == null && item.browseId == null && item.playlistId == null) return
             // On the library or one of its lists, artists are followed.
             val top = stacks.getValue(tab).lastOrNull()
             val inLibrary = if (top != null) isLibraryPage(top.id) else tab == Tab.Library
@@ -618,6 +620,10 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
                 (item.browseId == top.id || "MPLA${item.browseId}" == top.id)
             menuItem = MenuRequest(item, inLibrary, onPage)
         }
+        override fun cardMenu(item: Item) {
+            menu(item)
+            menuItem = menuItem?.copy(onCard = true)
+        }
         override fun pageMenu(item: Item, followed: Boolean) {
             menu(item)
             // The core offers Unfollow where artists are followed, as it
@@ -626,6 +632,7 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
             // when the page was opened by another of the artist's ids.
             menuItem = menuItem?.copy(inLibrary = followed, onPage = true)
         }
+        override val signedIn: Boolean get() = core.signedIn()
         override val playing: String? get() = playingRef.value
         override val playingNow: Boolean get() = nowRef.value?.playing == true
         override fun togglePlay() {
@@ -1609,13 +1616,18 @@ fun HomeScreen(core: Core, actions: Actions, buttons: @Composable RowScope.() ->
     }
     PageView(
         topWhileLoading = true,
-        skeleton = if (chip == null) PageSkeleton.Home else PageSkeleton.Shelves,
-        key = chip ?: "home${DjFresh.round.takeIf { it > 0 } ?: ""}",
+        key = chip ?: "home",
+        round = if (chip == null) DjFresh.round else 0,
+        standIn = if (chip == null) core::blankHome else null,
         underStatusBar = true,
-        load = {
+        load = { soFar ->
             homeFailed = false
             withContext(Dispatchers.IO) {
-                chip?.let { (id, params) -> core.browse(id, params) } ?: runCatching { core.homePage() }.onFailure { homeFailed = true }.getOrThrow().also { page ->
+                chip?.let { (id, params) -> core.browse(id, params) } ?: runCatching {
+                    core.homePage(object : uniffi.tonearm_android.HomeSoFar {
+                        override fun page(page: uniffi.tonearm_android.Page) = soFar(page)
+                    })
+                }.onFailure { homeFailed = true }.getOrThrow().also { page ->
                     // Home brought new picks for Quick access: read it again.
                     if (core.takeQuickAccessChange()) QuickAccess.changed()
                     djWaiting = page.shelves.any { s -> s.items.any { it.browseId == DJ_MAKING && it.subtitle == DJ_MAKING_NOW } }
@@ -1633,10 +1645,10 @@ fun HomeScreen(core: Core, actions: Actions, buttons: @Composable RowScope.() ->
         pinned = { page ->
                 // Settings beside the title, as the desktop's menu has it.
                 TabHeading("Home", leading = if (Season.christmas) ({ ChristmasLogo() }) else null, trailing = buttons)
-                val chips = page?.chips ?: lastChips
+                val coming = page == null || page.shelves.any { it.blank }
+                val chips = page?.chips?.takeIf { it.isNotEmpty() || !coming } ?: lastChips
                 if (page != null && page.chips.isNotEmpty()) SideEffect { lastChips = page.chips }
-                // None yet at all: their bones, as the desktop's Home.
-                if (page == null && chips.isEmpty() && !homeFailed) ChipsSkeleton()
+                if (coming && chips.isEmpty() && !homeFailed) BlankChips()
                 if (chips.isNotEmpty()) {
                     LazyRow(
                         state = chipsScroll,
@@ -1677,7 +1689,7 @@ fun ExploreScreen(core: Core, actions: Actions, buttons: @Composable RowScope.()
     PageView(
         key = "explore",
         underStatusBar = true,
-        skeleton = PageSkeleton.Explore,
+        blank = Blank.EXPLORE,
         load = { withContext(Dispatchers.IO) { core.explore() } },
         more = { token -> withContext(Dispatchers.IO) { core.more(token) } },
         actions = actions,
@@ -1889,7 +1901,7 @@ fun SearchScreen(core: Core, actions: Actions, onSearched: (String?) -> Unit = {
                 load = { withContext(Dispatchers.IO) { core.searchTab(words.orEmpty(), tab.toUInt()) } },
                 more = { token -> withContext(Dispatchers.IO) { core.searchMore(token) } },
                 actions = tapped,
-                skeleton = PageSkeleton.Rows,
+                blank = if (tab == 0) Blank.SEARCH else Blank.SEARCH_TAB,
                 empty = "No results for “${words.orEmpty()}”",
             )
         }
@@ -2007,11 +2019,12 @@ fun CrossMark(modifier: Modifier, color: Color) {
 internal const val PERSON = "artist-named:"
 
 /** The skeleton that fits a page, from what its id says it is. */
-private fun skeletonOf(id: String) = when {
-    id.startsWith("UC") || id.startsWith("MPLAUC") || id.startsWith(PERSON) || id.startsWith("spotify:artist:") -> PageSkeleton.Artist
-    id.startsWith("spotify:album:") || id.startsWith("MPREb") || id.startsWith("VL") || id.startsWith("OLAK") || id.startsWith("upcoming:") || id.startsWith("tonearm:liked-by:") -> PageSkeleton.Detail
-    id.startsWith("spotify:") -> PageSkeleton.Spotify
-    else -> PageSkeleton.Shelves
+private fun blankOf(id: String) = when {
+    id.startsWith("UC") || id.startsWith("MPLAUC") || id.startsWith(PERSON) || id.startsWith("spotify:artist:") -> Blank.ARTIST
+    id.startsWith("spotify:album:") || id.startsWith("MPREb") || id.startsWith("OLAK") || id.startsWith("upcoming:") -> Blank.ALBUM
+    id.startsWith("VL") || id.startsWith("tonearm:liked-by:") -> Blank.PLAYLIST
+    id.startsWith("spotify:") -> Blank.SPOTIFY
+    else -> Blank.SHELVES
 }
 
 /** An album, artist or playlist, with a back arrow over it. A person known
@@ -2052,12 +2065,12 @@ fun PageScreen(route: Route, core: Core, actions: Actions, libraryEpoch: Int, on
             actions = actions,
             pageId = pageId,
             pageParams = route.params,
-            // What kind of page it is shows in its id, so the skeleton fits
+            // What kind of page it is shows in its id, so its blanks fit
             // before anything has loaded; the rest keep their title up.
-            skeleton = skeletonOf(route.id),
+            blank = blankOf(route.id),
             // A page with art draws its title over the art once it is
             // there, so no title goes above it while it loads.
-            topWhileLoading = skeletonOf(route.id) == PageSkeleton.Shelves,
+            topWhileLoading = blankOf(route.id) == Blank.SHELVES,
             top = { page ->
                 // Pages without a header (a mood, a genre, "Show all") get
                 // a title beside the back button, as Settings' pages: on

@@ -255,6 +255,7 @@ fun DownloadsScreen(core: Core, actions: Actions, onOpenSettings: (String) -> Un
     Box(Modifier.fillMaxSize()) {
         val list = songs
         val listState = rememberLazyListState()
+        ArrivesAfter(list == null)
         LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(bottom = 24.dp + LocalUnderPlayer.current)) {
             item(contentType = "header") {
                 Column(Modifier.fillMaxWidth().statusBarsPadding().padding(top = 56.dp)) {
@@ -291,7 +292,7 @@ fun DownloadsScreen(core: Core, actions: Actions, onOpenSettings: (String) -> Un
                 SectionHeader("Songs", onShowAll = null)
             }
             when {
-                list == null -> items(6) { RowSkeleton(it) }
+                list == null -> items(6) { BlankRow(it) }
                 list.isEmpty() -> item {
                     Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
                         Dim("Download songs, albums and playlists from their menus or page headers to play them here, even offline.",

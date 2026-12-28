@@ -90,12 +90,29 @@ impl Tonearm {
         out
     }
 
+    /// Home before any of it is here: all blanks.
+    pub fn blank_home(&self) -> pages::Page {
+        home_so_far(&Default::default(), self.client.signed_in(), &self.taste.lock().unwrap())
+    }
+
     /// Home as the phone lays it out: as `home`, less YouTube Music's
     /// "Listen again", which fills Quick access above it instead, as its
-    /// app's Speed dial does.
-    pub fn home_page(&self) -> Result<pages::Page, crate::TonearmError> {
-        let mut page = self.home()?;
-        page.shelves.retain(|s| !tonearm_core::home::in_quick_access(&s.title));
+    /// app's Speed dial does. `so_far` is told of it as its sections come,
+    /// blanks in the place of those still on their way.
+    pub fn home_page(&self, so_far: std::sync::Arc<dyn crate::HomeSoFar>) -> Result<pages::Page, crate::TonearmError> {
+        use tonearm_core::home;
+        let signed_in = self.client.signed_in();
+        let builder = std::sync::Mutex::new(home::Builder::default());
+        home::fetch_each(&self.client, &|part| {
+            let mut builder = builder.lock().unwrap();
+            let mut taste = self.taste.lock().unwrap();
+            builder.take(part, &mut taste);
+            if !builder.done() {
+                so_far.page(home_so_far(&builder, signed_in, &taste));
+            }
+        });
+        let mut page = pages::page(&builder.into_inner().unwrap().page()?);
+        page.shelves.retain(|s| !home::in_quick_access(&s.title));
         Ok(page)
     }
 
@@ -233,4 +250,13 @@ fn first_key(pins: &QuickAccess, row: &quick_access::Row) -> Option<String> {
         quick_access::Row::Folder(name) => *pins.in_folder(name).first()?,
     };
     quick_access::key(&pins.items()[i]).map(str::to_string)
+}
+
+/// Home as far as it is here, less what fills Quick access.
+fn home_so_far(builder: &tonearm_core::home::Builder, signed_in: bool, taste: &tonearm_core::history::History) -> pages::Page {
+    let shelves = builder.so_far(signed_in, taste).into_iter().filter(|(shelf, _)| !tonearm_core::home::in_quick_access(&shelf.title));
+    let shelves = shelves.map(|(shelf, blank)| pages::Shelf { blank, ..pages::shelf(&shelf) }).collect();
+    let here = builder.home().and_then(|home| home.as_ref().ok()).map(pages::page);
+    let page = here.unwrap_or_else(|| pages::page(&Default::default()));
+    pages::Page { shelves, continuation: None, ..page }
 }

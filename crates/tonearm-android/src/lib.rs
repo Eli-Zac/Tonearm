@@ -79,6 +79,12 @@ pub trait ExplicitFound: Send + Sync {
     fn found(&self, video_id: String, explicit: bool);
 }
 
+/// Hears Home as far as it is here, each time a section of it comes.
+#[uniffi::export(with_foreign)]
+pub trait HomeSoFar: Send + Sync {
+    fn page(&self, page: Page);
+}
+
 static EXPLICIT: Mutex<Option<Arc<dyn ExplicitFound>>> = Mutex::new(None);
 
 /// A playlist a song can be saved to, in the Add to playlist sheet.

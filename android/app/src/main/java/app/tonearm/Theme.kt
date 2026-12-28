@@ -105,7 +105,7 @@ fun Icon(
     filled: Boolean = false,
     shadow: Shadow? = null,
 ) {
-    Glyph(glyph, role.size, modifier, tone.color, filled, shadow)
+    Glyph(glyph, role.size, modifier.coming(corner = 6.dp), tone.color, filled, shadow)
 }
 
 /** A glyph drawn as part of a picture, as a placeholder's: sized from the

@@ -585,7 +585,7 @@ private fun SteadyImage(model: String?) {
     val request = remember(model) {
         coil3.request.ImageRequest.Builder(context).data(model).placeholderMemoryCacheKey(shown).build()
     }
-    Picture(request) {
+    Picture(request, steady = true) {
         if (it is coil3.compose.AsyncImagePainter.State.Success) shown = it.result.memoryCacheKey
     }
 }

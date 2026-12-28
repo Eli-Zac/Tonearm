@@ -97,6 +97,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.ui.graphics.StrokeCap
+import uniffi.tonearm_android.Blank
 import uniffi.tonearm_android.DjHeader
 import uniffi.tonearm_android.DownloadStep
 import uniffi.tonearm_android.Episode
@@ -118,6 +119,8 @@ import uniffi.tonearm_android.Trend
 
 /** What a tap on an item does, decided as the desktop does. */
 interface Actions {
+    /** Signed in to YouTube Music. */
+    val signedIn: Boolean get() = false
     /** Opens an album, artist or playlist page. */
     fun open(id: String, params: String?, title: String)
     /** Reads a page without opening it (an artist's whole list of top
@@ -144,6 +147,8 @@ interface Actions {
     fun playWatch(item: Item)
     /** An item's menu, on a long press. */
     fun menu(item: Item)
+    /** The menu of a card with a play button of its own. */
+    fun cardMenu(item: Item) = menu(item)
     /** A song row swiped right: into the queue, after the songs queued
      *  by hand. */
     fun addToQueue(item: Item) {}
@@ -232,6 +237,7 @@ fun Actions.puttingAway(putAway: () -> Unit): Actions {
         override fun playItem(item: Item) { putAway(); actions.playItem(item) }
         override fun playWatch(item: Item) { putAway(); actions.playWatch(item) }
         override fun menu(item: Item) { putAway(); actions.menu(item) }
+        override fun cardMenu(item: Item) { putAway(); actions.cardMenu(item) }
     }
 }
 
@@ -251,13 +257,15 @@ fun Actions.tap(item: Item) {
 
 @Composable
 fun Title(text: String, size: TextUnit = 16.sp, color: Color = Tonearm.text, weight: FontWeight = FontWeight.SemiBold, lines: Int = 1, modifier: Modifier = Modifier) {
-    Text(text, modifier = modifier, color = color, fontFamily = Tonearm.font, fontWeight = weight,
+    val laid = remember { Laid() }
+    Text(text, modifier = modifier.coming(laid), onTextLayout = { laid.text = it }, color = color, fontFamily = Tonearm.font, fontWeight = weight,
         fontSize = size, maxLines = linesFor(lines), overflow = TextOverflow.Ellipsis, lineHeight = size * 1.25f)
 }
 
 @Composable
 fun Dim(text: String, size: TextUnit = 14.sp, lines: Int = 1, modifier: Modifier = Modifier) {
-    Text(text, modifier = modifier, color = Tonearm.dim, fontFamily = Tonearm.font, fontSize = size,
+    val laid = remember { Laid() }
+    Text(text, modifier = modifier.coming(laid), onTextLayout = { laid.text = it }, color = Tonearm.dim, fontFamily = Tonearm.font, fontSize = size,
         maxLines = linesFor(lines), overflow = TextOverflow.Ellipsis, lineHeight = size * 1.3f)
 }
 
@@ -267,43 +275,42 @@ fun Dim(text: String, size: TextUnit = 14.sp, lines: Int = 1, modifier: Modifier
 private fun linesFor(lines: Int): Int =
     if (lines < 3) lines else kotlin.math.ceil(lines * LocalDensity.current.fontScale.coerceAtLeast(1f)).toInt()
 
-/** A picture that fills its box. One that couldn't come loads again once the
- *  phone is back online. */
+/** A picture that fills its box: a bone until it is here, then it fades in.
+ *  One that couldn't come is a note on a tile, and loads again once the phone
+ *  is back online. [steady]: without the bone and the fade, over another. */
 @Composable
-fun Picture(model: Any?, modifier: Modifier = Modifier.fillMaxSize(), onState: (coil3.compose.AsyncImagePainter.State) -> Unit = {}) {
+fun Picture(model: Any?, modifier: Modifier = Modifier.fillMaxSize(), steady: Boolean = false, onState: (coil3.compose.AsyncImagePainter.State) -> Unit = {}) {
     var failed by remember(model) { mutableStateOf(false) }
     var attempt by remember(model) { mutableIntStateOf(0) }
-    RetryOnline(failed) { failed = false; attempt++ }
+    val here = remember(model) { booleanArrayOf(model == null) }
+    val come = remember(model) { { here[0] } }
+    val again = { failed = false; here[0] = false; attempt++ }
+    RetryOnline(failed) { again() }
+    // Two more tries before the note, a bone until then.
+    val retries = attempt < 2 && Connection.online
+    LaunchedEffect(failed) {
+        if (!failed || !retries) return@LaunchedEffect
+        kotlinx.coroutines.delay(1500L * (attempt + 1))
+        again()
+    }
     key(attempt) {
         AsyncImage(
             model = model,
+            error = if (steady) null else painterResource(R.drawable.no_cover),
+            fallback = null,
             contentDescription = null,
             contentScale = ContentScale.Crop,
-            onState = {
-                failed = model != null && it is coil3.compose.AsyncImagePainter.State.Error
-                onState(it)
-            },
-            modifier = modifier,
+            onSuccess = { failed = false; here[0] = true; onState(it) },
+            onError = { failed = model != null; here[0] = !failed || !retries; onState(it) },
+            modifier = if (steady) modifier else modifier.coming(here = come),
         )
     }
 }
 
 @Composable
 fun Art(url: String?, size: Dp, shape: Shape = Tonearm.artShape(size), modifier: Modifier = Modifier, width: Dp = size) {
-    // A bone sweeps where the cover is coming, as the desktop's
-    // `ArtPending`; one that never comes stops it after a while, so an
-    // idle screen stays idle.
-    val model = url?.ifEmpty { null }
-    var loading by remember(model) { mutableStateOf(model != null) }
-    LaunchedEffect(model) {
-        kotlinx.coroutines.delay(8000)
-        loading = false
-    }
     Box(modifier.size(width, size).clip(shape).background(Tonearm.raised)) {
-        if (loading) Bone(Modifier.matchParentSize(), androidx.compose.ui.graphics.RectangleShape)
-        Picture(model, Modifier.matchParentSize()) {
-            if (it is coil3.compose.AsyncImagePainter.State.Error || it is coil3.compose.AsyncImagePainter.State.Success) loading = false
-        }
+        Picture(url?.ifEmpty { null }, Modifier.matchParentSize())
     }
 }
 
@@ -582,8 +589,7 @@ fun EpisodeRow(item: Item, episode: Episode, actions: Actions, onClick: () -> Un
         }
         if (episode.about.isNotEmpty()) Dim(episode.about, lines = 2, modifier = Modifier.padding(top = 10.dp))
         if (episode.line.isNotEmpty()) {
-            Text(episode.line, color = Tonearm.text, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 4.dp))
+            Title(episode.line, size = 13.sp, weight = FontWeight.Normal, modifier = Modifier.padding(top = 4.dp))
         }
         Row(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Spacer(Modifier.weight(1f))
@@ -721,7 +727,7 @@ fun Rank(rank: Int, trend: Trend, playing: Boolean) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (charted) {
-            Box(Modifier.width(14.dp), contentAlignment = Alignment.CenterStart) {
+            Box(Modifier.width(14.dp).coming(remember { Laid() }), contentAlignment = Alignment.CenterStart) {
                 when (trend) {
                     Trend.UP -> Canvas(Modifier.size(12.dp, 8.dp)) {
                         drawPath(Path().apply {
@@ -737,8 +743,9 @@ fun Rank(rank: Int, trend: Trend, playing: Boolean) {
                 }
             }
         }
+        val laid = remember { Laid(16.dp) }
         Text(
-            rank.toString(), modifier = Modifier.weight(1f), color = if (playing) Tonearm.accent else Tonearm.dim,
+            rank.toString(), modifier = Modifier.weight(1f).coming(laid), onTextLayout = { laid.text = it }, color = if (playing) Tonearm.accent else Tonearm.dim,
             fontFamily = Tonearm.font, fontSize = 16.sp, textAlign = TextAlign.Center, maxLines = 1,
         )
     }
@@ -751,7 +758,7 @@ fun Rank(rank: Int, trend: Trend, playing: Boolean) {
 private fun SongBadge(text: String) {
     val room = if (text.length == 1) Modifier.width(14.dp) else Modifier.padding(horizontal = 4.dp)
     Box(
-        Modifier.padding(end = 6.dp).height(14.dp).clip(Tonearm.tagShape).background(Tonearm.faint).then(room),
+        Modifier.padding(end = 6.dp).height(14.dp).clip(Tonearm.tagShape).coming().background(Tonearm.faint).then(room),
         contentAlignment = Alignment.Center,
     ) {
         Text(text, color = Tonearm.bg, fontFamily = Tonearm.font, fontWeight = FontWeight.Bold, fontSize = 9.sp, lineHeight = 9.sp)
@@ -820,8 +827,9 @@ fun FeatureCard(item: Item, size: Dp, actions: Actions) {
                 if (!song) Icon(Icons.right, role = IconRole.Small, modifier = Modifier.padding(start = 6.dp))
             }
             Spacer(Modifier.height(2.dp))
+            val laid = remember { Laid() }
             Text(
-                item.cardLine, color = Color(0xD9FFFFFF), fontFamily = Tonearm.font, fontSize = 15.sp,
+                item.cardLine, modifier = Modifier.coming(laid), onTextLayout = { laid.text = it }, color = Color(0xD9FFFFFF), fontFamily = Tonearm.font, fontSize = 15.sp,
                 maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 20.sp,
             )
         }
@@ -842,7 +850,7 @@ fun FeatureCard(item: Item, size: Dp, actions: Actions) {
         }
         if (!song) {
             Box(
-                Modifier.align(Alignment.BottomEnd).padding(14.dp).size(48.dp).clip(CircleShape)
+                Modifier.align(Alignment.BottomEnd).padding(14.dp).size(48.dp).clip(CircleShape).coming()
                     .background(Color(0xCC08080A)).clickable { actions.playItem(item) },
                 contentAlignment = Alignment.Center,
             ) {
@@ -861,7 +869,7 @@ fun ItemCard(item: Item, width: Dp, wide: Boolean, actions: Actions) {
             // Tonearm Mixes' card while it makes the mixes has nothing to open yet.
             onClick = { if (item.browseId != DJ_MAKING) actions.tap(item) },
             // Its menu, on a long press, as the desktop's right click.
-            onLongClick = { if (item.browseId != DJ_MAKING) actions.menu(item) },
+            onLongClick = { if (item.browseId != DJ_MAKING) actions.cardMenu(item) },
         ),
     ) {
         Box {
@@ -874,6 +882,7 @@ fun ItemCard(item: Item, width: Dp, wide: Boolean, actions: Actions) {
                         .padding(8.dp)
                         .size(36.dp)
                         .clip(CircleShape)
+                        .coming()
                         .background(Color(0xCC08080A))
                         .clickable {
                             if (isPlayingList(item.browseId, item.playlistId)) actions.togglePlay() else actions.playItem(item)
@@ -1030,7 +1039,7 @@ private const val POPULAR_SONGS = 16
 @Composable
 fun PopularSongs(shelf: Shelf, actions: Actions) {
     val moreId = shelf.moreId
-    var songs by remember(shelf.items) { mutableStateOf(shelf.items.filter { it.videoId != null }) }
+    var songs by remember(shelf.items) { mutableStateOf(shelf.items.filter { it.videoId != null || shelf.blank }) }
     // Asked again back online, when the longer list didn't come.
     LaunchedEffect(moreId, Connection.online) {
         val id = moreId ?: return@LaunchedEffect
@@ -1081,13 +1090,13 @@ fun LazyListScope.shelf(
     // nothing to tap, above the mixes there were.
     val making = shelf.items.firstOrNull { it.browseId == DJ_MAKING }
     if (making != null) {
-        if (shelf.title.isNotEmpty()) item(contentType = "title") { SectionHeader(shelf.title, onShowAll = null) }
+        if (shelf.title.isNotEmpty()) item(contentType = "title") { Bones(shelf.blank) { SectionHeader(shelf.title, onShowAll = null) } }
         val rest = shelf.items.filter { it.browseId != DJ_MAKING }
         // Once they're made, the card shrinks to its strip and the mixes
         // before fade out for today's, in this spot only: Home isn't
         // fetched again.
         item(contentType = "dj-making") {
-            Column {
+            Bones(shelf.blank) { Column {
                 DjMakingCard(making.title, strip = making.subtitle != DJ_MAKING_NOW)
                 AnimatedContent(
                     targetState = DjFresh.done,
@@ -1105,24 +1114,24 @@ fun LazyListScope.shelf(
                         }
                     } else Spacer(Modifier.height(1.dp))
                 }
-            }
+            } }
         }
         return
     }
     if (artist && shelf.title == "Popular" && shelf.layout == ShelfLayout.LIST) {
-        item(contentType = "popular") { PopularSongs(shelf, actions) }
+        item(contentType = "popular") { Bones(shelf.blank) { PopularSongs(shelf, actions) } }
         return
     }
     if (shelf.title.isNotEmpty()) {
         item(contentType = "title") {
             // Rows of songs to play, as "Song mixes": "Play all"
             // plays them in order, as YouTube Music's.
-            val songs = shelf.items.filter { it.videoId != null }
-            SectionHeader(
+            val songs = shelf.items.filter { it.videoId != null || shelf.blank }
+            Bones(shelf.blank) { SectionHeader(
                 shelf.title,
                 onShowAll = shelf.moreId?.let { id -> { actions.open(id, shelf.moreParams, shelf.title) } },
                 onPlayAll = if (shelf.layout == ShelfLayout.GRID && songs.isNotEmpty()) ({ actions.playList(songs, 0, all = true) }) else null,
-            )
+            ) }
         }
     }
     when (shelf.layout) {
@@ -1130,14 +1139,14 @@ fun LazyListScope.shelf(
         ShelfLayout.LIST if shelf.title == "Top result" && shelf.items.size == 1 -> item(contentType = "top") {
             val item = shelf.items[0]
             val playing = item.videoId != null && item.videoId == actions.playing
-            TopResultCard(
+            Bones(shelf.blank) { TopResultCard(
                 item,
                 playing = playing,
                 onClick = { if (item.videoId != null) actions.playList(shelf.items, 0) else actions.tap(item) },
                 onPlay = { if (playing) actions.togglePlay() else actions.playItem(item) },
                 onMenu = { actions.menu(item) },
                 running = playing && actions.playingNow,
-            )
+            ) }
         }
         ShelfLayout.LIST -> {
           // Any list with people on its songs (a collaborative playlist, a
@@ -1149,7 +1158,7 @@ fun LazyListScope.shelf(
             // the row's own background hides the line drawn above it.
             val prev = shelf.items.getOrNull(i - 1)?.videoId
             val joinAbove = mixing && item.videoId != null && prev != null
-            Column(
+            Bones(shelf.blank) { Column(
                 Modifier.drawWithContent {
                     drawContent()
                     if (joinAbove) {
@@ -1220,19 +1229,20 @@ fun LazyListScope.shelf(
                         }
                     }
                 }
-            }
+            } }
           }
         }
         // Pages to open and nothing to show for them, such as Explore's
         // "New releases", "Charts" and "Moods & genres": buttons, not
         // empty cards.
-        ShelfLayout.CARDS if shelf.items.all { it.thumb.isEmpty() && it.videoId == null } -> item(contentType = "buttons") {
-            LazyRow(
+        // (A blank's cards have no art either, but a line under them.)
+        ShelfLayout.CARDS if shelf.items.all { it.thumb.isEmpty() && it.videoId == null && !(shelf.blank && it.subtitle.isNotEmpty()) } -> item(contentType = "buttons") {
+            Bones(shelf.blank) { LazyRow(
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 items(shelf.items) { item -> Chip(item.title) { actions.tap(item) } }
-            }
+            } }
         }
         // Two a row (one for videos), down the page.
         // Songs in pages of four, on a page of their own: one long list.
@@ -1248,15 +1258,15 @@ fun LazyListScope.shelf(
         ShelfLayout.WIDE if wrap -> wrappedCards(shelf, actions)
         ShelfLayout.CARDS, ShelfLayout.WIDE -> item(contentType = "cards") {
             val wide = shelf.layout == ShelfLayout.WIDE
-            LazyRow(
+            Bones(shelf.blank) { LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 items(shelf.items) { ItemCard(it, if (wide) 260.dp else 150.dp, wide, actions) }
-            }
+            } }
         }
         ShelfLayout.GRID -> item(contentType = "grid") {
-            SongPages(shelf.items, actions) { actions.tap(it) }
+            Bones(shelf.blank) { SongPages(shelf.items, actions) { actions.tap(it) } }
         }
         ShelfLayout.FEATURE -> item(contentType = "feature") {
             // Big cards one after the other, the next peeking in, as
@@ -1264,7 +1274,7 @@ fun LazyListScope.shelf(
             // several at once on a hard one, as SongPages' columns.
             val state = rememberPagerState { shelf.items.size }
             val card = LocalConfiguration.current.screenWidthDp.dp - 56.dp
-            HorizontalPager(
+            Bones(shelf.blank) { HorizontalPager(
                 state = state,
                 pageSize = PageSize.Fixed(card),
                 // Room after the last card, so it settles at the left too.
@@ -1272,7 +1282,7 @@ fun LazyListScope.shelf(
                 pageSpacing = 12.dp,
                 verticalAlignment = Alignment.Top,
                 flingBehavior = PagerDefaults.flingBehavior(state, pagerSnapDistance = PagerSnapDistance.atMost(1)),
-            ) { page -> FeatureCard(shelf.items[page], card, actions) }
+            ) { page -> FeatureCard(shelf.items[page], card, actions) } }
         }
     }
 }
@@ -1680,7 +1690,7 @@ fun PageHeader(
         // or an album or playlist's square cover, whole.
         // An album's moving cover, where Apple Music has one and Settings
         // allows it, plays over the still once its first frame is drawn.
-        val album = !header.banner && header.label in ALBUM_LABELS
+        val album = !header.banner && header.label in ALBUM_LABELS && !LocalBones.current
         var motion by remember(header.title, header.byline) { mutableStateOf<String?>(null) }
         if (album) {
             LaunchedEffect(header.title, header.byline) {
@@ -1781,7 +1791,8 @@ fun PageHeader(
                 // playlist's songs, kept up to date from then on.
                 // Once it is, a tap offers to delete them again; with some
                 // missing and none on their way, it fetches those.
-                if (!header.banner && spotify == null) {
+                if (!header.banner && spotify == null && LocalBones.current) HeroIcon(Icons.download) {}
+                else if (!header.banner && spotify == null) {
                     val downloads = LocalDownloads.current
                     var removing by remember { mutableStateOf(false) }
                     val kept = pageId?.takeIf { it in downloads.lists }
@@ -1962,7 +1973,7 @@ private fun MixButton(mixing: Boolean, onClick: () -> Unit) {
         ),
         contentAlignment = Alignment.Center,
     ) {
-        MixedMark(Modifier.semantics { contentDescription = if (mixing) "Mix mode on" else "Mix mode off" }, IconRole.Page, tone = if (mixing) IconTone.On else IconTone.Idle, sliders = true)
+        MixedMark(Modifier.coming(corner = 6.dp).semantics { contentDescription = if (mixing) "Mix mode on" else "Mix mode off" }, IconRole.Page, tone = if (mixing) IconTone.On else IconTone.Idle, sliders = true)
     }
 }
 
@@ -2117,21 +2128,7 @@ fun headerRatio(banner: Boolean): Float {
 @Composable
 fun HeaderArt(url: String, banner: Boolean, motion: String? = null, over: @Composable BoxScope.() -> Unit = {}) {
     Box(Modifier.fillMaxWidth().aspectRatio(headerRatio(banner))) {
-        var loaded by remember(url) { mutableStateOf(false) }
-        var failed by remember(url) { mutableStateOf(false) }
-        var attempt by remember(url) { mutableIntStateOf(0) }
-        RetryOnline(failed) { failed = false; attempt++ }
-        if (!loaded && !failed) Bone(Modifier.fillMaxSize(), RectangleShape)
-        key(attempt) {
-            AsyncImage(
-                model = url.ifEmpty { null },
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                onSuccess = { loaded = true },
-                onError = { failed = true },
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
+        Picture(url.ifEmpty { null })
         // The moving cover, faded in over the still once it draws.
         motion?.let { MotionCover(it, Modifier.fillMaxSize()) }
         // A square cover keeps more of itself clear before the fade.
@@ -2378,7 +2375,7 @@ fun TopResultCard(
     ) {
         // The cover, blurred and dimmed, as a wash behind the card.
         if (item.thumb.isNotEmpty()) {
-            Picture(item.thumb, Modifier.matchParentSize().blur(40.dp).graphicsLayer { alpha = 0.55f })
+            Picture(item.thumb.ifEmpty { null }, Modifier.matchParentSize().blur(40.dp).graphicsLayer { alpha = 0.55f })
             Box(
                 Modifier.matchParentSize().background(
                     Brush.horizontalGradient(0f to Color(0x66000000), 1f to Color(0xB3000000)),
@@ -2410,7 +2407,7 @@ fun TopResultCard(
                 ) {
                     PlayingBars(running)
                 }
-            } else if (item.videoId != null || item.playlistId != null || item.browseId != null) {
+            } else if (item.videoId != null || item.playlistId != null || item.browseId != null || LocalBones.current) {
                 Box(Modifier.padding(start = 10.dp)) {
                     RoundButton(Icons.play, accent = true, size = 48.dp, onClick = onPlay)
                 }
@@ -2422,7 +2419,7 @@ fun TopResultCard(
 @Composable
 fun RoundButton(glyph: String, accent: Boolean = false, size: Dp = 52.dp, onClick: () -> Unit) {
     Box(
-        Modifier.size(size).clip(CircleShape)
+        Modifier.size(size).clip(CircleShape).coming()
             .background(if (accent) Tonearm.accent else Tonearm.text)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
@@ -2440,7 +2437,7 @@ fun RoundButton(glyph: String, accent: Boolean = false, size: Dp = 52.dp, onClic
 @Composable
 fun PlayDisc(mixed: Boolean, size: Dp = 56.dp, face: Int = 0, onClick: () -> Unit) {
     val level by animateFloatAsState(if (mixed) 1f else 0f, tween(300, easing = FastOutSlowInEasing), label = "mix")
-    Box(Modifier.size(size), contentAlignment = Alignment.Center) {
+    Box(Modifier.size(size).coming(corner = size / 2), contentAlignment = Alignment.Center) {
         if (level < 0.99f) {
             Box(
                 Modifier.size(size)
@@ -2642,7 +2639,7 @@ fun Chip(label: String, selected: Boolean = false, onClick: () -> Unit) {
     val press = remember { MutableInteractionSource() }
     val pressed by press.collectIsPressedAsState()
     Box(
-        Modifier.height(34.dp).clip(Tonearm.iconShape)
+        Modifier.height(34.dp).clip(Tonearm.iconShape).coming()
             .background(if (selected) Tonearm.text else if (pressed) Color(0x24FFFFFF) else Color(0x14FFFFFF))
             .clickable(interactionSource = press, indication = null, onClick = onClick)
             .padding(horizontal = 14.dp),
@@ -2708,7 +2705,7 @@ fun PillButton(
         )
     }
     val box = modifier.then(if (stacked) Modifier.height(STACKED) else Modifier.heightIn(min = if (small) 30.dp else if (tall) 48.dp else 36.dp))
-        .clip(Tonearm.iconShape).background(background)
+        .clip(Tonearm.iconShape).coming().background(background)
         .clickable(enabled = enabled, interactionSource = press, indication = null, onClick = onClick)
         .padding(horizontal = if (stacked) 4.dp else if (small) 12.dp else 18.dp)
     if (stacked) {
@@ -2847,7 +2844,7 @@ object PageCache {
 fun Page.songs(): List<Item> = shelves.songs()
 
 private fun List<Shelf>.songs(): List<Item> =
-    filter { it.layout == ShelfLayout.LIST }.flatMap { it.items }.filter { it.videoId != null }
+    filter { it.layout == ShelfLayout.LIST }.flatMap { s -> s.items.filter { it.videoId != null || s.blank } }
 
 /**
  * A page of shelves, loaded with `load`, with more shelves loaded as it is
@@ -2856,7 +2853,9 @@ private fun List<Shelf>.songs(): List<Item> =
 @Composable
 fun PageView(
     key: Any,
-    load: suspend () -> Page,
+    /** Can hand over the page as far as it is here while the rest comes, with
+     *  blanks in it (`Shelf.blank`), as Home does. */
+    load: suspend (soFar: (Page) -> Unit) -> Page,
     more: suspend (String) -> Page,
     actions: Actions,
     /** Above the shelves. Given null while the page loads, when
@@ -2864,8 +2863,12 @@ fun PageView(
      *  chips) up then, with only what is under them loading. */
     top: (@Composable (Page?) -> Unit)? = null,
     topWhileLoading: Boolean = false,
-    /** What stands in for the page while it loads, as on the desktop. */
-    skeleton: PageSkeleton = PageSkeleton.Shelves,
+    /** What stands in for the page while it loads (the core's `bones`). */
+    blank: Blank = Blank.SHELVES,
+    /** What stands in while it loads, where `blank` has nothing like it. */
+    standIn: (() -> Page)? = null,
+    /** Loads the page again when it goes up, with the one there staying up. */
+    round: Int = 0,
     /** The id and params the page was opened with, for its own menu. */
     pageId: String? = null,
     pageParams: String? = null,
@@ -2898,12 +2901,12 @@ fun PageView(
     val find = remember(key) { PageFind() }
     if (pinned != null) {
         PinnedHeaderPage(pinnedKey(key), list, header = { pinned(shown) }, behind = behind?.let { b -> { b(shown) } }) {
-            PageViewBody(key, load, more, actions, top, topWhileLoading, skeleton, pageId, pageParams, list, find, { shown = it }) { scrolled = it }
+            PageViewBody(key, load, more, actions, top, topWhileLoading, blank, standIn, round, pageId, pageParams, list, find, { shown = it }) { scrolled = it }
         }
         return
     }
     Box(Modifier.fillMaxSize()) {
-        PageViewBody(key, load, more, actions, top, topWhileLoading, skeleton, pageId, pageParams, list, find, { shown = it }) { scrolled = it }
+        PageViewBody(key, load, more, actions, top, topWhileLoading, blank, standIn, round, pageId, pageParams, list, find, { shown = it }) { scrolled = it }
         if (empty != null && shown?.shelves?.all { it.items.isEmpty() } == true) {
             NoResults(empty, "Check the spelling, or try another tab.")
         }
@@ -2934,12 +2937,14 @@ private fun pinnedKey(key: Any): Any = if (key is Pair<*, *>) "home" else key
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 private fun PageViewBody(
     key: Any,
-    load: suspend () -> Page,
+    load: suspend (soFar: (Page) -> Unit) -> Page,
     more: suspend (String) -> Page,
     actions: Actions,
     top: (@Composable (Page?) -> Unit)?,
     topWhileLoading: Boolean,
-    skeleton: PageSkeleton,
+    blank: Blank,
+    blankPage: (() -> Page)?,
+    round: Int,
     pageId: String?,
     pageParams: String?,
     /** Where the page is scrolled to. */
@@ -2961,12 +2966,29 @@ private fun PageViewBody(
     // Each try to load: Try again, or the phone coming back online, makes
     // another.
     var attempt by remember(key) { mutableIntStateOf(0) }
-    LaunchedEffect(key, attempt) {
-        if (attempt == 0 && kept != null && kept.fresh()) return@LaunchedEffect
+    val firstRound = remember(key) { round }
+    LaunchedEffect(key, attempt, round) {
+        if (attempt == 0 && round == firstRound && kept != null && kept.fresh()) return@LaunchedEffect
+        // Its blanks are up, so what takes their place fades in.
+        val waited = page?.shelves?.any { it.blank } != false
+        var whole = false
         try {
-            page = load().also { PageCache.loaded(key, it) }
+            page = load { soFar ->
+                launch {
+                    // A kept page stays up until the newer one is whole.
+                    if (whole || !waited) return@launch
+                    Arriving.begin()
+                    page = soFar
+                }
+            }.also { PageCache.loaded(key, it) }
+            whole = true
+            if (waited) Arriving.begin()
             error = null
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
+            whole = true
+            if (waited) page = null
             // A kept page stays up when the newer one will not load.
             if (page == null) error = e.message ?: "Couldn't load this page"
         }
@@ -2981,7 +3003,7 @@ private fun PageViewBody(
         }
     }
     // More shelves scrolled into: kept with the page.
-    LaunchedEffect(key, page) { page?.let { PageCache.update(key, it) } }
+    LaunchedEffect(key, page) { page?.takeIf { it.shelves.none { s -> s.blank } }?.let { PageCache.update(key, it) } }
     val shown = page
     SideEffect { onPage(shown) }
     // `state`: one scroll for the page, loading or loaded. The skeleton
@@ -3004,17 +3026,28 @@ private fun PageViewBody(
             }
         }
         shown == null -> Box(Modifier.fillMaxSize()) {
+            val standIn = remember(key, blank) { blankPage?.invoke() ?: uniffi.tonearm_android.blankPage(blank, actions.signedIn) }
             // A list like the page's own, so it can be scrolled through
             // while the page loads.
             LazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(bottom = 24.dp + LocalUnderPlayer.current)) {
                 if (topWhileLoading) item(key = "top") { top?.invoke(null) }
-                item(key = "skeleton") { PageSkeletonView(skeleton, long = true) }
+                standIn.header?.let { h ->
+                    item(key = "header") {
+                        Bones {
+                            PageHeader(h, standIn.songs(), actions, canMix = h.canMix && blank != Blank.SPOTIFY,
+                                pageId = if (blank == Blank.SPOTIFY) "spotify:" else null, pin = remember { PinnedHeader() }, play = {})
+                        }
+                    }
+                }
+                // A playlist's songs have a menu at their end.
+                val list = if (standIn.header?.label == "Playlist") "" else null
+                standIn.shelves.forEach { shelf(it, actions, playlistId = list, artist = blank == Blank.ARTIST) }
             }
             // The buttons' place at the top right (search, Sort by and the
             // menu, and on one of the user's own playlists the pen before
             // the menu), so they come in where something already was.
             val own = pageId != null && OwnPlaylists.has(pageId)
-            if (own || skeleton == PageSkeleton.Detail) {
+            if (own || blank == Blank.ALBUM || blank == Blank.PLAYLIST) {
                 Bone(
                     Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(8.dp)
                         .size(width = if (own) 160.dp else 120.dp, height = 40.dp),
@@ -3131,7 +3164,7 @@ private fun PageViewBody(
                             actions.notify("Saved the new order")
                             ordering = null
                             // The page as YouTube Music has it now.
-                            runCatching { page = load().also { PageCache.loaded(key, it) } }
+                            runCatching { page = load {}.also { PageCache.loaded(key, it) } }
                         } catch (e: kotlinx.coroutines.CancellationException) {
                             throw e
                         } catch (e: Exception) {
@@ -3394,7 +3427,7 @@ private fun PageViewBody(
                     refreshing = true
                     scope.launch {
                         try {
-                            page = load().also { PageCache.loaded(key, it) }
+                            page = load {}.also { PageCache.loaded(key, it) }
                         } catch (e: kotlinx.coroutines.CancellationException) {
                             throw e
                         } catch (e: Exception) {
@@ -3418,6 +3451,8 @@ private fun PageViewBody(
                     )
                 },
             ) {
+            ArrivesAfter(loadingMore)
+            ArrivesAfter(canRecommend && recommended == null)
             val edit = ordering
             // Where the list starts on the screen, for the bar's edge.
             var listTop by remember { mutableFloatStateOf(0f) }
@@ -3484,7 +3519,7 @@ private fun PageViewBody(
                 }
                 // The next shelves on their way: rows of bones, as the
                 // desktop shows under a list still loading.
-                if (loadingMore) items(3) { RowSkeleton(it + 5) }
+                if (loadingMore) items(3) { BlankRow(it + 5) }
                 // The user's own playlist with nothing in it yet: says so,
                 // with songs to add under it.
                 if (emptyOwn) {
@@ -3510,7 +3545,7 @@ private fun PageViewBody(
                     when {
                         // One for each song to come (the core's `SHOWN`),
                         // so nothing moves as they land.
-                        picks == null -> items(10) { RowSkeleton(it + 2) }
+                        picks == null -> items(10) { BlankRow(it + 2) }
                         picks.isEmpty() -> item(contentType = "note") {
                             Dim(recommendFailed ?: "No suggestions right now. Try Refresh.", lines = 3, modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
                         }

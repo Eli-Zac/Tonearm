@@ -3,6 +3,25 @@ package app.tonearm
 import android.os.SystemClock
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.withFrameMillis
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.graphics.Paint
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.graphics.graphicsLayer
 import kotlinx.coroutines.delay
@@ -13,12 +32,10 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -26,9 +43,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -110,203 +125,170 @@ fun Bone(modifier: Modifier, shape: Shape = Tonearm.textBone, appearAfterMs: Int
             .onGloballyPositioned { left = it.positionInWindow().x }
             .drawBehind {
                 @Suppress("UNUSED_EXPRESSION") tick
-                // Bands one after another, a gap apart, moving one gap
-                // every SWEEP_MS: always one in sight, never a wait.
-                val phase = (SystemClock.uptimeMillis() % SWEEP_MS) / SWEEP_MS.toFloat()
-                val band = screen * 0.57f
-                val gap = screen * 0.8f
-                var start = ((phase * gap - left) % gap + gap) % gap - gap
-                drawRect(BASE)
-                while (start < size.width) {
-                    drawRect(
-                        Brush.horizontalGradient(
-                            0f to Color.Transparent, 0.5f to LIGHT, 1f to Color.Transparent,
-                            startX = start, endX = start + band,
-                        ),
-                    )
-                    start += gap
-                }
+                sweep(Rect(Offset.Zero, size), left, screen, 1f)
             },
     )
 }
 
-/** What a page looks like while it loads, as the desktop's `SkeletonPage`
- *  styles and `SkeletonDetail`, at the phone's own sizes. */
-enum class PageSkeleton {
-    /** Home: a row of chips over shelves of cards. */
-    Chips,
-    /** Home under its chips and Quick access: Tonearm Mixes' shelf with its
-     *  strip, then shelves of cards. */
-    Home,
-    /** Shelves of cards: Library and the other tabs. */
-    Shelves,
-    /** Explore: its three pages' chips over shelves of cards. */
-    Explore,
-    /** A list of rows: search results. */
-    Rows,
-    /** An album or playlist: its cover, title and buttons over rows. */
-    Detail,
-    /** An artist: the same with a round picture. */
-    Artist,
-    /** A Spotify playlist: as `Detail`, with only shuffle and play. */
-    Spotify,
+/** Whether what is drawn only stands in for something on its way: its words,
+ *  pictures and buttons (`coming`) then show the room they take, and nothing
+ *  else. What a page looks like while it loads is so the page itself, of made
+ *  up songs (the core's `bones`), and can't come to differ from it. */
+val LocalBones = androidx.compose.runtime.staticCompositionLocalOf { false }
+
+/** Draws [content] as what is on its way while [blank]; no tap reaches it. */
+@Composable
+fun Bones(blank: Boolean = true, content: @Composable () -> Unit) {
+    CompositionLocalProvider(LocalBones provides (blank || LocalBones.current)) {
+        Box(if (blank) Modifier.untapped() else Modifier) { content() }
+    }
 }
 
-/** The skeleton for a page, filling the room it is given. It doesn't
- *  scroll: it is gone as soon as the page is there. `long` runs it on
- *  well past the screen, for a page's list to scroll through while it
- *  loads. */
-@Composable
-fun PageSkeletonView(kind: PageSkeleton, modifier: Modifier = Modifier, long: Boolean = false) {
-    val shelves = if (long) 8 else 3
-    val rows = if (long) 24 else 10
-    Column(if (long) modifier.fillMaxWidth() else modifier.fillMaxSize().clipToBounds()) {
-        when (kind) {
-            PageSkeleton.Chips -> {
-                ChipsSkeleton()
-                // Quick access, then Tonearm Mixes' shelf with its strip.
-                ShelfSkeleton(0)
-                DjShelfSkeleton()
-                repeat(shelves - 1) { ShelfSkeleton(it * 3 + 3) }
-            }
-            PageSkeleton.Shelves -> repeat(shelves) { ShelfSkeleton(it * 3) }
-            PageSkeleton.Home -> {
-                DjShelfSkeleton()
-                repeat(shelves - 1) { ShelfSkeleton(it * 3 + 3) }
-            }
-            PageSkeleton.Explore -> {
-                // New releases, Charts, Moods & genres, where the shelf of
-                // buttons puts them (`ShelfView`'s button row).
-                ChipsSkeleton(widths = listOf(118, 73, 137), modifier = Modifier.padding(bottom = 4.dp))
-                repeat(shelves) { ShelfSkeleton(it * 3) }
-            }
-            PageSkeleton.Rows -> {
-                Bone(
-                    Modifier.padding(start = 16.dp, top = 22.dp, bottom = 10.dp).width(130.dp).height(20.dp),
-                    Tonearm.textBone,
-                )
-                repeat(rows) { RowSkeleton(it + 2) }
-            }
-            PageSkeleton.Detail, PageSkeleton.Artist, PageSkeleton.Spotify -> {
-                // Laid out as PageHeader, piece for piece, so nothing moves
-                // when the page comes: the art across the top from the edge
-                // (the title is drawn over it), the lines under it, then the
-                // row of buttons with the play disc at the right end.
-                val artist = kind == PageSkeleton.Artist
-                Bone(
-                    Modifier.fillMaxWidth().aspectRatio(headerRatio(artist)),
-                    androidx.compose.ui.graphics.RectangleShape,
-                )
-                Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
-                    // An album's artist (15sp), then its label and meta (13sp);
-                    // an artist has the label and meta alone.
-                    if (!artist) TextBone(width = 120.dp, line = 19.dp)
-                    TextBone(width = if (artist) 230.dp else 170.dp, line = 17.dp, modifier = Modifier.padding(top = 2.dp))
-                }
-                Row(
-                    Modifier.fillMaxWidth().padding(start = 4.dp, end = 16.dp, top = 8.dp, bottom = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (artist) {
-                        // Follow, then the page's menu.
-                        Bone(Modifier.padding(start = 12.dp, end = 4.dp).size(width = 96.dp, height = 36.dp), Tonearm.chipShape)
-                        IconBone()
-                    } else if (kind == PageSkeleton.Detail) {
-                        // Save, download, then the page's menu.
-                        repeat(3) { IconBone() }
-                    }
-                    Spacer(Modifier.weight(1f))
-                    if (!artist) IconBone()
-                    Spacer(Modifier.width(8.dp))
-                    Bone(Modifier.size(56.dp), CircleShape)
-                }
-                if (artist) {
-                    // About the artist: three lines.
-                    Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-                        TextBone(width = 340.dp, line = 17.dp)
-                        TextBone(width = 320.dp, line = 17.dp)
-                        TextBone(width = 210.dp, line = 17.dp)
-                    }
-                    // Their "Popular" shelf's title, then its numbered songs.
-                    Bone(
-                        Modifier.padding(start = 16.dp, top = 22.dp, bottom = 10.dp).width(90.dp).height(20.dp),
-                        Tonearm.textBone,
-                    )
-                }
-                repeat(if (long) rows else 8) { RowSkeleton(it + 2) }
-            }
+/** Takes the end of every touch, so nothing is tapped, and still scrolls. */
+private fun Modifier.untapped() = pointerInput(Unit) {
+    awaitPointerEventScope {
+        while (true) {
+            val event = awaitPointerEvent(PointerEventPass.Initial)
+            if (event.type == PointerEventType.Release) event.changes.forEach { it.consume() }
         }
     }
 }
 
-/** Chips while there are none yet to show: Home's moods, or Explore's
- *  pages at `widths` (in dp). Shaped as `Chip`. */
+/** A page's own rows have just taken over from their blanks: whatever is made
+ *  now fades in over its bone. */
+object Arriving {
+    private var until = 0L
+    val now get() = SystemClock.uptimeMillis() < until
+    /** Long enough for a page to be made, in the next frame or a few. */
+    fun begin() { until = SystemClock.uptimeMillis() + 300 }
+}
+
+/** What is drawn after this fades in once [waiting] is over. */
 @Composable
-fun ChipsSkeleton(widths: List<Int> = List(6) { i -> 78 + 16 * (i * 2 % 3) }, modifier: Modifier = Modifier) {
+fun ArrivesAfter(waiting: Boolean) {
+    val was = remember { booleanArrayOf(false) }
+    if (was[0] && !waiting) Arriving.begin()
+    was[0] = waiting
+}
+
+/** The words a `Text` laid out, which its bone runs along. [across]: the bone's
+ *  length where the words' own won't do, as for numbers down a column. */
+class Laid(val across: Dp? = null) { var text: TextLayoutResult? = null }
+
+private const val ARRIVE_MS = 260f
+/** Sooner than this it was there already, as a picture kept in memory. */
+private const val AT_ONCE_MS = 60L
+
+/** Something waited for: when it began to be, and when it came. */
+private class Coming {
+    private val born = SystemClock.uptimeMillis()
+    private val late = Arriving.now
+    private var at = -1L
+    var left = 0f
+    var done by mutableStateOf(false)
+
+    fun here() { if (at < 0) at = SystemClock.uptimeMillis() }
+
+    /** How far it has faded in. */
+    fun shown(): Float = when {
+        at < 0 -> 0f
+        !late && at - born < AT_ONCE_MS -> 1f
+        else -> LinearOutSlowInEasing.transform(((SystemClock.uptimeMillis() - at) / ARRIVE_MS).coerceIn(0f, 1f))
+    }
+}
+
+/**
+ * A bone in this one's place until it is [here] and not a blank (`LocalBones`),
+ * then it fades in over it. What was there from the start is just drawn.
+ * [laid]: a bone runs along each line of the words. [corner]: the bone's, where this
+ * isn't clipped to a shape already.
+ */
+@Composable
+fun Modifier.coming(laid: Laid? = null, corner: Dp = 0.dp, here: (() -> Boolean)? = null): Modifier {
+    val blank = LocalBones.current
+    val slot = remember { mutableStateOf(if (Arriving.now) Coming() else null) }
+    // `here` can only be asked while drawing, so it is waited for a moment.
+    val first = remember(here) { booleanArrayOf(here != null) }
+    val waits = blank || first[0]
+    if (waits && slot.value?.done != false) slot.value = Coming()
+    first[0] = false
+    val coming = slot.value?.takeUnless { it.done } ?: return this
+    val frame = remember { mutableLongStateOf(0L) }
+    LaunchedEffect(coming) {
+        while (!coming.done) {
+            withFrameMillis { frame.longValue = it }
+            if (coming.shown() >= 1f) coming.done = true
+        }
+    }
+    val screen = LocalWindowInfo.current.containerSize.width.toFloat()
+    return onGloballyPositioned { coming.left = it.positionInWindow().x }.drawWithContent {
+        frame.longValue
+        if (!blank && here?.invoke() != false) coming.here()
+        val shown = coming.shown()
+        if (shown >= 1f) return@drawWithContent drawContent()
+        val words = laid?.text
+        val bones = when {
+            laid == null -> listOf(Rect(Offset.Zero, size))
+            words == null || words.layoutInput.text.isEmpty() -> emptyList()
+            else -> List(words.lineCount) { line ->
+                val tall = words.layoutInput.style.fontSize.toPx() * 0.72f
+                val middle = (words.getLineTop(line) + words.getLineBottom(line)) / 2
+                Rect(words.getLineLeft(line), middle - tall / 2, words.getLineRight(line), middle + tall / 2)
+            }
+        }
+        for (place in bones) {
+            if (place.isEmpty) continue
+            val round = if (laid != null) CornerRadius(place.height * 0.3f) else CornerRadius(corner.toPx())
+            val outline = Path().apply { addRoundRect(RoundRect(place, round)) }
+            clipPath(outline) { sweep(place, coming.left, screen, 1f - shown) }
+        }
+        if (shown > 0f) {
+            drawIntoCanvas { it.saveLayer(Rect(Offset.Zero, size), Paint().apply { alpha = shown }) }
+            drawContent()
+            drawIntoCanvas { it.restore() }
+        }
+    }
+}
+
+/** The bone's block and its bands of light, over [place]. */
+private fun DrawScope.sweep(place: Rect, left: Float, screen: Float, alpha: Float) {
+    // Bands one after another, a gap apart, moving one gap every SWEEP_MS:
+    // always one in sight, never a wait.
+    val phase = (SystemClock.uptimeMillis() % SWEEP_MS) / SWEEP_MS.toFloat()
+    val band = screen * 0.57f
+    val gap = screen * 0.8f
+    var start = ((phase * gap - left) % gap + gap) % gap - gap
+    drawRect(BASE, place.topLeft, place.size, alpha)
+    while (start < place.right) {
+        drawRect(
+            Brush.horizontalGradient(
+                0f to Color.Transparent, 0.5f to LIGHT, 1f to Color.Transparent,
+                startX = start, endX = start + band,
+            ),
+            place.topLeft, place.size, alpha,
+        )
+        start += gap
+    }
+}
+
+/** Home's moods while there are none yet to show. */
+@Composable
+fun BlankChips() = Bones {
     Row(
-        modifier.fillMaxWidth().horizontalScroll(rememberScrollState(), enabled = false).padding(horizontal = 16.dp),
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState(), enabled = false).padding(horizontal = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        widths.forEach { w -> Bone(Modifier.width(w.dp).height(34.dp), Tonearm.iconShape) }
+        listOf("Podcasts", "Energise", "Feel good", "Relax", "Workout", "Commute").forEach { Chip(it) {} }
     }
 }
 
-/** A shelf: its title and a row of cards running off the edge, as the
- *  desktop's `SkeletonShelf`, at the phone's card size. */
+/** A row and a card of a list on its way. */
 @Composable
-private fun ShelfSkeleton(seed: Int) {
-    Column {
-        Bone(
-            Modifier.padding(start = 16.dp, top = 24.dp, bottom = 12.dp).width((130 + seed * 37 % 4 * 24).dp).height(20.dp),
-            Tonearm.textBone,
-        )
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState(), enabled = false).padding(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            repeat(4) { i -> CardSkeleton(seed + i) }
-        }
-    }
-}
+fun BlankRow(seed: Int) = Bones { ItemRow(remember(seed) { uniffi.tonearm_android.blankItem(seed.toUInt()) }, playing = false, onClick = {}) }
 
-/** Tonearm Mixes' shelf: its title, the strip counting down to the next
- *  mixes (the card shrunk), then its cards. */
 @Composable
-private fun DjShelfSkeleton() {
-    Column {
-        Bone(
-            Modifier.padding(start = 16.dp, top = 24.dp, bottom = 12.dp).width(130.dp).height(20.dp),
-            Tonearm.textBone,
-        )
-        Bone(Modifier.padding(horizontal = 16.dp).fillMaxWidth().height(56.dp), Tonearm.tileShape)
-        Spacer(Modifier.height(14.dp))
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState(), enabled = false).padding(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            repeat(4) { i -> CardSkeleton(7 + i) }
-        }
-    }
-}
-
-/** A card, as ItemCard: the cover, its title and a line under it. */
-@Composable
-internal fun CardSkeleton(seed: Int) {
-    Column(Modifier.width(150.dp)) {
-        Bone(Modifier.size(150.dp), Tonearm.artShape(150.dp))
-        Bone(Modifier.padding(top = 10.dp).fillMaxWidth(0.8f - (seed * 5 % 4) * 0.08f).height(11.dp))
-        Bone(Modifier.padding(top = 8.dp).fillMaxWidth(0.5f - (seed * 3 % 3) * 0.07f).height(9.dp))
-    }
-}
-
-/** A row, as ItemRow: the cover and two lines, their lengths varied by
- *  `seed` so a stack doesn't look stamped out. */
-@Composable
-fun RowSkeleton(seed: Int) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-        Bone(Modifier.size(50.dp), Tonearm.artShape(50.dp))
-        TextBones(Modifier.weight(1f).padding(start = 14.dp), seed)
-    }
+fun BlankCard(seed: Int, actions: Actions) = Bones {
+    ItemCard(remember(seed) { uniffi.tonearm_android.blankItem(seed.toUInt()) }, 150.dp, false, actions)
 }
 
 /** A row's bones on a card, its art 48 dp and shaped as [shape]. */
@@ -337,13 +319,5 @@ private val LIGHT = Color(0x16FFFFFF)
 internal fun TextBone(width: Dp, line: Dp, modifier: Modifier = Modifier) {
     Box(modifier.height(line), contentAlignment = Alignment.CenterStart) {
         Bone(Modifier.widthIn(max = width).fillMaxWidth().height(line * 0.62f))
-    }
-}
-
-/** A HeroIcon's bone: its glyph's size, in its 48dp place. */
-@Composable
-private fun IconBone() {
-    Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
-        Bone(Modifier.size(26.dp), CircleShape)
     }
 }

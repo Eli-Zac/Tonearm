@@ -259,6 +259,7 @@ fun LibraryScreen(
             }
         }
     }) {
+    ArrivesAfter(loaded == null)
     LazyColumn(state = state, contentPadding = PaddingValues(bottom = 80.dp + LocalUnderPlayer.current)) {
         item(contentType = "space") { PinnedSpace() }
         // Not signed in: a way in from here, as on Windows.
@@ -308,7 +309,7 @@ fun LibraryScreen(
                     onRetry = retry,
                 )
             }
-            loaded == null -> items(8) { RowSkeleton(it + 2) }
+            loaded == null -> items(8) { BlankRow(it + 2) }
             rows.isEmpty() -> item {
                 Dim(
                     if (shown == Shown.All) "Nothing in your library yet." else "No ${shown.label.lowercase()} in your library.",

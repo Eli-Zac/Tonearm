@@ -59,6 +59,7 @@ fun ProfileScreen(
     fun openArtist(artist: TopArtist) = actions.open(artist.id ?: (PERSON + artist.name), null, artist.name)
 
     val scroll = rememberScrollState()
+    ArrivesAfter(profile == null)
     Box(Modifier.fillMaxSize()) {
         Column(
             Modifier.fillMaxSize().verticalScroll(scroll).statusBarsPadding()
@@ -115,7 +116,7 @@ fun ProfileScreen(
                             Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                             horizontalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
-                            repeat(4) { CardSkeleton(it) }
+                            repeat(4) { BlankCard(it, actions) }
                         }
                     } else {
                         LazyRow(

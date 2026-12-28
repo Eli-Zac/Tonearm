@@ -36,8 +36,8 @@ import uniffi.tonearm_android.Suggestions
 /**
  * The list under the search box, as the desktop's: with nothing typed, the
  * recent searches; as you type, up to five suggested searches with the
- * typed part bold, then the first few results of the search itself. Rows
- * of skeleton stand in while the first list for what is typed is fetched.
+ * typed part bold, then the first few results of the search itself. Blank
+ * rows stand in while the first list for what is typed is fetched.
  */
 @Composable
 fun SuggestList(
@@ -51,6 +51,7 @@ fun SuggestList(
     modifier: Modifier = Modifier,
     state: androidx.compose.foundation.lazy.LazyListState = androidx.compose.foundation.lazy.rememberLazyListState(),
 ) {
+    ArrivesAfter(loading && found == null)
     // Under a pinned header (Search's box): starts below it, scrolls up
     // under it.
     LazyColumn(modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 2.dp + LocalPinnedHeight.current, bottom = 2.dp)) {
@@ -70,7 +71,7 @@ fun SuggestList(
             return@LazyColumn
         }
         if (found == null) {
-            if (loading) items(6) { SkeletonRow(it) }
+            if (loading) items(6) { Bones { SuggestItemRow(uniffi.tonearm_android.blankItem(it.toUInt()), {}, {}) } }
             else if (!Connection.online) item("offline") {
                 Dim(OFFLINE, 15.sp, lines = 2, modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp))
             }
@@ -122,20 +123,6 @@ private fun SuggestItemRow(item: Item, onClick: () -> Unit, onLongClick: () -> U
         Column(Modifier.weight(1f).padding(start = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Title(item.title, size = 16.sp)
             Dim(item.subtitle, 13.sp)
-        }
-    }
-}
-
-/** Stands in for a result row: a square and two bars, built from bones.
- *  The bars' lengths vary by `seed` so a stack doesn't look stamped out,
- *  as the desktop's `SkeletonRow`. */
-@Composable
-internal fun SkeletonRow(seed: Int, modifier: Modifier = Modifier) {
-    Row(modifier.fillMaxWidth().height(60.dp).padding(start = 8.dp, end = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-        Bone(Modifier.size(44.dp))
-        Column(Modifier.weight(1f).padding(start = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Bone(Modifier.fillMaxWidth(0.62f - (seed * 7 % 5) * 0.055f).height(11.dp), Tonearm.textBone)
-            Bone(Modifier.fillMaxWidth(0.34f - (seed * 3 % 4) * 0.035f).height(9.dp), Tonearm.textBone)
         }
     }
 }
