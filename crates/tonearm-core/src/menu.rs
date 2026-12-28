@@ -515,6 +515,13 @@ pub fn card_songs(client: &Client, item: &Item) -> Result<Vec<Item>, String> {
     let page_songs = |browse: &str| offline::lists::browse(client, browse, item.params.as_deref()).map(|page| songs_of(&page));
     match (&item.playlist_id, &item.browse_id) {
         (Some(playlist), browse) => match client.queue(None, Some(playlist)) {
+            // The queue comes with a list's first 50 songs alone; its page
+            // has the rest.
+            Ok((items, _)) if items.len() >= QUEUE_GIVES && lists_all(playlist) => {
+                let page = client.browse(&format!("VL{}", playlist.trim_start_matches("VL")), None);
+                let whole = page.map(|page| songs_within(client, &page, LONG_LIST)).unwrap_or_default();
+                Ok(if whole.len() > items.len() { whole } else { items })
+            }
             Ok((items, _)) if !items.is_empty() => Ok(items),
             queued => match browse {
                 Some(browse) => match page_songs(browse) {
@@ -529,9 +536,42 @@ pub fn card_songs(client: &Client, item: &Item) -> Result<Vec<Item>, String> {
     }
 }
 
+/// The most songs YouTube Music's queue gives of a list.
+const QUEUE_GIVES: usize = 50;
+/// How long the rest of a long list may hold up its first song.
+const LONG_LIST: std::time::Duration = std::time::Duration::from_secs(4);
+
+/// Whether a playlist is a list of its own, not a radio or mix that goes on.
+fn lists_all(playlist: &str) -> bool {
+    !playlist.trim_start_matches("VL").starts_with("RD")
+}
+
+/// The songs of a page and those it runs on into, as many as come in `time`.
+fn songs_within(client: &Client, page: &Page, time: std::time::Duration) -> Vec<Item> {
+    let began = std::time::Instant::now();
+    let mut songs = songs_of(page);
+    let mut token = page.continuation.clone();
+    while let Some(more) = token.take().filter(|_| began.elapsed() < time).and_then(|t| client.more(&t).ok()) {
+        songs.extend(songs_of(&more));
+        token = more.continuation;
+    }
+    songs
+}
+
 #[cfg(test)]
 mod card_tests {
     use super::*;
+
+    /// A playlist's card plays all its songs, not the queue's first 50. Run
+    /// by hand: it goes to YouTube Music.
+    #[test]
+    #[ignore]
+    fn plays_a_long_playlist_whole() {
+        let card = Item { playlist_id: Some("PLFgquLnL59alCl_2TQvOiD5Vgm1hCaGSI".into()), ..Item::default() };
+        let songs = card_songs(&Client::new(), &card).expect("songs");
+        println!("{} songs", songs.len());
+        assert!(songs.len() > 100, "{}", songs.len());
+    }
 
     /// Plays the upcoming release of the artist in TONEARM_ARTIST from its
     /// card, as the play button does: the songs already out. Run by hand:
