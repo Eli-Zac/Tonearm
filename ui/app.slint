@@ -9801,7 +9801,7 @@ component TopResult inherits Rectangle {
     }
     // Hover lightens the whole card, over the picture.
     Rectangle {
-        background: (touch.has-hover && !Scroll.active) ? #ffffff0e : transparent;
+        background: (touch.has-hover || play-touch.has-hover || line.hovered) && !Scroll.active ? #ffffff0e : transparent;
         animate background { duration: Fade.hover; }
     }
     SongSource {
@@ -9841,7 +9841,7 @@ component TopResult inherits Rectangle {
                 font-weight: 800;
                 overflow: elide;
             }
-            ItemLine {
+            line := ItemLine {
                 height: 18px;
                 item: root.item;
                 open(b) => { root.open(b); }
@@ -9894,7 +9894,7 @@ component EpisodeRow inherits Rectangle {
     callback add;
     property <bool> is-now: Now.is-current(item.key);
     border-radius: 8px;
-    background: (touch.has-hover && !Scroll.active) ? Theme.hover : transparent;
+    background: (touch.has-hover || play-touch.has-hover || more.hovered || download.hovered || save.hovered) && !Scroll.active ? Theme.hover : transparent;
     animate background { duration: Fade.hover; }
     touch := TouchArea {
         mouse-cursor: Scroll.active ? default : pointer;
@@ -9948,7 +9948,7 @@ component EpisodeRow inherits Rectangle {
         font-size: 13px;
         overflow: elide;
     }
-    IconButton {
+    more := IconButton {
         x: parent.width - Edge.row - 3 * 44px - 36px;
         y: 158px;
         icon: Icons.dots;
@@ -9958,7 +9958,7 @@ component EpisodeRow inherits Rectangle {
         tip: "More";
         clicked => { root.menu(); }
     }
-    IconButton {
+    download := IconButton {
         x: parent.width - Edge.row - 2 * 44px - 36px;
         y: 158px;
         icon: root.item.downloading ? "" : Icons.download;
@@ -9973,7 +9973,7 @@ component EpisodeRow inherits Rectangle {
         }
         clicked => { root.download(); }
     }
-    SaveButton {
+    save := SaveButton {
         x: parent.width - Edge.row - 44px - 36px;
         y: 158px;
         clicked => { root.add(); }
@@ -10024,6 +10024,9 @@ component Card inherits Rectangle {
     // Where its song comes from, as `show-menu` has it.
     in property <int> song-source;
     property <bool> is-now: Now.is-current(item.key);
+    // The mouse is on the card, its play button and links included.
+    property <bool> hot: (touch.has-hover || play-touch.has-hover || self.link-hovered) && !Scroll.active;
+    property <bool> link-hovered;
     // The mouse has stayed on the card a moment: it may be played soon.
     callback rested;
     callback open(string);
@@ -10031,12 +10034,12 @@ component Card inherits Rectangle {
     width: item.tile >= 4 ? 3 * 176px : 176px;
     Timer {
         interval: 350ms;
-        running: (touch.has-hover && !Scroll.active);
+        running: root.hot;
         triggered => { root.rested(); }
     }
     height: 232px;
     border-radius: 12px;
-    background: (touch.has-hover && !Scroll.active) ? Theme.hover : transparent;
+    background: root.hot ? Theme.hover : transparent;
     animate background { duration: Fade.hover; }
     SongSource {
         source: root.song-source;
@@ -10094,7 +10097,7 @@ component Card inherits Rectangle {
             height: 40px;
             border-radius: 20px;
             background: (play-touch.has-hover && !Scroll.active) ? #ff6b84 : Theme.accent;
-            opacity: (touch.has-hover && !Scroll.active) || (play-touch.has-hover && !Scroll.active) || root.is-now
+            opacity: root.hot || root.is-now
                 || (Now.starting != "" && Now.starting == root.item.key) ? 1 : 0;
             animate opacity { duration: 150ms; }
             animate background { duration: Fade.hover; }
@@ -10141,6 +10144,7 @@ component Card inherits Rectangle {
             line: root.item.card-line;
             runs: root.item.card-runs;
             service: root.item.service;
+            changed hovered => { root.link-hovered = self.hovered; }
             open(b) => { root.open(b); }
             menu => { root.menu(); }
         }
