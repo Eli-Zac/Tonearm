@@ -12661,17 +12661,31 @@ component PinnedItem inherits ArtRow {
     }
 }
 
-component SyllableView inherits Rectangle {
+// The room a syllable takes in its line. Slint rounds a text's width up to a
+// whole pixel, which over a line's words made it a pixel or two wider than
+// the same line drawn whole, a jump as one turned into the other. Measured
+// large, next to nothing is rounded.
+component SyllableRoom inherits Rectangle {
     in property <SyllableData> syllable;
-    in property <int> time;
-    in property <bool> active;
     in property <length> font-size: 24px;
     // A space, as a share of the font size (`lyrics-space`).
     in property <float> space;
+    width: measure.preferred-width / 20 + (root.syllable.space ? root.font-size * root.space : 0px);
+    measure := Text {
+        visible: false;
+        text: root.syllable.text;
+        font-size: root.font-size * 20;
+        font-family: "Figtree";
+        font-weight: 700;
+    }
+}
+
+component SyllableView inherits SyllableRoom {
+    in property <int> time;
+    in property <bool> active;
     // How bright words not yet sung are on the sung line.
     in property <float> unsung: 0.4;
-    property <float> progress: !active || time <= syllable.start ? 0 : time >= syllable.end ? 1 : 1.0 * (time - syllable.start) / max(1, syllable.end - syllable.start);
-    width: base.preferred-width + (syllable.space ? root.font-size * root.space : 0px);
+    property <float> progress: !active || time <= root.syllable.start ? 0 : time >= root.syllable.end ? 1 : 1.0 * (time - root.syllable.start) / max(1, root.syllable.end - root.syllable.start);
     height: root.font-size * 1.5;
     property <color> waiting: #ffffff.with-alpha(root.unsung);
     // The fill's soft edge, as a share of the word, and where it ends.
@@ -12682,7 +12696,7 @@ component SyllableView inherits Rectangle {
         y: 0;
         width: self.preferred-width;
         height: 100%;
-        text: syllable.text;
+        text: root.syllable.text;
         color: !active || root.progress >= 1 ? #ffffff
             : root.progress <= 0 ? root.waiting
             : @linear-gradient(90deg, #ffffff clamp(root.reach - root.feather, 0, 1) * 100%, root.waiting clamp(root.reach, 0, 1) * 100%);
@@ -12695,19 +12709,8 @@ component SyllableView inherits Rectangle {
 
 // Where a syllable sits, as SyllableView lays it out, to be clicked. Draws
 // nothing.
-component SyllableHit inherits Rectangle {
-    in property <SyllableData> syllable;
-    in property <length> font-size: 24px;
-    in property <float> space;
+component SyllableHit inherits SyllableRoom {
     callback clicked;
-    width: measure.preferred-width + (syllable.space ? root.font-size * root.space : 0px);
-    measure := Text {
-        text: syllable.text;
-        color: transparent;
-        font-size: root.font-size;
-        font-family: "Figtree";
-        font-weight: 700;
-    }
     TouchArea {
         mouse-cursor: Scroll.active ? default : pointer;
         clicked => { root.clicked(); }
@@ -15544,18 +15547,18 @@ export component AppWindow inherits Window {
     // A space in the lyrics' font, as a share of its size: lines drawn word
     // by word space their words as lines drawn whole do, so a line changing
     // from one to the other doesn't shift.
-    out property <float> lyrics-space: (spaced-measure.preferred-width - tight-measure.preferred-width) / 100px;
+    out property <float> lyrics-space: (spaced-measure.preferred-width - tight-measure.preferred-width) / 2000px;
     spaced-measure := Text {
         visible: false;
         text: "x x";
-        font-size: 100px;
+        font-size: 2000px;
         font-family: "Figtree";
         font-weight: 700;
     }
     tight-measure := Text {
         visible: false;
         text: "xx";
-        font-size: 100px;
+        font-size: 2000px;
         font-family: "Figtree";
         font-weight: 700;
     }
