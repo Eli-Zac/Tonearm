@@ -22747,10 +22747,13 @@ export component AppWindow inherits Window {
                 // A line whose last word is held past the next line's start
                 // stays lit until it ends, so that word fills to its end
                 // instead of jumping full as the focus moves on.
-                property <bool> active: root.lyrics-synced && (row.kind == 2
-                    ? root.lyrics-time >= row.start && root.lyrics-time < row.end
-                    : row.line == root.lyrics-line
-                        || (row.syllables.length > 0 && root.lyrics-time >= row.start && root.lyrics-time < row.end));
+                // `active` is set only when this changes: bound to it, each
+                // step of the time laid every line of the song out again.
+                property <bool> lit: root.lyrics-synced && ((row.kind != 2 && distance == 0)
+                    || (distance < 6 && (row.kind == 2 || row.syllables.length > 0)
+                        && root.lyrics-time >= row.start && root.lyrics-time < row.end));
+                property <bool> active;
+                changed lit => { self.active = self.lit; }
                 property <int> distance: abs(row.line - root.lyrics-line);
                 // Which row the view can be pinned to: a line's first, or the
                 // dots in the wait after it.
@@ -22769,6 +22772,8 @@ export component AppWindow inherits Window {
                     }
                 }
                 init => {
+                    self.active = self.lit;
+                    self.near = self.in-reach;
                     if self.active && row.first {
                         root.follow-lyrics(self.pin, self.y);
                     }
@@ -22801,6 +22806,11 @@ export component AppWindow inherits Window {
                 // Where the row is in the view, scrolled by hand or not.
                 property <length> top: self.y - self.scrolled;
                 property <length> half: max(1px, self.height / 2);
+                // Only lines in or close to the view are drawn: a song has a
+                // hundred, and each cost every frame. Set as `active` is.
+                property <bool> in-reach: self.top + self.height > -300px && self.top < lyrics-view.height + 300px;
+                property <bool> near;
+                changed in-reach => { self.near = self.in-reach; }
                 property <float> edge: clamp((self.top + self.half) / (self.half + clamp(self.scrolled, 0px, 28px)), 0, 1)
                     * clamp((lyrics-view.height - self.top - self.height + self.half) / (self.half + 28px), 0, 1)
                     * self.come;
@@ -22822,7 +22832,7 @@ export component AppWindow inherits Window {
                 animate grow { duration: 700ms; easing: cubic-bezier(0.45, 0, 0.2, 1); }
                 property <LayoutAlignment> lay: row.align == 1 ? LayoutAlignment.end : row.align == 2 ? LayoutAlignment.center : LayoutAlignment.start;
                 property <TextHorizontalAlignment> side: row.align == 1 ? TextHorizontalAlignment.right : row.align == 2 ? TextHorizontalAlignment.center : TextHorizontalAlignment.left;
-                property <float> gap-progress: clamp(1.0 * (root.lyrics-time - row.start) / max(1, row.end - row.start), 0, 1);
+                property <float> gap-progress: !active ? 0 : clamp(1.0 * (root.lyrics-time - row.start) / max(1, row.end - row.start), 0, 1);
                 // Backing vocals come out from under their line while it is
                 // sung, and tuck away after.
                 property <length> backing-font: root.lyrics-font * 0.6;
@@ -22838,7 +22848,7 @@ export component AppWindow inherits Window {
                 // it is, so a line half out of view has no cut edge and its
                 // rows meet without a seam. The top as `edge`: only once
                 // scrolled.
-                if (row.kind == 0 || row.kind >= 3) && root.lyrics-synced: Rectangle {
+                if lyric-row.near && (row.kind == 0 || row.kind >= 3) && root.lyrics-synced: Rectangle {
                     property <LyricRow> next: root.lyrics[index + 1];
                     property <bool> last: index + 1 >= root.lyrics.length || self.next.line != row.line || self.next.kind == 1 || self.next.kind == 2;
                     property <length> tall: max(1px, self.height);
@@ -22867,7 +22877,7 @@ export component AppWindow inherits Window {
                     visible: self.opacity > 0;
                     animate opacity { duration: Fade.hover; }
                 }
-                if row.kind == 2: HorizontalLayout {
+                if lyric-row.near && row.kind == 2: HorizontalLayout {
                     property <float> shown: lyric-row.active ? 1 : 0;
                     animate shown { duration: 300ms; easing: ease-out; }
                     visible: self.shown > 0;
@@ -22881,7 +22891,7 @@ export component AppWindow inherits Window {
                     transform-rotation: 0.01deg;
                     VerticalLayout { alignment: center; WaitDots { progress: lyric-row.gap-progress; } }
                 }
-                if row.kind == 3: HorizontalLayout {
+                if lyric-row.near && row.kind == 3: HorizontalLayout {
                     property <float> shown: lyric-row.active ? 1 : 0;
                     animate shown { duration: 350ms; easing: ease-out; }
                     y: lyric-row.slip - 10px * (1 - self.shown);
@@ -22899,7 +22909,7 @@ export component AppWindow inherits Window {
                         font-size: lyric-row.backing-font;
                     }
                 }
-                if row.kind == 0 && root.lyrics-sought && !root.lyrics-settling: LyricsGhost {
+                if lyric-row.near && row.kind == 0 && root.lyrics-sought && !root.lyrics-settling: LyricsGhost {
                     opacity: root.lyrics-risen;
                     x: 20px;
                     y: lyric-row.slip + (lyric-row.height - self.height) / 2;
@@ -22916,7 +22926,7 @@ export component AppWindow inherits Window {
                     text-weight: root.lyrics-synced ? 700 : 400;
                     align: lyric-row.side;
                 }
-                if row.kind == 0: Rectangle {
+                if lyric-row.near && row.kind == 0: Rectangle {
                     y: lyric-row.slip;
                     opacity: lyric-row.fade * lyric-row.edge;
                     transform-scale: lyric-row.grow;
@@ -22961,7 +22971,7 @@ export component AppWindow inherits Window {
                 }
                 // The line under a line (its translation, or a second
                 // line), out of focus with it.
-                if row.kind == 4: BlurText {
+                if lyric-row.near && row.kind == 4: BlurText {
                     x: 20px;
                     y: lyric-row.slip;
                     width: parent.width - 40px;
@@ -22979,7 +22989,7 @@ export component AppWindow inherits Window {
                     soft-pad: row.soft-pad;
                     soft-height: row.soft-height;
                 }
-                if (row.kind == 0 || row.kind == 4) && root.lyrics-synced && root.can-move: TouchArea {
+                if lyric-row.near && (row.kind == 0 || row.kind == 4) && root.lyrics-synced && root.can-move: TouchArea {
                     y: lyric-row.slip;
                     mouse-cursor: Scroll.active ? default : pointer;
                     clicked => { root.lyrics-seek(row.start); }
@@ -22997,7 +23007,9 @@ export component AppWindow inherits Window {
                     // sung line's words are, so each lands on its word whether
                     // the line is drawn word by word or blurred whole. In the
                     // line's own area, which so stays hovered under them.
-                    if row.kind == 0 && row.syllables.length > 0: HorizontalLayout {
+                    // Only the line under the mouse: every word of a song
+                    // halved the frames.
+                    if self.over && row.kind == 0 && row.syllables.length > 0: HorizontalLayout {
                         height: parent.height;
                         alignment: lyric-row.lay;
                         padding-left: 20px;
@@ -23060,7 +23072,7 @@ export component AppWindow inherits Window {
         // The lines behind, in step with the view: placed as its rows are
         // (the button only shows while the lyrics are scrolled by hand,
         // when no row is shifted or rippling), the same height each.
-        VerticalLayout {
+        behind := VerticalLayout {
             x: lyrics-view.x - sync-button.x;
             y: lyrics-view.y + lyrics-view.content-y - sync-button.y;
             width: lyrics-view.width;
@@ -23068,17 +23080,27 @@ export component AppWindow inherits Window {
             alignment: start;
             padding-top: 8px;
             for row in root.lyrics: Rectangle {
-                property <bool> active: row.kind == 2
-                    ? root.lyrics-time >= row.start && root.lyrics-time < row.end
-                    : row.line == root.lyrics-line
-                        || (row.syllables.length > 0 && root.lyrics-time >= row.start && root.lyrics-time < row.end);
+                // As the view's rows have it.
+                property <int> distance: abs(row.line - root.lyrics-line);
+                property <bool> lit: (row.kind != 2 && distance == 0)
+                    || (distance < 6 && (row.kind == 2 || row.syllables.length > 0)
+                        && root.lyrics-time >= row.start && root.lyrics-time < row.end);
+                property <bool> active;
+                changed lit => { self.active = self.lit; }
+                property <bool> in-reach: behind.y + self.y + self.height > -300px && behind.y + self.y < sync-button.height + 300px;
+                property <bool> near;
+                changed in-reach => { self.near = self.in-reach; }
+                init => {
+                    self.active = self.lit;
+                    self.near = self.in-reach;
+                }
                 property <float> grow: active && row.kind == 0 ? root.lyrics-grow : 1;
                 height: row.kind == 1 ? 18px
                     : row.kind == 2 ? (active ? root.lyrics-row : 0px)
                     : row.kind == 3 ? (active ? root.lyrics-font * 0.6 * 1.5 : 0px)
                     : row.kind == 4 ? root.lyrics-font * 0.6 * 1.45
                     : root.lyrics-row;
-                if row.kind == 0: BlurText {
+                if self.near && row.kind == 0: BlurText {
                     x: 20px;
                     width: parent.width - 40px;
                     height: 100%;

@@ -505,6 +505,8 @@ pub fn summaries(video_ids: &[String]) -> HashMap<String, Summary> {
     let Some(db) = guard.as_ref() else {
         return found;
     };
+    // One read of the file for the whole list, not one a song.
+    let _reading = db.unchecked_transaction();
     let Ok(mut query) = db.prepare_cached(
         "SELECT bpm, bpm_confidence, length(beats) / 4, key, key_confidence
          FROM analysis WHERE video_id = ?1 AND analyzer_version >= ?2",
@@ -668,6 +670,30 @@ pub fn transition(from: &str, to: &str) -> Option<Settings> {
         .ok()
         .flatten()?;
     Settings::from_json(&text)
+}
+
+/// For each pair of songs: `transition`, and whether the correction library
+/// has a mix (`has_library_mix`). A long list's worth in one read.
+pub fn pair_mixes(pairs: &[(&str, &str)]) -> Vec<(Option<Settings>, bool)> {
+    let none = || pairs.iter().map(|_| (None, false)).collect();
+    let guard = db();
+    let Some(db) = guard.as_ref() else {
+        return none();
+    };
+    let _reading = db.unchecked_transaction();
+    let (Ok(mut chosen), Ok(mut kept)) = (
+        db.prepare_cached("SELECT settings FROM transitions WHERE from_id = ?1 AND to_id = ?2"),
+        db.prepare_cached("SELECT 1 FROM library_mixes WHERE from_id = ?1 AND to_id = ?2"),
+    ) else {
+        return none();
+    };
+    pairs
+        .iter()
+        .map(|(from, to)| {
+            let text: Option<String> = chosen.query_row(params![from, to], |row| row.get(0)).optional().ok().flatten();
+            (text.and_then(|t| Settings::from_json(&t)), kept.exists(params![from, to]).unwrap_or(false))
+        })
+        .collect()
 }
 
 /// Every transition chosen by hand, as (from, to, settings as JSON), for

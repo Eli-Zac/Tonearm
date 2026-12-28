@@ -6705,16 +6705,16 @@ impl App {
     }
 
     /// The analyzer started on a song.
-    fn analysis_started(&self, _video_id: &str) {
+    fn analysis_started(&self, video_id: &str) {
         if self.ui.get_header().mixing {
-            self.refresh_mix_rows();
+            self.refresh_waiting_rows(Some(video_id));
         }
     }
 
     /// The analyzer got a little further with a song.
     fn analysis_step(&self) {
         if self.ui.get_header().mixing {
-            self.refresh_mix_rows();
+            self.refresh_waiting_rows(None);
         }
     }
 
@@ -6744,7 +6744,7 @@ impl App {
         let id = video_id.to_string();
         on_ui(move |app| app.mix_wait_settled(&id));
         if self.ui.get_header().mixing {
-            self.refresh_mix_rows();
+            self.refresh_waiting_rows(Some(video_id));
         }
     }
 

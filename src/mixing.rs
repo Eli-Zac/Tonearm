@@ -172,6 +172,25 @@ impl App {
         self.mix_rows(false, None);
     }
 
+    /// As `refresh_mix_rows`, for the songs still without a tempo and key and
+    /// the one the news is about: the analyzer sends news many times a song,
+    /// and a whole long list read each time held the window up.
+    pub fn refresh_waiting_rows(&self, video_id: Option<&str>) {
+        let waiting = {
+            let page = self.page.borrow();
+            let rows = page.rows.clone();
+            self.page_songs()
+                .iter()
+                .filter(|(id, item)| {
+                    (video_id.is_some() && item.video_id.as_deref() == video_id)
+                        || matches!(page.places.get(*id), Some(Place::Row(row)) if rows.row_data(*row).is_some_and(|d| d.analysis != 0))
+                })
+                .map(|(id, _)| *id)
+                .collect()
+        };
+        self.mix_rows(false, Some(&waiting));
+    }
+
     fn mix_rows(&self, queue: bool, only: Option<&std::collections::HashSet<usize>>) {
         let mixing = self.page_mixing();
         let mut songs = self.page_songs();
@@ -219,6 +238,12 @@ impl App {
         } else {
             Vec::new()
         };
+        let pairs: Vec<(&str, &str)> = songs
+            .iter()
+            .enumerate()
+            .map(|(at, (_, item))| (item.video_id.as_deref().unwrap_or(""), next_ids[positions[at]].as_deref().unwrap_or("")))
+            .collect();
+        let mixes = if mixing { library::pair_mixes(&pairs) } else { Vec::new() };
         let page = self.page.borrow();
         let rows = page.rows.clone();
         for (at, (id, item)) in songs.iter().enumerate() {
@@ -255,14 +280,12 @@ impl App {
                 data.mix.to_string()
             } else {
                 match next {
-                    Some(next) => library::transition(video_id, next)
-                        .map_or("Auto", |s| s.label())
-                        .to_string(),
+                    Some(_) => mixes[at].0.as_ref().map_or("Auto", |s| s.label()).to_string(),
                     None => String::new(),
                 }
             };
             // A mix the correction library has for the pair, whoever kept it.
-            let verified = mixing && next.is_some_and(|next| library::has_library_mix(video_id, next));
+            let verified = mixing && next.is_some() && mixes[at].1;
             if data.bpm.as_str() == bpm
                 && data.camelot.as_str() == camelot
                 && data.mix.as_str() == mix
@@ -294,7 +317,7 @@ impl App {
         drop(page);
         // Songs found late are the list's own: the suggestions under it are
         // as they were.
-        if only.is_some() {
+        if only.is_some() && queue {
             return;
         }
         let extra_ids: Vec<String> = extras.iter().map(|(_, v)| v.clone()).collect();
