@@ -420,7 +420,7 @@ pub(crate) fn call_coded(method: &str, path: &str, token: Option<&str>, body: Op
                 .into_json::<Value>()
                 .ok()
                 .and_then(|v| v["error"].as_str().map(str::to_string));
-            Err((code, message.unwrap_or_else(|| format!("The server answered {code}"))))
+            Err((code, sentence(&message.unwrap_or_else(|| format!("The server answered {code}")))))
         }
         Err(e) => Err((0, format!("Couldn't reach the Tonearm server: {e}"))),
     }

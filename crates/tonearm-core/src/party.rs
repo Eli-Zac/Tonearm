@@ -765,6 +765,11 @@ const STATE_GAP: Duration = Duration::from_millis(250);
 /// leave their lyrics and video ahead.
 const PLACE_OFF: u64 = 100;
 
+/// How far the measured delay of a device's sound (`heard_ms`, `out_ms`) may
+/// move, in ms, before it is news. It is measured again and again, and never
+/// comes out quite the same.
+const DELAY_OFF: u64 = 40;
+
 /// More states than this in 10 s is more than playing ever makes: the log
 /// then says what keeps changing.
 const BUSY: usize = 20;
@@ -778,6 +783,7 @@ const BUSY: usize = 20;
 pub struct Pacer {
     key: String,
     position: u64,
+    delay: u64,
     playing: bool,
     sent_at: Option<Instant>,
     last: Value,
@@ -793,7 +799,10 @@ impl Pacer {
             map.remove("position_ms");
             map.remove("at");
             map.remove("mix_in_elapsed_ms");
+            map.remove("heard_ms");
+            map.remove("out_ms");
         }
+        let delay = ["heard_ms", "out_ms"].iter().find_map(|key| state[*key].as_u64()).unwrap_or(0);
         let key = rest.to_string();
         let position = state["position_ms"].as_u64().unwrap_or(0);
         let due = match self.sent_at {
@@ -801,13 +810,14 @@ impl Pacer {
             Some(at) if at.elapsed() < STATE_GAP => false,
             Some(at) => {
                 let expected = if self.playing { self.position + at.elapsed().as_millis() as u64 } else { self.position };
-                key != self.key || at.elapsed() >= STATE_EVERY || position.abs_diff(expected) > PLACE_OFF
+                key != self.key || at.elapsed() >= STATE_EVERY || position.abs_diff(expected) > PLACE_OFF || delay.abs_diff(self.delay) > DELAY_OFF
             }
         };
         if due {
             self.note_busy(state);
             self.key = key;
             self.position = position;
+            self.delay = delay;
             self.playing = state["playing"].as_bool().unwrap_or(false);
             self.sent_at = Some(Instant::now());
         }
@@ -970,7 +980,7 @@ fn call(method: &str, path: &str, token: Option<&str>, body: Option<Value>) -> R
         Ok(response) => response.into_json::<Value>().map_err(|e| e.to_string()),
         Err(ureq::Error::Status(code, response)) => {
             let message = response.into_json::<Value>().ok().and_then(|v| v["error"].as_str().map(str::to_string));
-            Err(message.unwrap_or_else(|| format!("The server answered {code}")))
+            Err(account::sentence(&message.unwrap_or_else(|| format!("The server answered {code}"))))
         }
         Err(e) => Err(format!("{UNREACHED}: {e}")),
     }
@@ -1289,7 +1299,7 @@ fn party_event(incoming: Incoming) -> Option<Event> {
         Incoming::Message(v) => event(&v),
         Incoming::Reconnecting => Some(Event::Reconnecting),
         // Gone or not ours any more.
-        Incoming::Refused(_) => Some(Event::Ended("The Party has ended".into())),
+        Incoming::Refused(_) => Some(Event::Ended(String::new())),
         Incoming::Removed => Some(Event::Removed),
     }
 }
@@ -1735,6 +1745,12 @@ mod tests {
         mixing["position_ms"] = 60_400.into();
         mixing["mix_in_elapsed_ms"] = 400.into();
         assert!(!pacer.due(&mixing));
+        // Its sound's delay measured again is no news; other headphones' is.
+        mixing["heard_ms"] = 12.into();
+        assert!(!pacer.due(&mixing));
+        mixing["heard_ms"] = 180.into();
+        assert!(pacer.due(&mixing));
+        later(&mut pacer);
         // Another song goes; one more at once waits out the gap, then goes.
         assert!(pacer.due(&state("B", 0)));
         assert!(!pacer.due(&state("C", 0)));
