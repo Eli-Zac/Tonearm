@@ -3489,7 +3489,6 @@ impl App {
                 1 => 56.0,
                 2 | 11 => 236.0,
                 5 => 84.0,
-                artist_links::ROW => 52.0,
                 6 => 32.0,
                 7 => 156.0,
                 8 => 104.0,
@@ -3528,7 +3527,6 @@ impl App {
                 21 => t.episodes += 1,
                 4 => t.heroes += 1,
                 5 => t.abouts += 1,
-                artist_links::ROW => t.links += 1,
                 6 => t.columns += 1,
                 7 => t.tops += 1,
                 8 => t.eights += 1,
@@ -3642,7 +3640,7 @@ impl App {
                 ..RowData::default()
             });
         }
-        if first && new.continuation.is_none() && kind == Some(PageKind::Artist) {
+        if first && kind == Some(PageKind::Artist) {
             self.find_artist_links(generation);
         }
         if new.continuation.is_some() {

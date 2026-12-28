@@ -314,8 +314,6 @@ export struct RowData {
     subtitle: string,
     item: ItemData,
     cards: [ItemData],
-    // kind 23: an artist's links, under their About.
-    links: [ArtistLink],
     style: int,
     // The 1-based track number, for styles 1 and 2.
     number: int,
@@ -379,8 +377,6 @@ export struct RowTally {
     episodes: int,
     heroes: int,
     abouts: int,
-    // kind 23
-    links: int,
     columns: int,
     tops: int,
     eights: int,
@@ -488,6 +484,8 @@ export struct PageHeader {
     // Its songs have people on them (who added each, or who it's for):
     // the list keeps a column for their faces.
     people: bool,
+    // An artist's links elsewhere, found after the page has come.
+    links: [ArtistLink],
     // Its songs can be voted on: the list has a votes column.
     voting: bool,
     // A playlist of the user's own: chips under the actions to add songs
@@ -6723,23 +6721,26 @@ component PanelTitle inherits LinkText {
         : root.rest-color;
 }
 
-// An artist's links elsewhere, a logo each, the first one's ink on the
-// page's edge. They come after the page, so they fade in.
+// An artist's links elsewhere, a logo each, the last one's ink on the
+// right edge of its box. They come after the page, so they fade in.
 component ArtistLinks inherits Rectangle {
     in property <[ArtistLink]> links;
     callback open(string);
+    // The room there is for them: past it they stand closer.
+    in property <length> most;
+    property <length> step: min(44px, root.most / max(1, root.links.length));
     property <bool> made;
     init => { root.made = true; }
-    y: 0;
-    width: 0;
+    width: root.links.length * root.step;
     height: 36px;
     opacity: root.made ? 1 : 0;
     animate opacity { duration: Fade.arrive; easing: ease-out; }
     for link[i] in root.links: IconButton {
-        x: i * 44px - (self.width - IconSize.of(IconRole.control) * 0.81) / 2;
+        x: root.width - (root.links.length - 1 - i) * root.step - self.width + (self.width - IconSize.of(IconRole.control) * 0.81) / 2;
         y: 0;
+        width: min(36px, root.step);
         icon: link.icon;
-        tone: IconTone.idle;
+        tone: IconTone.art;
         tip: link.name;
         clicked => { root.open(link.url); }
     }
@@ -11759,6 +11760,7 @@ component DetailHeader inherits Rectangle {
     callback byline-clicked();
     // A collaborative playlist's members were clicked.
     callback members-clicked();
+    callback open-link(string);
     // A right click or the dots button.
     callback menu();
     callback add-songs();
@@ -12141,6 +12143,31 @@ component DetailHeader inherits Rectangle {
                 }
             }
         }
+    }
+
+    // An artist's links, at the right of the line about their audience, or
+    // where the page is too narrow for both, in the header's top corner.
+    meta-measure := Text {
+        visible: false;
+        text: root.data.meta;
+        font-size: 14px;
+    }
+    property <bool> links-up: meta-measure.preferred-width + 24px + root.data.links.length * 44px > root.words-w;
+    // Darkens the picture behind them there.
+    if root.banner: Rectangle {
+        y: 0;
+        height: 96px;
+        opacity: root.links-up && root.data.links.length > 0 ? 1 : 0;
+        animate opacity { duration: Fade.arrive; easing: ease-out; }
+        background: @linear-gradient(180deg, #000000a0 0%, #00000000 100%);
+    }
+    if root.data.links.length > 0: ArtistLinks {
+        most: root.words-w;
+        x: root.width - self.width - Edge.page;
+        // Centred on that line, 26px high at the foot of the words.
+        y: root.links-up ? Edge.page : root.top - Edge.page - 13px - self.height / 2;
+        links: root.data.links;
+        open(url) => { root.open-link(url); }
     }
 
     // The band: the big round play button, then the page's actions as
@@ -15541,7 +15568,6 @@ export component AppWindow inherits Window {
             + root.row-tally.episodes * 206px
             + root.row-tally.heroes * (hero-height + 12px)
             + root.row-tally.abouts * 84px
-            + root.row-tally.links * 52px
             + root.row-tally.columns * 32px
             + root.row-tally.tops * 156px
             + root.row-tally.eights * 104px
@@ -15574,7 +15600,6 @@ export component AppWindow inherits Window {
             : kind == 3 && style == 1 ? 236px
             : kind == 4 ? hero-height + 12px
             : kind == 5 ? 84px
-            : kind == 23 ? 52px
             : kind == 6 ? 32px
             : kind == 7 ? 156px
             : kind == 8 ? 104px
@@ -16653,6 +16678,7 @@ export component AppWindow inherits Window {
                                     like => { root.toggle-like-page(); }
                                     byline-clicked => { root.byline-clicked(); }
                                     members-clicked => { root.collab-show(); }
+                                    open-link(url) => { root.open-web(url); }
                                     menu => { root.show-menu(3, 0); }
                                 }
                                 if row.kind == 20 && root.compact: ArtistSide {
@@ -16666,11 +16692,6 @@ export component AppWindow inherits Window {
                                     songs-clicked => { root.your-songs(); }
                                     latest-activated => { root.item-activated(root.artist-aside.latest.id); }
                                     latest-menu => { root.show-menu(0, root.artist-aside.latest.id); }
-                                }
-                                if row.kind == 23: ArtistLinks {
-                                    x: Edge.page;
-                                    links: row.links;
-                                    open(url) => { root.open-web(url); }
                                 }
                                 if row.kind == 5: Text {
                                     x: Edge.page;
