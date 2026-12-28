@@ -136,7 +136,7 @@ fun SingingSheet(controller: MediaController) {
                         LiveTag(badge, Tonearm.text)
                     }
                 }
-                if (singing.trouble.isNotEmpty()) Dim(singing.trouble, 13.sp, modifier = Modifier.padding(top = 2.dp))
+                if (singing.trouble.isNotEmpty()) Dim(singing.trouble, 13.sp, lines = 3, modifier = Modifier.padding(top = 2.dp))
                 SeekTrack(
                     singing.level,
                     Modifier.padding(top = 12.dp).semantics { contentDescription = "Vocals" },

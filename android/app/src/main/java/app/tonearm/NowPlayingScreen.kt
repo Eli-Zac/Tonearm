@@ -424,7 +424,7 @@ fun NowPlayingScreen(
                     delay(1000)
                 }
             }
-            Row(Modifier.fillMaxWidth().height(22.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().height(lineHeight(22)), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                     if (now.party.isNotEmpty()) {
                         // A remote's "Playing on …", with the count after it.

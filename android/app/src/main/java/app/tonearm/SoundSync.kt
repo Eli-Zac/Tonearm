@@ -71,7 +71,7 @@ fun SoundSyncSheet() {
             Column(Modifier.padding(horizontal = 20.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Column {
                     Title("Sound sync", size = 20.sp, weight = FontWeight.Bold)
-                    Dim("Move the slider until the lyrics land with what you hear.", 13.sp, lines = 2, modifier = Modifier.padding(top = 2.dp))
+                    Dim("Move the slider until the lyrics land with what you hear.", 13.sp, lines = 3, modifier = Modifier.padding(top = 2.dp))
                 }
                 output?.let { SoundSyncControls(it, playing = true) }
             }

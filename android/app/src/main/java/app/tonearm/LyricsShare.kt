@@ -73,8 +73,9 @@ fun LyricsShareSheet(song: LyricsToShare, onToast: (String) -> Unit, onClose: ()
     val picture = rememberGraphicsLayer()
     var picked by remember(song) { mutableStateOf(LinesPicked(song.first.toUInt(), song.first.toUInt() + 1u)) }
     var sharing by remember(song) { mutableStateOf(false) }
-    // On its side the phone has room for less of each.
-    val low = LocalConfiguration.current.screenHeightDp < 480
+    // A small phone, or one on its side, has room for less of each.
+    val screen = LocalConfiguration.current.screenHeightDp
+    val low = screen < 480
     Column(
         Modifier.fillMaxWidth().clip(Tonearm.sheetShape).background(Tonearm.raised).navigationBarsPadding()
             .padding(top = 10.dp, bottom = 16.dp),
@@ -82,12 +83,13 @@ fun LyricsShareSheet(song: LyricsToShare, onToast: (String) -> Unit, onClose: ()
         GrabBar(Modifier.align(Alignment.CenterHorizontally))
         Title("Share lyrics", size = 20.sp, weight = FontWeight.Bold, modifier = Modifier.padding(start = 20.dp, top = 14.dp, bottom = 14.dp))
         Box(Modifier.align(Alignment.CenterHorizontally).clip(Tonearm.panelShape)) {
-            Picture(picture, shownHeight = if (low) 120.dp else 340.dp) {
+            Picture(picture, shownHeight = if (low) 120.dp else if (screen < 720) 240.dp else 340.dp) {
                 LyricsCard(song, song.lines.subList(picked.start.toInt(), picked.end.toInt()))
             }
         }
         val list = rememberLazyListState(initialFirstVisibleItemIndex = (song.first - 1).coerceAtLeast(0))
-        LazyColumn(Modifier.fillMaxWidth().padding(vertical = 14.dp).height(if (low) 96.dp else 200.dp), state = list) {
+        // Gives way to the Share button where both don't fit.
+        LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth().padding(vertical = 14.dp).heightIn(max = if (low) 96.dp else 200.dp), state = list) {
             itemsIndexed(song.lines) { i, line ->
                 val on = i.toUInt() in picked.start until picked.end
                 Row(

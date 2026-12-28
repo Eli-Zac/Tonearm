@@ -1436,7 +1436,8 @@ internal fun SubpageRow(
             }
         }
         Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
-            Title(title, size = 16.sp)
+            // Alone, it may wrap: its room grows with the text size.
+            Title(title, size = 16.sp, lines = if (subtitle?.isEmpty() == true) 2 else 1)
             // No line under it at all: the title alone, in the middle.
             if (subtitle?.isEmpty() == true) return@Column
             Spacer(Modifier.height(3.dp))
