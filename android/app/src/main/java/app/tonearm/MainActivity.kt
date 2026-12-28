@@ -103,7 +103,10 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        joinParty(intent)
+        // Only as first asked: Android hands the same link or voice request
+        // back when it closed the app and opens it again.
+        val again = savedInstanceState != null || intent.flags and android.content.Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+        if (!again) joinParty(intent)
     }
 
     override fun onNewIntent(intent: android.content.Intent) {
