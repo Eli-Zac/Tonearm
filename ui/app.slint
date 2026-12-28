@@ -2330,7 +2330,10 @@ export global Hero {
     // The window's height, which an artist's banner takes its share of.
     in-out property <length> window: 1000px;
     public pure function art(compact: bool) -> length { return compact ? 152px : 232px; }
-    public pure function disc(compact: bool) -> length { return compact ? 48px : 56px; }
+    // The play button, the same in the header and in the bar the page scrolls into.
+    out property <length> disc: 44px;
+    // That bar, with the play button and the title (`BarHeader`).
+    out property <length> bar: 64px;
     // A release not out yet has a countdown card, which on a narrow page
     // stands under the words (on a wide one, at the header's right).
     public pure function top(data: PageHeader, compact: bool) -> length {
@@ -2339,13 +2342,12 @@ export global Hero {
             : data.kind == 7 ? (compact ? 152px : 224px)
             : art(compact) + Edge.page * 2 + (data.countdown-day != "" && compact ? 106px : 0px);
     }
-    public pure function band(compact: bool) -> length { return disc(compact) + Edge.page * 2; }
+    out property <length> band: disc + Edge.page * 2;
     // Add songs and Edit details, and the room under them.
     public pure function chips(data: PageHeader) -> length { return data.own ? 48px : 0px; }
-    // A slim header: the play button and the title on one line, no cover.
-    public pure function slim(compact: bool) -> length { return Edge.page + disc(compact) + 12px; }
     public pure function height(data: PageHeader, compact: bool) -> length {
-        return data.slim ? slim(compact) : top(data, compact) + band(compact) + chips(data);
+        // A slim header is the bar itself, there from the start.
+        return data.slim ? bar : top(data, compact) + band + chips(data);
     }
 }
 
@@ -6835,39 +6837,41 @@ component ArtistAboutCard inherits Rectangle {
     }
 }
 
-// A list page's header with no cover: the play button and the title on one
-// line (`PageHeader.slim`), as Spotify's liked songs by an artist.
-component SlimHeader inherits Rectangle {
+// The play button and title at the top of a page: what a page's header
+// scrolls into, and all the header one with no cover has (`PageHeader.slim`).
+component BarHeader inherits Rectangle {
     in property <PageHeader> data;
-    in property <bool> compact;
+    // Kept free at the right end.
+    in property <length> spare;
     callback play();
-    disc := Coming {
+    height: Hero.bar;
+    if root.data.can-play: disc := Coming {
         bones: root.data.bones;
         x: Edge.page;
-        y: Edge.page;
-        width: Hero.disc(root.compact);
+        y: (root.height - self.height) / 2;
+        width: Hero.disc;
         height: self.width;
         corner: self.width / 2;
         PlayDisc {
             opacity: disc.shown;
-            size: Hero.disc(root.compact);
+            size: Hero.disc;
             playing: Now.page != "" && Now.page == Now.from && Now.playing;
             starting: Now.page != "" && Now.page == Now.starting;
+            mixed: root.data.mixing;
             tip: self.playing ? "Pause" : "Play";
             clicked => { root.play(); }
         }
     }
     Words {
         bones: root.data.bones;
-        x: Edge.page + Hero.disc(root.compact) + 16px;
-        y: Edge.page;
-        width: root.width - self.x - Edge.page;
-        height: Hero.disc(root.compact);
+        x: Edge.page + (root.data.can-play ? Hero.disc + 12px : 0px);
+        y: 0;
+        width: root.width - self.x - Edge.page - root.spare;
+        height: root.height;
         text: root.data.title;
         tone: Theme.text;
-        font-size: 28px;
+        font-size: 24px;
         font-weight: 800;
-        letter-spacing: -0.02 * 28px;
         overflow: elide;
         vertical-alignment: center;
     }
@@ -11715,7 +11719,7 @@ component DetailHeader inherits Rectangle {
     callback edit-details();
     property <length> top: Hero.top(root.data, root.compact);
     property <length> art-size: Hero.art(root.compact);
-    property <length> disc: Hero.disc(root.compact);
+    property <length> disc: Hero.disc;
     property <bool> banner: root.data.banner;
     property <bool> side-art: !root.banner && root.data.kind != 7;
     property <length> text-x: root.side-art ? Edge.page * 2 + root.art-size : Edge.page;
@@ -12229,7 +12233,7 @@ component DetailHeader inherits Rectangle {
     // The user's own playlist: ways to add to it and change it.
     if root.data.own: HorizontalLayout {
         x: Edge.page;
-        y: root.top + Hero.band(root.compact);
+        y: root.top + Hero.band;
         height: 32px;
         spacing: 8px;
         alignment: start;
@@ -16294,6 +16298,12 @@ export component AppWindow inherits Window {
                             height: root.page-pull + 1px;
                             background: root.shown-page-tint.mix(Theme.island, 0.78);
                         }
+                        // A slim header's colour, fading out under the first songs.
+                        if root.header.slim && root.rows.length > 0 && root.rows[0].kind == 4: Rectangle {
+                            y: root.page-pull + page-box.hero-left - 12px - root.hero-height;
+                            height: 160px;
+                            background: @linear-gradient(180deg, root.shown-page-tint.with-alpha(0.78) 0%, root.shown-page-tint.with-alpha(0) 100%);
+                        }
                         // An artist's column beside Popular, on a wide page:
                         // over the list, level with Popular's heading as it
                         // scrolls, the rows beside it leaving it room.
@@ -16558,19 +16568,9 @@ export component AppWindow inherits Window {
                                     open(b) => { root.open-browse(b); }
                                     menu(id) => { root.show-menu(0, id); }
                                 }
-                                if row.kind == 4 && root.header.slim: SlimHeader {
-                                    property <length> bottom: self.absolute-position.y + self.height + 12px;
-                                    changed bottom => { root.hero-bottom = self.bottom; }
-                                    init => {
-                                        root.hero-bottom = self.bottom;
-                                        root.hero-fit = 0;
-                                    }
-                                    y: 0;
-                                    width: parent.width;
-                                    height: root.hero-height;
-                                    data: root.header;
-                                    compact: root.compact;
-                                    play => { root.play-page(false); }
+                                // A slim one is drawn by the bar, over the list.
+                                if row.kind == 4 && root.header.slim: Rectangle {
+                                    init => { root.hero-fit = 0; }
                                 }
                                 if row.kind == 4 && !root.header.slim: DetailHeader {
                                     // Where the hero ends in the window, for the
@@ -16768,53 +16768,33 @@ export component AppWindow inherits Window {
                     // as the hero scrolls away. The page's name and play button
                     // come in once the hero's own play button passes under it,
                     // and the column titles stick when they reach it.
-                    property <float> bar-t: max(0, min(1, 1 - (self.hero-left - 64px) / max(1px, root.hero-height + 12px - 64px)));
-                    // A slim header starts under the bar: once the bar has covered it.
-                    property <bool> named: self.hero-left < 64px + (root.header.slim ? 0px
-                        : 12px + Hero.chips(root.header) + Edge.page + Hero.disc(root.compact));
-                    property <bool> stuck: self.hero-left < 64px;
+                    property <float> bar-t: max(0, min(1, 1 - (self.hero-left - Hero.bar) / max(1px, root.hero-height + 12px - Hero.bar)));
+                    property <bool> named: root.header.slim
+                        || self.hero-left < Hero.bar + 12px + Hero.chips(root.header) + Edge.page + Hero.disc;
+                    property <bool> stuck: self.hero-left < Hero.bar;
                     property <int> columns: root.rows.length > 1 && root.rows[1].kind == 6 ? root.rows[1].style : 0;
                     if root.header.kind != 0 && page-box.bar-t > 0: Rectangle {
                         y: 0;
                         x: 0;
                         width: page-list.width;
-                        height: 64px;
+                        height: Hero.bar;
                         background: root.shown-page-tint.darker(0.45).with-alpha(page-box.bar-t);
                         // Once it shows the name, clicks stop at the bar.
                         if page-box.named: TouchArea { }
                     }
-                    if root.header.kind != 0 && page-box.bar-t > 0: sticky-name := Rectangle {
+                    // On a page with a slim header it is the header, and never moves.
+                    if root.header.kind != 0 && (page-box.bar-t > 0 || root.header.slim): BarHeader {
                         x: 0;
                         y: 0;
                         width: page-list.width;
-                        height: 64px;
                         opacity: page-box.named ? 1 : 0;
                         animate opacity { duration: 180ms; easing: ease-out; }
-                        // The same button as the page's own, mix mode look and all.
-                        if root.header.can-play && !root.header.bones: PlayDisc {
-                            x: 16px;
-                            y: 10px;
-                            size: 44px;
-                            playing: Now.page != "" && Now.page == Now.from && Now.playing;
-                        starting: Now.page != "" && Now.page == Now.starting;
-                            mixed: root.header.mixing;
-                            clicked => {
-                                if page-box.named {
-                                    root.play-page(false);
-                                }
+                        data: root.header;
+                        spare: list-tools.shown ? list-tools.width + 16px : 0px;
+                        play => {
+                            if page-box.named {
+                                root.play-page(false);
                             }
-                        }
-                        Text {
-                            x: root.header.can-play ? 72px : 24px;
-                            y: 0;
-                            height: 64px;
-                            width: parent.width - self.x - (list-tools.shown ? Edge.page + list-tools.width : 0px) - 16px;
-                            text: root.header.bones ? "" : root.header.title;
-                            color: Theme.text;
-                            font-size: 24px;
-                            font-weight: 800;
-                            vertical-alignment: center;
-                            overflow: elide;
                         }
                     }
                     Rectangle {
@@ -16823,8 +16803,8 @@ export component AppWindow inherits Window {
                             property <length> hero-top: page-box.hero-left - 12px - root.hero-height + root.page-pull;
                             x: parent.width - Edge.page - self.width;
                             // Beside the header's actions, then in the middle of the bar.
-                            y: max((64px - self.height) / 2, self.hero-top + Hero.top(root.header, root.compact)
-                                + Edge.page + (Hero.disc(root.compact) - self.height) / 2);
+                            y: max((Hero.bar - self.height) / 2, self.hero-top + Hero.top(root.header, root.compact)
+                                + Edge.page + (Hero.disc - self.height) / 2);
                             shown: root.header.has-list && !root.header.bones && !root.header.slim && root.rows.length > 0 && root.rows[0].kind == 4;
                             album: root.header.kind == 2 || root.header.kind == 4;
                             compact: root.compact;
@@ -16835,7 +16815,7 @@ export component AppWindow inherits Window {
                             find-edited(text) => {
                                 // Searched from down the list: from the first match, under the bar.
                                 if page-box.stuck && text != "" {
-                                    page-list.content-y = min(0px, page-list.content-y + root.page-scroll - (root.hero-height + 12px - 64px));
+                                    page-list.content-y = min(0px, page-list.content-y + root.page-scroll - (root.hero-height + 12px - Hero.bar));
                                 }
                                 root.page-find-edited(text);
                             }
@@ -16843,7 +16823,7 @@ export component AppWindow inherits Window {
                         }
                     }
                     if root.header.kind != 0 && page-box.stuck && page-box.columns > 0: Rectangle {
-                        y: 64px;
+                        y: Hero.bar;
                         x: 0;
                         width: page-list.width;
                         height: 36px;
