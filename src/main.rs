@@ -6367,7 +6367,12 @@ impl App {
             }
             // Now playing spread over the page, or back.
             (true, false, false) if text.eq_ignore_ascii_case("e") => {
-                self.ui.set_np_expanded(!self.ui.get_np_expanded());
+                if self.ui.get_np_expanded() {
+                    self.ui.set_np_expanded(false);
+                } else {
+                    // Lyrics, or a closed panel, makes way for Now playing.
+                    self.ui.invoke_open_big_lyrics();
+                }
             }
             // A music video over the whole screen, or back.
             (true, false, false) if text.eq_ignore_ascii_case("f") => {
