@@ -517,10 +517,7 @@ impl Tonearm {
             // The phone keeps its own media volume.
             Command::Volume(_) => {}
             Command::Shuffle(on) => self.set_shuffle(on),
-            Command::Repeat(mode) => {
-                self.queue.lock().unwrap().set_repeat(mode);
-                self.changed();
-            }
+            Command::Repeat(mode) => self.repeat_here(mode),
             // Off this thread: finding the other version may ask the network.
             Command::SwitchVersion => {
                 std::thread::spawn(|| {

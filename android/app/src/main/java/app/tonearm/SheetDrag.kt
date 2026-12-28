@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -88,6 +89,20 @@ fun androidx.compose.foundation.layout.BoxScope.Sheet(open: Boolean, onClose: ()
             .graphicsLayer { translationY = off.value * size.height },
     ) {
         DragToClose(open, onClose, content)
+    }
+    // The second tap of a double tap on what opened it picks nothing.
+    var opening by remember { mutableStateOf(open) }
+    LaunchedEffect(open) {
+        opening = open
+        delay(350)
+        opening = false
+    }
+    if (opening) {
+        Box(
+            Modifier.fillMaxSize().pointerInput(Unit) {
+                awaitPointerEventScope { while (true) awaitPointerEvent().changes.forEach { it.consume() } }
+            },
+        )
     }
 }
 

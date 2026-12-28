@@ -5320,6 +5320,8 @@ impl App {
                 }
                 app.radio_failed.set(result.is_err());
                 match result {
+                    // Not a queue set to repeat meanwhile.
+                    Ok(_) if app.player.borrow().queue.repeat != Repeat::Off => {}
                     Ok((items, _)) => app.extend_queue(items, true),
                     // Asked again until it comes, as the phone does.
                     Err(_) => {
@@ -6263,6 +6265,11 @@ impl App {
             player.queue.repeat
         };
         self.ui.set_repeat(repeat.number());
+        if repeat == Repeat::All {
+            // Autoplay's songs went, so another one may follow now.
+            self.rebuild_queue_model();
+            self.prefetch_next();
+        }
         self.save_session();
         // Turning repeat off near the end lets the radio carry on.
         self.extend_with_radio();

@@ -978,6 +978,8 @@ impl Tonearm {
         // the last one's place (see `step`).
         self.loading.store(true, Ordering::SeqCst);
         let hosts = !preview && party::hosts_here();
+        // The same list played again gets its radio again.
+        self.topped_for.lock().unwrap().clear();
         {
             let mut queue = self.queue.lock().unwrap();
             if hosts {
@@ -1416,8 +1418,7 @@ impl Tonearm {
         if self.connect_remote_repeat(repeat) || self.remote_view().is_some() {
             return;
         }
-        self.queue.lock().unwrap().set_repeat(repeat);
-        self.changed();
+        self.repeat_here(repeat);
     }
 
     /// Pauses, or for a guest asks the host to.
@@ -1780,6 +1781,14 @@ impl Tonearm {
         })
     }
 
+    /// This phone's own queue repeats so. Autoplay's songs may have gone, so
+    /// it can ask for them again.
+    pub(crate) fn repeat_here(&self, repeat: Repeat) {
+        self.queue.lock().unwrap().set_repeat(repeat);
+        self.topped_for.lock().unwrap().clear();
+        self.changed();
+    }
+
     /// Whether `top_up` has something to do: the queue wants autoplay and
     /// the last song's radio is not asked for yet. Cheap, for the queue
     /// thread to check often.
@@ -1826,8 +1835,9 @@ impl Tonearm {
             return;
         };
         let mut queue = self.queue.lock().unwrap();
-        // Only onto the same queue, still ending with that song.
-        if queue.items().last().map(|s| &s.video_id) != Some(&last.video_id) {
+        // Only onto the same queue, still ending with that song, and not one
+        // set to repeat meanwhile.
+        if queue.repeat != Repeat::Off || queue.items().last().map(|s| &s.video_id) != Some(&last.video_id) {
             return;
         }
         let known: std::collections::HashSet<String> = queue.items().iter().map(|s| s.video_id.clone()).collect();

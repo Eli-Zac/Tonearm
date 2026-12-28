@@ -490,10 +490,16 @@ impl<T> Queue<T> {
     }
 
     /// The repeat button. Tonearm DJ has nothing to repeat: its next song
-    /// is always one still to be picked.
+    /// is always one still to be picked. Repeating the list takes out the
+    /// songs autoplay added after it, unless one of them is playing.
     pub fn set_repeat(&mut self, repeat: Repeat) {
-        if !self.dj {
-            self.repeat = repeat;
+        if self.dj {
+            return;
+        }
+        self.repeat = repeat;
+        if repeat == Repeat::All && self.autoplay.is_some_and(|start| self.index < start) {
+            self.items.truncate(self.autoplay_start());
+            self.autoplay = None;
         }
     }
 
@@ -1188,6 +1194,24 @@ mod tests {
     }
 
     #[test]
+    fn repeating_the_list_leaves_autoplays_songs_out() {
+        let mut q: Queue<u32> = Queue::default();
+        q.set(vec![1, 2], 1);
+        q.extend_autoplay([3, 4]);
+        q.set_repeat(Repeat::All);
+        assert_eq!((q.items(), q.next()), (&[1, 2][..], Step::Play(0)));
+        // Off again, autoplay can add them again.
+        q.set_repeat(Repeat::Off);
+        assert!(q.wants_autoplay());
+        q.extend_autoplay([3, 4]);
+        assert_eq!(q.autoplay_start(), 2);
+        // On one of autoplay's own songs, the whole queue repeats.
+        q.go(2);
+        q.set_repeat(Repeat::All);
+        assert_eq!(q.items(), [1, 2, 3, 4]);
+    }
+
+    #[test]
     fn autoplay_and_the_dj_choose_their_own_songs() {
         let mut q: Queue<i32> = Queue::default();
         q.set(vec![1, 2], 0);
@@ -1323,8 +1347,8 @@ mod tests {
         let same = |a: &u32, b: &u32| a == b;
         let mut q: Queue<u32> = Queue::default();
         q.set(vec![1, 2, 3, 4], 0);
-        q.extend_autoplay([5, 6]);
         q.set_repeat(Repeat::All);
+        q.extend_autoplay([5, 6]);
         q.add(9, |i| *i == 9);
         q.start_party_dj(false);
         assert_eq!((q.items(), q.repeat), (&[1, 9][..], Repeat::Off));
