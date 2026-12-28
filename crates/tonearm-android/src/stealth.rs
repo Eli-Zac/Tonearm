@@ -10,7 +10,7 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use tonearm_core::services;
-use tonearm_core::stealth::{self, Config, OFF_AFTER_CHOICES, PRIVATE_FOR_MS};
+use tonearm_core::stealth::{self, Config, OFF_AFTER_CHOICES};
 
 use crate::{PlayState, Tonearm};
 
@@ -84,15 +84,16 @@ impl Tonearm {
 
 impl Tonearm {
     /// Brings friends, Discord and Last.fm in line with what is hidden now,
-    /// after `before`. `lead`: this phone turned it, so it starts or ends
-    /// the account's private session; a device following another leaves
-    /// that to the one that turned it.
+    /// after `before`. `lead`: this phone turned it, so it ends the
+    /// account's private session; a device following another leaves that to
+    /// the one that turned it, but starts one, as it may have ended its own
+    /// at its start.
     fn stealth_apply(&self, before: Config, lead: bool) {
         let now = stealth::hidden();
         if now.friends != before.friends {
-            if lead {
-                private(now.friends);
-            } else if !now.friends {
+            if lead || now.friends {
+                private();
+            } else {
                 stealth::note_private(false);
             }
         }
@@ -136,17 +137,12 @@ impl Tonearm {
 pub(crate) fn begin() {
     stealth::set_on(false);
     if stealth::left_private() {
-        private(false);
+        private();
     }
 }
 
 /// Starts or ends the private session that hides it from friends, off the
 /// caller's thread.
-fn private(on: bool) {
-    stealth::note_private(on);
-    if tonearm_core::account::current().is_none() {
-        return;
-    }
-    let until = on.then(|| tonearm_core::party::now_ms() + PRIVATE_FOR_MS);
-    std::thread::spawn(move || crate::friends::set_private_until(until));
+fn private() {
+    std::thread::spawn(|| stealth::tell_friends(crate::friends::changed));
 }

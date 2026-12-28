@@ -165,9 +165,9 @@ static VERSION: AtomicU64 = AtomicU64::new(0);
 static FETCHING: AtomicBool = AtomicBool::new(false);
 static POLLING: AtomicBool = AtomicBool::new(false);
 
-/// Stealth mode's private session until `until`, or its end. Blocks.
-pub(crate) fn set_private_until(until: Option<u64>) {
-    if let Ok(me) = friends::change(serde_json::json!({ "private_until": until })) {
+/// Stealth mode changed the profile's private session.
+pub(crate) fn changed(told: Result<friends::Me, String>) {
+    if let Ok(me) = told {
         with(|state| state.book.me = Some(me));
         bump();
     }

@@ -784,19 +784,22 @@ impl App {
     pub(crate) fn friends_change(self: &Rc<Self>, changes: serde_json::Value) {
         std::thread::spawn(move || {
             let result = friends::change(changes);
-            on_ui(move |app| match result {
-                Ok(me) => {
-                    app.friends.borrow_mut().book.me = Some(me);
-                    app.ui.set_friends_note("".into());
-                    app.show_friends();
-                }
-                Err(message) => {
-                    app.ui.set_friends_note(crate::plain(&message).into());
-                    app.toast(message);
-                    app.show_friends();
-                }
-            });
+            on_ui(move |app| app.friends_changed(result));
         });
+    }
+
+    pub(crate) fn friends_changed(self: &Rc<Self>, result: Result<friends::Me, String>) {
+        match result {
+            Ok(me) => {
+                self.friends.borrow_mut().book.me = Some(me);
+                self.ui.set_friends_note("".into());
+            }
+            Err(message) => {
+                self.ui.set_friends_note(crate::plain(&message).into());
+                self.toast(message);
+            }
+        }
+        self.show_friends();
     }
 
     /// Edit profile's Save: the name and the username, whichever changed,
