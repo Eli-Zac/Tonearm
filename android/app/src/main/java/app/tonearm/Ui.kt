@@ -1345,8 +1345,10 @@ class PinnedHeader {
     var play by mutableStateOf<(() -> Unit)?>(null)
     /** Edit playlist, on the user's own playlist: the pen at the top right. */
     var edit by mutableStateOf<(() -> Unit)?>(null)
-    /** The page's menu, at the top right beside the pen (a playlist or
-     *  album; an artist's stays in its row of buttons). */
+    /** An artist's links to other sites, at the top right before the menu,
+     *  once they are found. */
+    var links by mutableStateOf<(() -> Unit)?>(null)
+    /** The page's menu, last at the top right. */
     var menu by mutableStateOf<(() -> Unit)?>(null)
     /** The list's search (`FindScreen`), first at the top right, on a
      *  page with a list of songs. */
@@ -1358,6 +1360,8 @@ class PinnedHeader {
     /** Whether the page is saved, as its Save button has it now, for the
      *  menu to offer the right way. */
     var saved by mutableStateOf<Boolean?>(null)
+    /** The same for an artist's Follow button. */
+    var followed by mutableStateOf<Boolean?>(null)
     var mixed by mutableStateOf(false)
     /** The page's ids, for the play button's sign (`playFace`). */
     var ids by mutableStateOf(emptyList<String?>())
@@ -1387,7 +1391,7 @@ class PinnedHeader {
     }
 
     /** How many buttons are at the top right (`CornerButtons`). */
-    val corners: Int get() = listOfNotNull(search, sort, edit, menu).size
+    val corners: Int get() = listOfNotNull(search, sort, edit, links, menu).size
 
     /** 1 to 0 over the last [fade] pixels before the play button reaches
      *  the bar and takes those buttons' place. */
@@ -1644,7 +1648,9 @@ fun CornerButton(glyph: String, onClick: () -> Unit, modifier: Modifier = Modifi
 
 /** The page's buttons at the top right, grouped in one pill of the back
  *  button's look: the list's search and Sort by, Edit playlist's pen on the
- *  user's own playlist, then the page's menu at the end. They make way for
+ *  user's own playlist, an artist's links, then the page's menu at the end.
+ *  The links come after the page: the pill grows to its left for them, so
+ *  the menu stays where it is. They make way for
  *  the play button (`PinnedHeader.cornersShown`), and come back the same way. */
 @Composable
 private fun BoxScope.CornerButtons(pin: PinnedHeader, fade: Float) {
@@ -1658,6 +1664,9 @@ private fun BoxScope.CornerButtons(pin: PinnedHeader, fade: Float) {
             pin.search?.let { CornerIcon(Icons.search, "Search in this list", it) }
             pin.sort?.let { CornerIcon(Icons.viewList, "Sort by", it, busy = pin.sorting) }
             pin.edit?.let { CornerIcon(Icons.edit, "Edit playlist", it) }
+            AnimatedVisibility(pin.links != null, enter = fadeIn() + expandHorizontally(), exit = fadeOut() + shrinkHorizontally()) {
+                CornerIcon(Icons.globe, "Links", { pin.links?.invoke() })
+            }
             pin.menu?.let { CornerIcon(Icons.dots, null, it, filled = true) }
         }
     }
@@ -1877,9 +1886,9 @@ fun PageHeader(
                 }
                 // A Spotify playlist has only play and shuffle: its menu is
                 // for YouTube Music's.
-                if (pin != null) SideEffect { pin.saved = saved }
-                // A playlist or album's menu is at the top right (`CornerButtons`).
-                if (spotify == null && (header.banner || pin == null || slim)) HeroIcon(Icons.dots, filled = true) {
+                if (pin != null) SideEffect { pin.saved = saved; pin.followed = followed }
+                // The page's menu is at the top right (`CornerButtons`).
+                if (spotify == null && (pin == null || slim)) HeroIcon(Icons.dots, filled = true) {
                     val item = header.asItem(saved, pageId, pageParams)
                     when {
                         header.banner -> actions.pageMenu(item, followed == true)
@@ -1929,29 +1938,25 @@ fun PageHeader(
     }
 }
 
-/** An artist's links to other sites, at the foot of their page, so that
- *  coming after it they move nothing. */
+/** Opens the list of an artist's links to other sites; null until they are
+ *  found, and for an artist with none. */
 @Composable
-private fun ArtistLinks(channel: String, onFailed: (String) -> Unit) {
+private fun artistLinksOpener(channel: String?, onFailed: (String) -> Unit): (() -> Unit)? {
     var links by remember(channel) { mutableStateOf(emptyList<uniffi.tonearm_android.ArtistLink>()) }
     LaunchedEffect(channel) {
-        links = withContext(Dispatchers.IO) { runCatching { uniffi.tonearm_android.artistLinks(channel) }.getOrDefault(emptyList()) }
+        if (channel != null) links = withContext(Dispatchers.IO) { runCatching { uniffi.tonearm_android.artistLinks(channel) }.getOrDefault(emptyList()) }
     }
-    val context = androidx.compose.ui.platform.LocalContext.current
-    AnimatedVisibility(links.isNotEmpty(), enter = fadeIn(), exit = fadeOut()) {
-        Column {
-            SectionHeader("Links", onShowAll = null)
-            androidx.compose.foundation.layout.FlowRow(Modifier.padding(horizontal = 6.dp)) {
-                for (link in links) {
-                    Box(Modifier.semantics { contentDescription = link.name }) {
-                        HeroIcon(siteIcon(link.site)) {
-                            runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(link.url))) }
-                                .onFailure { onFailed("Couldn't open ${link.name}") }
-                        }
-                    }
-                }
+    val context = LocalContext.current
+    return remember(links) {
+        if (links.isEmpty()) null
+        else ({
+            val marks = links.withIndex().associate { (i, link) -> i to siteIcon(link.site) }
+            Choices.open = ChoiceRequest("Links", links.map { it.name }, -1, marks) { i ->
+                val link = links[i]
+                runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(link.url))) }
+                    .onFailure { onFailed("Couldn't open ${link.name}") }
             }
-        }
+        })
     }
 }
 
@@ -3252,12 +3257,13 @@ private fun PageViewBody(
             }
             if (slim) Bones { PinnedBar(pin) }
             // The buttons' place at the top right (search, Sort by and the
-            // menu, and on one of the user's own playlists the pen before
-            // the menu), so they come in where something already was.
-            else if (own || blank == Blank.ALBUM || blank == Blank.PLAYLIST) {
+            // menu, on one of the user's own playlists the pen before the
+            // menu, on an artist's page the menu alone), so they come in
+            // where something already was.
+            else if (own || blank == Blank.ALBUM || blank == Blank.PLAYLIST || blank == Blank.ARTIST) {
                 Bone(
                     Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(8.dp)
-                        .size(width = if (own) 160.dp else 120.dp, height = 40.dp),
+                        .size(width = if (own) 160.dp else if (blank == Blank.ARTIST) 40.dp else 120.dp, height = 40.dp),
                     Tonearm.iconShape,
                 )
             }
@@ -3554,6 +3560,7 @@ private fun PageViewBody(
             val pin = remember(key) {
                 PinnedHeader().apply {
                     saved = shown.header?.saved
+                    followed = shown.header?.followed
                     // Opened again scrolled past the header, which isn't drawn
                     // to say where it is: the bar starts as past it, filled in
                     // with the title and play button, as it was left.
@@ -3587,6 +3594,7 @@ private fun PageViewBody(
             // What the bar shows comes from the page, whether or not its
             // header is drawn.
             shown.header?.let { h ->
+                val openLinks = artistLinksOpener(h.channelId.takeIf { h.banner }, actions::notify)
                 // Before the first frame too, which a side effect comes after.
                 remember(pin) {
                     pin.title = h.title
@@ -3626,9 +3634,13 @@ private fun PageViewBody(
                             }
                         }
                     } else null
-                    // A Spotify playlist has no menu; an artist's is in its row.
-                    pin.menu = if (!h.banner && pageId?.startsWith("spotify:") != true) {
-                        { actions.menu(h.asItem(pin.saved, pageId, pageParams)) }
+                    pin.links = openLinks
+                    // A Spotify playlist has no menu.
+                    pin.menu = if (pageId?.startsWith("spotify:") != true) {
+                        {
+                            val item = h.asItem(pin.saved, pageId, pageParams)
+                            if (h.banner) actions.pageMenu(item, pin.followed == true) else actions.menu(item)
+                        }
                     } else null
                 }
             }
@@ -3806,9 +3818,6 @@ private fun PageViewBody(
                             }
                         }
                     }
-                }
-                if (header?.banner == true && shown.continuation == null) header.channelId?.let { channel ->
-                    item(key = "links", contentType = "links") { ArtistLinks(channel, actions::notify) }
                 }
                 // The rest would not load: says so, rather than the list
                 // just ending as if that were all of it.
