@@ -230,7 +230,13 @@ object WidgetUpdater {
     /** What a widget of this size and these settings shows. */
     private data class Fit(val song: Boolean, val artist: Boolean, val device: Boolean, val progress: Boolean, val controls: Boolean)
 
+    /** How much larger the widget's words are than at the normal text size:
+     *  up to 1.3, as past that they pushed its buttons off its foot. */
+    private fun scale(context: Context) = context.resources.configuration.fontScale.coerceAtMost(1.3f)
+
     private fun fit(context: Context, manager: AppWidgetManager, id: Int): Fit {
+        val scale = scale(context).coerceAtLeast(1f)
+        fun line(dp: Int) = (dp * scale).toInt()
         val parts = WidgetParts.of(context, id)
         val options = manager.getAppWidgetOptions(id)
         // Upright, the widget is its minimum width and maximum height.
@@ -239,13 +245,13 @@ object WidgetUpdater {
         var room = height - 26
         val controls = parts.controls && room >= 52
         if (controls) room -= 52
-        val song = parts.song && room >= 20
-        if (song) room -= 20
-        val artist = song && room >= 18
-        if (artist) room -= 18
+        val song = parts.song && room >= line(20)
+        if (song) room -= line(20)
+        val artist = song && room >= line(18)
+        if (artist) room -= line(18)
         val progress = parts.progress && room >= 14
         if (progress) room -= 14
-        val device = parts.device && room >= 18
+        val device = parts.device && room >= line(18)
         return Fit(song, artist, device, progress, controls)
     }
 
@@ -262,6 +268,9 @@ object WidgetUpdater {
         views.setTextViewText(R.id.widget_device, "Playing on ${shown?.device ?: "This phone"}")
         views.setTextViewText(R.id.widget_title, shown?.title?.ifEmpty { null } ?: "Tonearm")
         views.setTextViewText(R.id.widget_artist, if (shown == null) "Nothing playing" else shown.artist)
+        for ((text, size) in listOf(R.id.widget_title to 15f, R.id.widget_artist to 13f, R.id.widget_device to 12f)) {
+            views.setTextViewTextSize(text, android.util.TypedValue.COMPLEX_UNIT_DIP, size * scale(context))
+        }
         views.setViewVisibility(R.id.widget_device, if (fit.device && shown != null) View.VISIBLE else View.GONE)
         views.setViewVisibility(R.id.widget_title, if (fit.song) View.VISIBLE else View.GONE)
         views.setViewVisibility(R.id.widget_artist, if (fit.artist) View.VISIBLE else View.GONE)

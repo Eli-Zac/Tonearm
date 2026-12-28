@@ -1457,7 +1457,7 @@ private fun FindScreen(
         PinnedHeaderPage("find", list, header = {
             // Back, centred on the box beside it.
             Row(Modifier.padding(start = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                CornerIcon(Icons.left, onClose)
+                CornerIcon(Icons.left, null, onClose)
                 Box(Modifier.weight(1f)) {
                     SearchBox(find, { find = it }, onFocus = {}, hint = hint, focus = true, onSearch = { keyboard?.hide() })
                 }
@@ -1543,7 +1543,11 @@ val LocalUnderPlayer = androidx.compose.runtime.compositionLocalOf { 0.dp }
  *  the order they are shown in, not the list's own. */
 fun pagePlay(header: Header, songs: List<Item>, pageId: String?, actions: Actions, sorted: Boolean = false): (() -> Unit)? {
     val spotify = pageId?.takeIf { it.startsWith("spotify:") }
-    val ordered = (spotify ?: header.playlistId)?.takeIf { (sorted || header.mixLocked) && songs.isNotEmpty() }
+    // YouTube Music's own mix is picked anew each time it is asked for, so
+    // the songs shown play, not another pick of them. Its made playlists
+    // (RDCLAK…) stay as they are.
+    val picked = header.playlistId?.let { it.startsWith("RD") && !it.startsWith("RDCLAK") } == true
+    val ordered = (spotify ?: header.playlistId)?.takeIf { (sorted || header.mixLocked || picked) && songs.isNotEmpty() }
     val start: () -> Unit = when {
         // A Tonearm mix is Tonearm's own, not a YouTube Music
         // playlist: its songs, in the order they mix.
@@ -1578,10 +1582,11 @@ fun GrabBar(modifier: Modifier = Modifier, color: Color = Tonearm.line) {
 private fun Modifier.cornerSurface() =
     statusBarsPadding().padding(8.dp).height(40.dp).clip(Tonearm.iconShape).background(Color(0x9908080A))
 
-/** One icon in a top corner's surface, 40dp square. */
+/** One icon in a top corner's surface, 40dp square. `says` names it for a
+ *  screen reader, where the icon has no name of its own. */
 @Composable
-private fun CornerIcon(glyph: String, onClick: () -> Unit, filled: Boolean = false, busy: Boolean = false) {
-    Box(Modifier.size(40.dp).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
+private fun CornerIcon(glyph: String, says: String?, onClick: () -> Unit, filled: Boolean = false, busy: Boolean = false) {
+    Box(Modifier.size(40.dp).clickable(onClick = onClick).semantics { says?.let { contentDescription = it } }, contentAlignment = Alignment.Center) {
         if (busy) CircularProgressIndicator(color = Tonearm.text, strokeWidth = 2.dp, modifier = Modifier.size(IconRole.Nav.size * 0.8f))
         else Icon(glyph, role = IconRole.Nav, filled = filled)
     }
@@ -1590,7 +1595,7 @@ private fun CornerIcon(glyph: String, onClick: () -> Unit, filled: Boolean = fal
 /** A page's button in a top corner, such as back. */
 @Composable
 fun CornerButton(glyph: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    Box(modifier.cornerSurface()) { CornerIcon(glyph, onClick) }
+    Box(modifier.cornerSurface()) { CornerIcon(glyph, null, onClick) }
 }
 
 /** The page's buttons at the top right, grouped in one pill of the back
@@ -1606,10 +1611,10 @@ private fun BoxScope.CornerButtons(pin: PinnedHeader, fade: Float) {
             Modifier.align(Alignment.TopEnd).graphicsLayer { alpha = shown }.cornerSurface(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            pin.search?.let { CornerIcon(Icons.search, it) }
-            pin.sort?.let { CornerIcon(Icons.viewList, it, busy = pin.sorting) }
-            pin.edit?.let { CornerIcon(Icons.edit, it) }
-            pin.menu?.let { CornerIcon(Icons.dots, it, filled = true) }
+            pin.search?.let { CornerIcon(Icons.search, "Search in this list", it) }
+            pin.sort?.let { CornerIcon(Icons.viewList, "Sort by", it, busy = pin.sorting) }
+            pin.edit?.let { CornerIcon(Icons.edit, "Edit playlist", it) }
+            pin.menu?.let { CornerIcon(Icons.dots, null, it, filled = true) }
         }
     }
 }
@@ -1969,7 +1974,7 @@ private fun MixButton(mixing: Boolean, onClick: () -> Unit) {
         ),
         contentAlignment = Alignment.Center,
     ) {
-        MixedMark(Modifier, IconRole.Page, tone = if (mixing) IconTone.On else IconTone.Idle, sliders = true)
+        MixedMark(Modifier.semantics { contentDescription = if (mixing) "Mix mode on" else "Mix mode off" }, IconRole.Page, tone = if (mixing) IconTone.On else IconTone.Idle, sliders = true)
     }
 }
 
@@ -2742,7 +2747,8 @@ val STACKED = 76.dp
 fun UndoRedo(canUndo: Boolean, canRedo: Boolean, step: (back: Boolean) -> Unit) {
     for ((back, can) in listOf(true to canUndo, false to canRedo)) {
         Box(
-            Modifier.size(36.dp).clip(Tonearm.iconShape).clickable(enabled = can) { step(back) },
+            Modifier.size(36.dp).clip(Tonearm.iconShape).clickable(enabled = can) { step(back) }
+                .semantics { contentDescription = if (back) "Undo" else "Redo" },
             contentAlignment = Alignment.Center,
         ) {
             Icon(
