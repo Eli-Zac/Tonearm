@@ -86,6 +86,8 @@ pub struct Session {
     pub mix: bool,
     /// How many of the songs next were queued by hand, or by a Party.
     pub queued: usize,
+    /// Where in the queue the songs autoplay added begin, once it has.
+    pub autoplay: Option<usize>,
 }
 
 impl Session {
@@ -121,6 +123,7 @@ impl Session {
             "from": self.from,
             "mix": self.mix,
             "queued": self.queued,
+            "autoplay": self.autoplay.map(|at| at.clamp(start, end) - start),
         })
         .to_string()
     }
@@ -135,7 +138,8 @@ impl Session {
         let fits = fitting(&sizes, self.index, most);
         let index = self.index - fits.start;
         let queued = self.queued.min(fits.end - self.index - 1);
-        Session { queue: self.queue[fits].to_vec(), index, queued, ..self.clone() }
+        let autoplay = self.autoplay.map(|at| at.clamp(fits.start, fits.end) - fits.start);
+        Session { queue: self.queue[fits].to_vec(), index, queued, autoplay, ..self.clone() }
     }
 
     pub fn parse(text: &str) -> Option<Session> {
@@ -159,16 +163,19 @@ impl Session {
             from: v["from"].as_str().unwrap_or_default().to_string(),
             mix: v["mix"].as_bool().unwrap_or(false),
             queued: v["queued"].as_u64().unwrap_or(0) as usize,
+            autoplay: v["autoplay"].as_u64().map(|at| at as usize),
         })
     }
 
     /// Puts the session's songs in `queue`, as an app's own songs from
     /// `read`, with the ones queued by hand still next.
     pub fn put_in<T: Clone>(&self, queue: &mut Queue<T>, read: impl Fn(&Item) -> Option<T>) {
-        let before = self.queue.iter().take(self.index).filter(|item| read(item).is_some()).count();
+        let playable = |to: usize| self.queue.iter().take(to).filter(|item| read(item).is_some()).count();
+        let (before, autoplay) = (playable(self.index), self.autoplay.map(playable));
         let songs: Vec<T> = self.queue.iter().filter_map(|item| read(item)).collect();
         queue.restore(songs, before, self.shuffle);
         queue.count_queued(self.queued);
+        queue.count_autoplay(autoplay);
         queue.repeat = self.repeat;
     }
 
@@ -186,6 +193,7 @@ impl Session {
         self.queue = queue.items().iter().map(|song| write(song)).collect();
         self.index = queue.index();
         self.queued = queue.queued();
+        self.autoplay = queue.kept_autoplay();
         self.repeat = queue.repeat;
         out
     }
@@ -250,6 +258,7 @@ mod tests {
             from: "PLmix".into(),
             mix: true,
             queued: 2,
+            autoplay: None,
         }
         .serialize();
         let back = Session::parse(&text).unwrap();
@@ -282,6 +291,25 @@ mod tests {
         session.put_in(&mut queue, read);
         assert_eq!(queue.items(), ["v1", "v2", "v3", "new", "v4"]);
         assert_eq!((queue.current().map(String::as_str), queue.queued()), (Some("v2"), 2));
+    }
+
+    #[test]
+    fn autoplays_songs_are_still_autoplays_when_the_queue_comes_back() {
+        let read = |item: &Item| item.video_id.clone();
+        // Trimmed at the front, and one before autoplay's can't be played.
+        let mut session = Session { queue: (0..1000).map(song).collect(), index: 500, autoplay: Some(503), ..Session::default() };
+        session.queue[501].video_id = None;
+        for back in [session.fitted(1_000_000), session.fitted(20_000), Session::parse(&session.serialize()).unwrap()] {
+            let mut queue = Queue::default();
+            back.put_in(&mut queue, read);
+            assert_eq!(queue.items()[queue.kept_autoplay().unwrap()], "v503");
+        }
+        // Trimmed to end before autoplay's songs: they'd begin at its end.
+        let short = session.fitted(4_000);
+        assert_eq!(short.autoplay, Some(short.queue.len()));
+        // One saved before this was kept has none.
+        let none = Session { autoplay: None, ..session };
+        assert_eq!(Session::parse(&none.serialize()).unwrap().autoplay, None);
     }
 
     #[test]

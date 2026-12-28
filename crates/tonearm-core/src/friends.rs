@@ -551,6 +551,12 @@ impl Asked {
         self.0.remove(account_id);
     }
 
+    /// Those who came have answered, so once they leave they can be invited
+    /// again.
+    pub fn answered(&mut self, came: impl Fn(&str) -> bool) {
+        self.0.retain(|id, _| !came(id));
+    }
+
     pub fn clear(&mut self) {
         self.0.clear();
     }
@@ -807,6 +813,11 @@ mod tests {
         asked.insert("a".into());
         asked.remove("a");
         assert!(!asked.has("a"));
+        // One who came and left again can be invited once more.
+        asked.insert("a".into());
+        asked.insert("b".into());
+        asked.answered(|id| id == "a");
+        assert!(!asked.has("a") && asked.has("b"));
     }
 
     #[test]

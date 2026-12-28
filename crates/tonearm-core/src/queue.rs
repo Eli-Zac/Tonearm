@@ -683,6 +683,17 @@ impl<T> Queue<T> {
         self.end = (self.index + 1 + count).min(self.items.len());
     }
 
+    /// Where autoplay's songs begin, for a session to keep. Tonearm DJ's
+    /// queue is kept without them.
+    pub fn kept_autoplay(&self) -> Option<usize> {
+        self.autoplay.filter(|_| !self.dj).map(|_| self.autoplay_start())
+    }
+
+    /// Counts the songs from `start` on as autoplay's, as a session kept them.
+    pub fn count_autoplay(&mut self, start: Option<usize>) {
+        self.autoplay = start.filter(|start| *start <= self.items.len());
+    }
+
     /// Counts the songs to come as queued again, up to the last that `added`
     /// says somebody queued: a restart puts them back as part of the list.
     pub fn requeue(&mut self, added: impl Fn(&T) -> bool) {

@@ -377,7 +377,9 @@ impl App {
         }
         let signed_in = account::current().is_some();
         let (me, list, asked, invited) = {
-            let state = self.friends.borrow();
+            let mut state = self.friends.borrow_mut();
+            let friends = state.book.list.as_ref().map(|l| l.friends.clone()).unwrap_or_default();
+            state.invited.answered(|id| friends.iter().any(|f| f.profile.account_id == id && self.party_has(f, &friends)));
             (state.book.me.clone(), state.book.list.clone(), state.asked.clone(), state.invited.clone())
         };
         let hosting = self.ui.get_party_on() && self.ui.get_party_host();

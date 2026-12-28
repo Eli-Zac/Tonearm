@@ -60,7 +60,9 @@ impl Tonearm {
     /// Puts a session in the queue, paused at its place, in place of what
     /// was there: the one saved, or one moved here from another device.
     pub(crate) fn apply_session(&self, saved: Session) {
-        let start = saved.queue.iter().take(saved.index).filter(|i| i.video_id.is_some()).count();
+        let playable = |to: usize| saved.queue.iter().take(to).filter(|i| i.video_id.is_some()).count();
+        let start = playable(saved.index);
+        let autoplay = saved.autoplay.map(playable);
         let songs: Vec<Song> = saved.queue.iter().filter_map(from_saved).collect();
         let Some(current) = songs.get(start).cloned() else { return };
         let ms = (saved.position.max(0.0) * 1000.0) as u64;
@@ -69,6 +71,7 @@ impl Tonearm {
         let mut queue = Queue::default();
         queue.restore(songs, start, saved.shuffle);
         queue.count_queued(saved.queued);
+        queue.count_autoplay(autoplay);
         queue.repeat = saved.repeat;
         if saved.from == tonearm_core::dj::live::ID {
             queue.resume_dj();
@@ -175,6 +178,7 @@ impl Tonearm {
                 from: from.unwrap_or_default(),
                 mix,
                 queued: queue.queued(),
+                autoplay: queue.kept_autoplay(),
             };
             Some(session.timed(measured))
         }

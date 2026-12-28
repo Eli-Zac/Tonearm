@@ -357,6 +357,7 @@ impl Tonearm {
         with(|state| {
             let now = party::now_ms();
             let list = state.book.list.clone().unwrap_or_default();
+            state.invited.answered(|id| list.friends.iter().any(|f| f.profile.account_id == id && crate::party::has(f, &list.friends)));
             let me = state.book.me.as_ref().map(|me| MyProfile {
                 person: person(&me.profile),
                 link: me.link.clone(),
