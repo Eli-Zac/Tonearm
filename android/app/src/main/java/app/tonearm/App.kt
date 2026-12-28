@@ -1320,7 +1320,7 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
         val keyboard = with(LocalDensity.current) { WindowInsets.ime.getBottom(this).toDp() }
         AnimatedVisibility(
             toast != null,
-            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 150.dp),
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = maxOf(150.dp, keyboard + 16.dp)),
             enter = slideInVertically(
                 androidx.compose.animation.core.spring(dampingRatio = 0.7f, stiffness = 500f),
             ) { it / 2 } + fadeIn(tween(160)),

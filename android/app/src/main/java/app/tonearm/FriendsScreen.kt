@@ -4,6 +4,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
+import androidx.activity.compose.BackHandler
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -181,6 +182,7 @@ fun FriendsScreen(
     val context = LocalContext.current
     val view = rememberFriends(core)
     var adding by remember { mutableStateOf(false) }
+    BackHandler(enabled = adding) { adding = false }
     var query by remember { mutableStateOf("") }
     var results by remember { mutableStateOf<List<FriendUser>>(emptyList()) }
     var cardClosed by remember { mutableStateOf(false) }
@@ -222,7 +224,7 @@ fun FriendsScreen(
     val scroll = rememberScrollState()
     Box(Modifier.fillMaxSize()) {
         Column(
-            Modifier.fillMaxSize().verticalScroll(scroll).statusBarsPadding().padding(top = 48.dp, bottom = 24.dp + LocalUnderPlayer.current),
+            Modifier.fillMaxSize().imePadding().verticalScroll(scroll).statusBarsPadding().padding(top = 48.dp, bottom = 24.dp + LocalUnderPlayer.current),
         ) {
             TabHeading(if (adding) "Add friends" else "Friend activity") {
                 if (view?.state == 3u && !adding) {
@@ -259,12 +261,13 @@ fun FriendsScreen(
                         v.me?.let { me -> LinkCard(core, me.person.username, me.link, onToast) }
                     }
                     else -> {
-                        if (core.party() == null && !cardClosed) {
+                        if (partyUi.party == null && core.party() == null && !cardClosed) {
                             PartyCard(onClose = { cardClosed = true }) {
                                 scope.launch {
                                     val name = v.me?.person?.name?.split(" ")?.firstOrNull() ?: android.os.Build.MODEL
                                     val failed = withContext(Dispatchers.IO) { runCatching { core.partyStart(name) } }.exceptionOrNull()
                                     if (failed != null) onToast(failed.message ?: "Couldn't start a Party")
+                                    else { partyUi.refresh(core); partyUi.sheet = true }
                                 }
                             }
                             Spacer(Modifier.height(8.dp))
@@ -530,7 +533,7 @@ private fun LinkCard(core: Core, username: String, link: String, onToast: (Strin
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Title("@$username", size = 16.sp, weight = FontWeight.Bold)
             Dim("Share your link, or have a friend scan the code with their phone's camera.", 13.sp, lines = 4)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 PillButton("Copy link", primary = true) {
                     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                     clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Tonearm friend link", link))
@@ -589,7 +592,7 @@ private fun PopupCard(popup: FriendPopup, onDismiss: () -> Unit, onAnswer: (Bool
         Row {
             Face(popup.person, 44.dp)
             Column(Modifier.weight(1f).padding(start = 12.dp, end = 28.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Title(popup.title, size = 15.sp, weight = FontWeight.Bold, lines = 2)
+                Title(popup.title, size = 15.sp, weight = FontWeight.Bold, lines = 4)
                 Dim(popup.line, 13.sp)
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -625,13 +628,14 @@ internal fun FriendsProfileCard(core: Core, onToast: (String) -> Unit, onSetUp: 
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Title("Friends", size = 16.sp)
             Dim("What your friends see of you.", 14.sp)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Face(me.person, 56.dp)
-                Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
-                    Title(me.person.name, size = 16.sp)
-                    Dim("@${me.person.username}", 14.sp)
+            WordsAndControl(most = 0.4f, control = { PillButton("Edit profile") { editing = true } }) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Face(me.person, 56.dp)
+                    Column(Modifier.padding(start = 14.dp)) {
+                        Title(me.person.name, size = 16.sp)
+                        Dim("@${me.person.username}", 14.sp)
+                    }
                 }
-                PillButton("Edit profile") { editing = true }
             }
             SwitchSetting("Share what I listen to", me.sharing, subtitle = "Friends see what you play, and the Party you host, while Tonearm Connect is on.") { on ->
                 scope.call(onToast) { core.friendsSetSharing(on); null }
@@ -660,7 +664,7 @@ private fun EditProfileDialog(core: Core, person: FriendPerson, note: String, on
     androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
         Column(
             Modifier.fillMaxWidth().clip(Tonearm.panelShape).background(Tonearm.raised)
-                .border(1.dp, Tonearm.line, Tonearm.panelShape).padding(20.dp),
+                .border(1.dp, Tonearm.line, Tonearm.panelShape).verticalScroll(rememberScrollState()).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Title("Edit profile", size = 18.sp, weight = FontWeight.Bold)
@@ -691,7 +695,7 @@ private fun EditProfileDialog(core: Core, person: FriendPerson, note: String, on
                 Text(
                     error.ifEmpty { note },
                     color = if (error.isNotEmpty()) Color(0xFFFF8095) else Tonearm.dim,
-                    fontFamily = Tonearm.font, fontSize = 13.sp, maxLines = 1,
+                    fontFamily = Tonearm.font, fontSize = 13.sp, minLines = 2, maxLines = 4,
                 )
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
