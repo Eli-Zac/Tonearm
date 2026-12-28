@@ -56,7 +56,8 @@ pub fn header_data(header: &Header, signed_in: bool) -> PageHeader {
     let artist = header.kind == PageKind::Artist;
     PageHeader {
         kind: kind_number(header.kind),
-        label: header.label.as_str().into(),
+        // An artist's page says so by itself.
+        label: if artist { "".into() } else { header.label.as_str().into() },
         title: header.title.as_str().into(),
         byline: header.byline.as_str().into(),
         byline_browsable: header.byline_browse_id.is_some(),

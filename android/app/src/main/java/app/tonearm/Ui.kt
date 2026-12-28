@@ -1726,7 +1726,8 @@ fun PageHeader(
                     },
                 )
             }
-            val meta = listOf(header.label, header.meta).filter { it.isNotEmpty() }.joinToString(" • ")
+            // An artist's page says so by itself.
+            val meta = listOf(header.label.takeIf { it != "Artist" }.orEmpty(), header.meta).filter { it.isNotEmpty() }.joinToString(" • ")
             if (meta.isNotEmpty()) Dim(meta, 13.sp, lines = 2, modifier = Modifier.padding(top = 2.dp))
             // A release not out yet counts down to its day, ticking, as
             // Apple Music's pre-release pages do.
