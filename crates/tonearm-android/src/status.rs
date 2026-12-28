@@ -113,6 +113,9 @@ impl Tonearm {
         }
         let Some(song) = self.current_song() else { return String::new() };
         let playback = self.playback();
+        if matches!(playback.state, PlayState::Failed) {
+            return "Couldn't play this song".into();
+        }
         let (next, videos) = {
             let queue = self.queue.lock().unwrap();
             let next = queue.follows().and_then(|i| queue.items().get(i).map(|s| s.video_id.clone()));

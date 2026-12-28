@@ -186,7 +186,9 @@ impl Tonearm {
         // A song that ended with nothing after it (the sleep timer, say)
         // plays again: the engine has let go of it.
         let ended = self.audio.status.state.load(Ordering::SeqCst) == audio::ENDED;
-        if !ended && self.waiting().is_none() {
+        // So does one that never started: refused by YouTube, say.
+        let failed = !self.loading.load(Ordering::SeqCst) && !self.song_started();
+        if !ended && !failed && self.waiting().is_none() {
             return false;
         }
         self.play_hold.set(true);

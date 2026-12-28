@@ -648,10 +648,15 @@ impl Tonearm {
         // so Home stops offering it.
         if id.starts_with("VL") && page.header.is_none() && page.shelves.is_empty() {
             if let Some(why) = tonearm_core::youtube_account::why_empty(&self.client) {
-                return Err(why.to_string().into());
+                return why.to_string();
             }
+            // Forgotten, so Home stops offering it.
             self.forget_page(&id);
-        }
+            error
+        })?;
+        // What Quick access and the history kept of this page takes its
+        // name, cover and song count as they are now. Home reads Quick
+        // access again when it is shown.
         if let Some(header) = page.header.as_ref().filter(|_| params.is_none()) {
             tonearm_core::quick_access::note_page(header, &id);
             let text = {
@@ -1405,12 +1410,17 @@ impl Tonearm {
         if self.remote("pause", serde_json::json!({})) {
             return;
         }
-        self.pause_here();
+        // A song still being found, or waiting for a connection, waits too.
+        if self.remote_view().is_none() {
+            self.stand_down();
+        } else {
+            self.pause_here();
+        }
     }
 
     /// Pauses this phone's own player for a call, another app's sound or
-    /// unplugged headphones. A song still being found waits too: a plain
-    /// pause has nothing to pause yet, and it would start over the other app.
+    /// unplugged headphones. A song still being found waits too, or it would
+    /// start over the other app.
     pub fn give_way(&self) {
         if self.remote_view().is_none() {
             self.stand_down();
@@ -1569,15 +1579,17 @@ impl Tonearm {
                 _ => PlayState::Idle,
             }
         };
+        let refused = state == PlayState::Failed && !note.is_empty();
         let error = if note.is_empty() {
             status.error.lock().map(|e| tonearm_core::plain::plain(&e)).unwrap_or_default()
         } else {
             note
         };
         let queue = self.queue.lock().unwrap();
-        // While the next song's stream is found, the engine still holds the
-        // last song's place; the new one starts from the top.
-        let loading = state == PlayState::Loading;
+        // While the next song's stream is found, or when there was none, the
+        // engine still holds the last song's place; the new one starts from
+        // the top.
+        let loading = state == PlayState::Loading || refused;
         // Until the engine has the song open (a song restored at start, one
         // still loading), its length is the one the song's row lists, and a
         // restored song's place is where it will start.
@@ -1950,6 +1962,10 @@ impl Tonearm {
                 // Another song picked meanwhile (one saved on the phone,
                 // say) takes over.
                 while found.is_err() && !offline::online() {
+                    // The last song would go on under this one's name.
+                    let Some(turn) = self.turn_for(request) else { return Ok(()) };
+                    self.audio.stop();
+                    drop(turn);
                     loop {
                         std::thread::sleep(Duration::from_secs(2));
                         if self.request.load(Ordering::SeqCst) != request {
@@ -2470,6 +2486,14 @@ pub fn dj_progress() -> Option<DjProgress> {
 #[uniffi::export]
 pub fn dj_seconds_to_next() -> u64 {
     tonearm_core::dj::seconds_to_next()
+}
+
+/// The making's last line and the strip's two, when too little listening
+/// made no mixes. Empty with mixes.
+#[uniffi::export]
+pub fn dj_none_made() -> Vec<String> {
+    let ((word, line), (strip, under)) = tonearm_core::dj::NONE_MADE;
+    if tonearm_core::dj::any_made() { Vec::new() } else { [word, line, strip, under].map(String::from).to_vec() }
 }
 
 /// When the next mixes come, by the local clock: "today at 10 am",
