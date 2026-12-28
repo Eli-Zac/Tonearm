@@ -12,6 +12,8 @@ const PARTY_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 const MAX_MEMBERS = 50;
 const MAX_MESSAGE = 64 * 1024;
 const MESSAGES_PER_10S = 50;
+/** The host answers every guest's search and song, so it may say more. */
+const HOST_MESSAGES_PER_10S = 300;
 const HOST_GONE_MS = 30 * 60_000; // the Party ends when the host is away this long
 /** A host unheard for this long is gone, though its connection never closed: it pings, and sends its state every 15 s. */
 const HOST_SILENT_MS = 90_000;
@@ -60,6 +62,8 @@ interface Member {
   /** Songs this member has added. */
   added: number;
   joined: number;
+  /** When their last connection closed. */
+  left?: number;
 }
 
 /** What a socket carries through hibernation. */
@@ -278,8 +282,14 @@ export class PartyRoom extends DurableObject {
     if (op === "/join") {
       const input: any = await req.json();
       const members = await this.members();
-      if (members.length >= MAX_MEMBERS) return reply({ error: "this Party is full" }, 403);
       const now = Date.now();
+      // Full: the guest gone longest gives up their place. A minute's grace,
+      // for one still connecting or whose phone lost the network.
+      const online = this.online();
+      const gone = members
+        .filter((m) => !m.host && !online.has(m.id) && now - (m.left ?? m.joined) > 60_000)
+        .sort((a, b) => (a.left ?? a.joined) - (b.left ?? b.joined))[0];
+      if (members.length >= MAX_MEMBERS && !gone) return reply({ error: "this Party is full" }, 403);
       const recent: number[] = ((await this.ctx.storage.get("joins")) ?? []).filter((t: number) => now - t < 60_000);
       if (recent.length >= JOINS_PER_MINUTE) return reply({ error: "too many people joining; wait a minute" }, 429);
       recent.push(now);
@@ -292,6 +302,7 @@ export class PartyRoom extends DurableObject {
         added: 0,
         joined: now,
       };
+      if (members.length >= MAX_MEMBERS) await this.ctx.storage.delete(`member:${gone.id}`);
       await this.ctx.storage.put({ [`member:${member.id}`]: member, joins: recent });
       this.broadcast({ type: "members", members: await this.memberList() });
       return reply({ code: party.code, name: party.name, token, member_id: member.id });
@@ -339,14 +350,14 @@ export class PartyRoom extends DurableObject {
       return;
     }
     const now = Date.now();
+    const seat: Seat | null = ws.deserializeAttachment();
     const times = (this.sent.get(ws) ?? []).filter((t) => now - t < 10_000);
-    if (times.length >= MESSAGES_PER_10S) {
+    if (times.length >= (seat?.host ? HOST_MESSAGES_PER_10S : MESSAGES_PER_10S)) {
       this.send(ws, { type: "error", error: "slow down" });
       return;
     }
     times.push(now);
     this.sent.set(ws, times);
-    const seat: Seat | null = ws.deserializeAttachment();
     if (seat?.dropped) return;
     if (seat?.host) ws.serializeAttachment({ ...seat, seen: now });
 
@@ -483,6 +494,8 @@ export class PartyRoom extends DurableObject {
       const still = this.ctx.getWebSockets(id).filter((s: any) => s !== ws && !this.silent(s)).length;
       if (!still) await this.ctx.storage.setAlarm(Math.min(Date.now() + HOST_GONE_MS, party.created + LIFETIME_MS));
     }
+    const me = members.find((m) => m.id === id);
+    if (me && !me.host && !this.online(ws).has(id)) await this.ctx.storage.put(`member:${id}`, { ...me, left: Date.now() });
     this.broadcast({ type: "members", members: await this.memberList(ws) }, ws);
   }
 

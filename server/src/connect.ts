@@ -234,7 +234,8 @@ export class ConnectHub extends DurableObject {
     for (const ws of this.sockets()) {
       if (skip?.(ws)) continue;
       const info: Info | null = ws.deserializeAttachment();
-      if (info) byId.set(info.id, info);
+      // Its newest connection speaks for it, not one that died without closing.
+      if (info && (info.seen ?? 0) >= (byId.get(info.id)?.seen ?? 0)) byId.set(info.id, info);
     }
     return [...byId.values()].sort((a, b) => a.name.localeCompare(b.name));
   }
@@ -249,6 +250,14 @@ export class ConnectHub extends DurableObject {
     const out: Record<string, Kept> = {};
     for (const [key, kept] of map) out[key.slice("state:".length)] = kept;
     return out;
+  }
+
+  /** Whether a paused device says again what is kept of it, as each does every 15 s: not written again. */
+  private async repeated(id: string, state: any): Promise<boolean> {
+    if (state.playing === true) return false;
+    const kept: Kept | undefined = await this.ctx.storage.get(`state:${id}`);
+    const timeless = (s: any) => JSON.stringify({ ...s, at: 0, at_srv: 0 });
+    return !!kept && timeless(kept.state) === timeless(state);
   }
 
   private broadcastDevices(skip?: (ws: any) => boolean) {
@@ -667,8 +676,9 @@ export class ConnectHub extends DurableObject {
   }
 
   async webSocketMessage(ws: any, raw: string | ArrayBuffer) {
-    // An answer to an assistant's call may be as long as the local server takes.
-    const long = typeof raw === "string" && raw.length <= MAX_REPLY && raw.includes('"assistant_reply"');
+    // An answer to an assistant's call may be as long as the local server
+    // takes, and a queue handed over is long too. Neither is stored.
+    const long = typeof raw === "string" && raw.length <= MAX_REPLY && /"type":"(assistant_reply|hand_off)"/.test(raw);
     if (typeof raw !== "string" || (raw.length > MAX_MESSAGE && !long)) {
       this.send(ws, { type: "error", error: "message too large" });
       return;
@@ -834,7 +844,7 @@ export class ConnectHub extends DurableObject {
       case "state": {
         const state = message.state ?? null;
         if (state === null) await storage.delete(`state:${me.id}`);
-        else await storage.put(`state:${me.id}`, { state, at: now } as Kept);
+        else if (!(await this.repeated(me.id, state))) await storage.put(`state:${me.id}`, { state, at: now } as Kept);
         this.broadcast({ type: "state", from: me.id, state, state_at: now }, ws);
         // Commands from an assistant waiting to hear they were done.
         const waits = this.stateWaits.get(me.id);

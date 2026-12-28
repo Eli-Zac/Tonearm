@@ -244,9 +244,11 @@ export async function recordActivity(
   const profile = await profileOf(env, accountId);
   if (now && profile && !shows(profile, at)) return;
   if (now) {
+    // The app only opened, with a song left paused, is no listening.
     await env.DB.prepare(
       `INSERT INTO activity (account_id, song, playing, at) VALUES (?, ?, ?, ?)
-       ON CONFLICT(account_id) DO UPDATE SET song = excluded.song, playing = excluded.playing, at = excluded.at`,
+       ON CONFLICT(account_id) DO UPDATE SET song = excluded.song, playing = excluded.playing,
+         at = CASE WHEN excluded.playing = 1 OR activity.playing = 1 THEN excluded.at ELSE activity.at END`,
     )
       .bind(accountId, JSON.stringify(now.song), now.playing ? 1 : 0, at)
       .run();
