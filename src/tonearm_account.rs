@@ -96,6 +96,23 @@ impl App {
         }
     }
 
+    /// A device came or went on Tonearm Connect while a pairing code shows:
+    /// one signed in with it is listed, and the used code goes.
+    pub(crate) fn tonearm_devices_changed(self: &Rc<Self>) {
+        if self.ui.get_tonearm_pair_code().is_empty() {
+            return;
+        }
+        std::thread::spawn(|| {
+            let Ok(list) = account::devices() else { return };
+            on_ui(move |app| {
+                if list.iter().any(|d| !app.tonearm_devices.borrow().contains(&d.id)) {
+                    app.ui.set_tonearm_pair_code("".into());
+                    app.tonearm_refresh_devices();
+                }
+            });
+        });
+    }
+
     fn tonearm_refresh_devices(self: &Rc<Self>) {
         std::thread::spawn(|| {
             let result = account::devices();
@@ -375,6 +392,7 @@ impl App {
                 app.show_tonearm_account();
                 app.check_developer();
                 app.connect_end();
+                app.party_signed_out();
                 app.friends_clear();
                 app.show_youtube_note();
             });

@@ -269,7 +269,17 @@ impl App {
         });
     }
 
+    /// Joins from the panel, which shows what goes wrong.
     pub(crate) fn party_join(self: &Rc<Self>, text: String) {
+        self.party_join_or(text, |app, why| app.ui.set_party_note(why.into()));
+    }
+
+    /// Joins from a link, with no panel open to show what goes wrong.
+    pub(crate) fn party_join_link(self: &Rc<Self>, text: String) {
+        self.party_join_or(text, |app, why| app.toast(why));
+    }
+
+    fn party_join_or(self: &Rc<Self>, text: String, failed: fn(&Rc<Self>, String)) {
         let here = self.party.borrow().as_ref().map(|h| (h.ticket.code.clone(), h.ticket.name.clone()));
         if let Some((code, name)) = here {
             return self.toast(if party::code_from(&text) == party::code_from(&code) {
@@ -279,8 +289,7 @@ impl App {
             });
         }
         let Some(code) = party::code_from(&text) else {
-            self.ui.set_party_note("That isn't a Party code or link".into());
-            return;
+            return failed(self, "That isn't a Party code or link".into());
         };
         // Looked at first, not joined: the card asks where to listen.
         self.ui.set_party_busy(true);
@@ -291,7 +300,7 @@ impl App {
                 app.ui.set_party_busy(false);
                 match result {
                     Ok(summary) => app.party_ask(summary),
-                    Err(e) => app.ui.set_party_note(crate::plain(&e).into()),
+                    Err(e) => failed(app, crate::plain(&e)),
                 }
             });
         });
@@ -451,6 +460,14 @@ impl App {
         self.party_leave_here(note);
     }
 
+    /// Signed out of the account, or removed from it: this computer no
+    /// longer hosts the account's Party.
+    pub(crate) fn party_signed_out(self: &Rc<Self>) {
+        if self.party.borrow().as_ref().is_some_and(|h| h.ticket.host) {
+            self.party_leave_here("You left the Party, as this computer is signed out");
+        }
+    }
+
     /// Back to no Party on this computer alone.
     fn party_leave_here(self: &Rc<Self>, note: &str) {
         self.party_timer.stop();
@@ -499,10 +516,7 @@ impl App {
         // Put back for party_leave, which gives the guest their own queue.
         let own = here.own.take();
         if here.ticket.host {
-            let ticket = here.ticket.clone();
-            std::thread::spawn(move || {
-                let _ = party::end(&ticket);
-            });
+            party::end_for_sure(here.ticket.clone());
             self.party_leave("The Party ended");
         } else {
             if here.local {
@@ -1567,7 +1581,7 @@ impl App {
             ui.set_track_title("".into());
             ui.set_track_artist("".into());
             ui.set_track_has_art(false);
-            ui.set_track_art(Image::default());
+            self.show_song_cover(Image::default());
             // The colours kept as well, or the next wave draws them back.
             self.backdrop_of(&Image::default());
             ui.set_buffering(false);

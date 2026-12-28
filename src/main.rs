@@ -10903,7 +10903,7 @@ impl App {
             return;
         }
         if tonearm_core::party::code_from(link).is_some() {
-            self.party_join(link.trim().to_string());
+            self.party_join_link(link.trim().to_string());
         }
     }
 }

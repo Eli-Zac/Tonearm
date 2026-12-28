@@ -428,6 +428,7 @@ impl Tonearm {
             Todo::Refused(message) => note(tonearm_core::plain::plain(&message)),
             Todo::SignedOut => {
                 end();
+                self.party_signed_out();
                 crate::friends::clear();
             }
             Todo::Friends(update) => crate::friends::update(update),

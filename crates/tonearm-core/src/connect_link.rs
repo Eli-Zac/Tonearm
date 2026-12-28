@@ -714,6 +714,13 @@ pub struct Link {
     /// This device changed the Party while the hub couldn't hear it: it is
     /// sent once welcomed, in place of what the hub kept.
     party_unsent: bool,
+    /// When the Party was last sent. A connection lost soon after may have
+    /// lost it too, so it is sent again.
+    party_sent_at: Option<std::time::Instant>,
+    /// Since when the hub can't be reached.
+    lost_at: Option<std::time::Instant>,
+    /// What to tell the user, given with the next [`Link::events`].
+    told: Vec<Todo>,
     /// Stealth mode as this device last heard or set it, and whether it was
     /// set while the hub couldn't hear (sent once welcomed, as the Party).
     stealth: bool,
@@ -826,6 +833,9 @@ impl Link {
             seat_gone: None,
             kept_adds: KeptAdds::default(),
             party_unsent: false,
+            party_sent_at: None,
+            lost_at: None,
+            told: Vec::new(),
             stealth: false,
             stealth_unsent: false,
             enhances: false,
@@ -930,6 +940,7 @@ impl Link {
 
     fn send_party(&mut self) {
         self.party_unsent = false;
+        self.party_sent_at = Some(std::time::Instant::now());
         self.live.send_party(self.party.as_ref().map_or(Value::Null, seat_json));
     }
 
@@ -1044,7 +1055,7 @@ impl Link {
     /// What came from the hub since the last call, kept here where it is
     /// about who plays what, and the rest for the app to carry out.
     pub fn events(&mut self) -> Vec<Todo> {
-        let mut todo = Vec::new();
+        let mut todo = std::mem::take(&mut self.told);
         self.send_dj();
         for event in self.live.events() {
             match event {
@@ -1057,6 +1068,7 @@ impl Link {
                     self.devices = devices;
                     crate::library_share::learn(&self.devices, &self.you);
                     self.live_now = true;
+                    self.lost_at = None;
                     self.pacer.reset();
                     if self.party_unsent {
                         // What this device did while away counts over what the hub kept.
@@ -1131,7 +1143,11 @@ impl Link {
                 Event::Refused(message) => {
                     todo.push(Todo::Refused(crate::account::sentence(&message)));
                 }
-                Event::Reconnecting => self.live_now = false,
+                Event::Reconnecting => {
+                    self.live_now = false;
+                    self.lost_at.get_or_insert_with(std::time::Instant::now);
+                    self.party_unsent |= self.party_sent_at.is_some_and(|at| at.elapsed() < MAYBE_LOST);
+                }
                 Event::SignedOut => todo.push(Todo::SignedOut),
                 Event::Friends(update) => todo.push(Todo::Friends(update)),
                 Event::Enhance(song) => todo.push(Todo::Enhance(song)),
@@ -1156,6 +1172,13 @@ impl Link {
     /// on its own (a Party has its player).
     pub fn step(&mut self, mine: Value, playing: bool, may_be_remote: bool) -> Role {
         if !self.live_now {
+            // The other device out of reach for a while, this one is its own
+            // again rather than a remote that does nothing.
+            if self.remote.is_some() && self.lost_at.is_some_and(|at| at.elapsed() >= REMOTE_WAIT) {
+                self.remote = None;
+                crate::mix_report::set_remote(None);
+                return Role::LeftRemote;
+            }
             return if self.remote.is_some() { Role::Remote { changed: false } } else { Role::Own };
         }
         // A guest's devices all show the host: none plays for the account.
@@ -1316,10 +1339,24 @@ impl Link {
         }
     }
 
+    /// While a remote without a connection, says so: true, and nothing is
+    /// shown as done.
+    fn out_of_reach(&mut self) -> bool {
+        let Some(remote) = self.remote.as_ref().filter(|_| !self.live_now) else { return false };
+        let words = format!("Couldn't reach {}. Check your connection.", remote.name);
+        if !self.told.iter().any(|t| matches!(t, Todo::Refused(_))) {
+            self.told.push(Todo::Refused(words));
+        }
+        true
+    }
+
     /// While a remote, sends `command` to the active device and shows it
     /// at once (play, pause, seek, shuffle, repeat, volume). False unless a
     /// remote: the app then does it itself.
     pub fn remote_command(&mut self, command: &str, args: Value) -> bool {
+        if self.out_of_reach() {
+            return true;
+        }
         let Some(remote) = self.remote.as_mut() else { return false };
         match command {
             "play" | "pause" | "seek" => {
@@ -1372,6 +1409,9 @@ impl Link {
     /// The Vocals slider moved while a remote: shown at once, and set on the
     /// active device. False unless a remote.
     pub fn remote_vocals(&mut self, level: f32) -> bool {
+        if self.out_of_reach() {
+            return true;
+        }
         let Some(remote) = self.remote.as_mut() else { return false };
         if remote.vocals().is_some() {
             let level = level.clamp(0.0, 1.0);
@@ -1402,6 +1442,9 @@ impl Link {
     /// [`Remote::songs`] (never 0, the one playing) goes from the view at
     /// once, and the active device is asked to take it out.
     pub fn remote_remove(&mut self, index: usize) -> bool {
+        if self.out_of_reach() {
+            return true;
+        }
         let Some(remote) = self.remote.as_mut() else { return false };
         if index == 0 || index >= remote.songs.len() {
             return true;
@@ -1419,6 +1462,9 @@ impl Link {
     /// at once, and the active device is asked to play it next, then to move
     /// it there, which every version knows.
     pub fn remote_put_back(&mut self, item: Item, index: usize) -> bool {
+        if self.out_of_reach() {
+            return true;
+        }
         let Some(remote) = self.remote.as_mut() else { return false };
         let index = index.clamp(1, remote.songs.len().max(1));
         let song = party::song_json(&item);
@@ -1434,6 +1480,9 @@ impl Link {
     /// [`Remote::songs`] goes to `to` (neither 0, the one playing) in the view
     /// at once, and the active device is asked to move it too.
     pub fn remote_move(&mut self, from: usize, to: usize) -> bool {
+        if self.out_of_reach() {
+            return true;
+        }
         let Some(remote) = self.remote.as_mut() else { return false };
         let len = remote.songs.len();
         if from == 0 || to == 0 || from >= len || to >= len || from == to {
@@ -1524,6 +1573,9 @@ impl Link {
     /// None unless a remote.
     pub fn remote_add(&mut self, item: &Item, next: bool) -> Option<String> {
         let name = self.remote.as_ref()?.name.clone();
+        if !self.live_now {
+            return Some(format!("Couldn't reach {name}. Check your connection."));
+        }
         self.remote_command("add", json!({ "item": party::song_json(item), "next": next }));
         Some(if next {
             format!("{} plays next on {name}", item.title)
@@ -1579,6 +1631,9 @@ impl Link {
         if self.remote.is_none() && self.idle {
             return "Nothing is playing to move".into();
         }
+        if !self.live_now {
+            return "Tonearm Connect isn't connected. Check your connection.".into();
+        }
         let to = row.id.as_deref().unwrap_or(&self.you);
         self.live.transfer(from, to);
         match row.id {
@@ -1619,6 +1674,12 @@ impl Link {
         crate::store::save_soon(HOLD_KEY, &json!({ "since": since, "until": until }).to_string());
     }
 }
+
+/// How long a remote waits for a lost connection before it is its own again.
+const REMOTE_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
+/// How long before a connection was found lost what it sent may not have
+/// arrived.
+const MAYBE_LOST: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Where this device's hold on playback is kept between runs of the app.
 const HOLD_KEY: &str = "connect-hold";

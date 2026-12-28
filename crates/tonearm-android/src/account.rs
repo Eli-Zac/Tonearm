@@ -271,6 +271,7 @@ impl Tonearm {
             self.services.stop_and_wait(std::time::Duration::from_secs(2));
         }
         account::sign_out();
+        self.party_signed_out();
         self.services.send(tonearm_core::services::Event::DiscordLinkChanged);
     }
 }

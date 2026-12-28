@@ -587,10 +587,7 @@ impl Tonearm {
         // The account's other devices leave it too.
         crate::connect::set_party(None);
         if here.ticket.host {
-            let ticket = here.ticket.clone();
-            std::thread::spawn(move || {
-                let _ = party::end(&ticket);
-            });
+            party::end_for_sure(here.ticket.clone());
         } else {
             here.live.send(json!({ "type": "leave" }));
             let live = here.live.clone();
@@ -1519,6 +1516,15 @@ impl Tonearm {
                 note(if host { "The Party ended" } else { "You left the Party" });
             }
             (None, None) => {}
+        }
+    }
+
+    /// Signed out of the account, or removed from it: this phone no longer
+    /// hosts the account's Party.
+    pub(crate) fn party_signed_out(&self) {
+        if PARTY.lock().unwrap().as_ref().is_some_and(|h| h.ticket.host) {
+            self.party_leave_here();
+            note("You left the Party, as this phone is signed out");
         }
     }
 

@@ -972,9 +972,11 @@ fn call(method: &str, path: &str, token: Option<&str>, body: Option<Value>) -> R
             let message = response.into_json::<Value>().ok().and_then(|v| v["error"].as_str().map(str::to_string));
             Err(message.unwrap_or_else(|| format!("The server answered {code}")))
         }
-        Err(e) => Err(format!("Couldn't reach the Tonearm server: {e}")),
+        Err(e) => Err(format!("{UNREACHED}: {e}")),
     }
 }
+
+const UNREACHED: &str = "Couldn't reach the Tonearm server";
 
 fn text(v: &Value, key: &str) -> String {
     v[key].as_str().unwrap_or_default().to_string()
@@ -1058,6 +1060,20 @@ pub fn join(code: &str, name: &str) -> Result<Ticket, String> {
 pub fn end(ticket: &Ticket) -> Result<(), String> {
     *HOSTING.lock().unwrap_or_else(|e| e.into_inner()) = None;
     call("DELETE", &format!("/v1/party/{}", ticket.code), Some(&ticket.token), None).map(|_| ())
+}
+
+/// Ends a Party, trying again while the server can't be reached: for as
+/// long as it would keep a Party without its host.
+pub fn end_for_sure(ticket: Ticket) {
+    std::thread::spawn(move || {
+        for wait in [0, 3, 10, 20].into_iter().chain([30; 60]) {
+            std::thread::sleep(Duration::from_secs(wait));
+            match end(&ticket) {
+                Err(message) if message.starts_with(UNREACHED) => {}
+                _ => return,
+            }
+        }
+    });
 }
 
 /// Something that happened in the Party, from the live connection.

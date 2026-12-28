@@ -292,6 +292,7 @@ impl App {
             Todo::Refused(message) => self.toast(message),
             Todo::SignedOut => {
                 self.connect_end();
+                self.party_signed_out();
                 self.show_tonearm_account();
                 self.friends_clear();
             }
@@ -500,6 +501,7 @@ impl App {
                 kind: if row.id.is_none() { 3 } else { kind_of(&row.kind) },
             })
             .collect();
+        crate::on_ui(|app| app.tonearm_devices_changed());
         linked.rows = rows;
         self.ui.set_connect_devices(ModelRc::new(VecModel::from(model)));
     }
