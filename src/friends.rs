@@ -140,7 +140,7 @@ impl App {
                 let live = app.ui.get_connect_live();
                 // Open, the panel is fetched now and then all the same, for
                 // the times ("5 min") and anything missed.
-                if !live || app.ui.get_panel() == 6 {
+                if (!live || app.ui.get_panel() == 6) && !account::resting() {
                     app.friends_refresh();
                 }
             }

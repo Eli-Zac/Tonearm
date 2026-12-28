@@ -413,12 +413,13 @@ pub fn analyses_after(version: u32, after: (i64, &str), limit: usize) -> Vec<(St
 }
 
 pub fn save_analysis(video_id: &str, a: &Analysis) {
-    save_analysis_as(video_id, a, ANALYZER_VERSION);
+    save_analysis_as(video_id, a, ANALYZER_VERSION, now());
 }
 
 /// Keeps an analysis made by `version` of the analyzer, here or on another
-/// device of the account. Never replaces one from a newer analyzer.
-pub fn save_analysis_as(video_id: &str, a: &Analysis, version: u32) {
+/// device of the account, `at` that time in seconds. Never replaces one from
+/// a newer analyzer.
+pub fn save_analysis_as(video_id: &str, a: &Analysis, version: u32, at: i64) {
     let guard = db();
     let Some(db) = guard.as_ref() else {
         return;
@@ -444,7 +445,7 @@ pub fn save_analysis_as(video_id: &str, a: &Analysis, version: u32) {
             a.key,
             a.key_confidence,
             a.waveform,
-            now(),
+            at,
         ],
     );
     if let Err(e) = saved {

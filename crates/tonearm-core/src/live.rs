@@ -3,7 +3,7 @@
 //! (`connect::Connect`) both use it.
 //!
 //! It connects with a token, reconnects with backoff (1 s, doubling up to
-//! 15 s) when the connection drops, pings every 10 s so routers don't drop
+//! 15 s, or 5 min while the server says it can't) when the connection drops, pings every 10 s so routers don't drop
 //! a quiet connection, takes a connection that has heard nothing back for
 //! 25 s as dead (a phone that lost its signal or changed networks sees no
 //! error, its old connection just goes quiet), and measures this device's offset from the server's
@@ -256,6 +256,9 @@ fn secure(host: &str, mut tcp: TcpStream) -> Result<Stream, String> {
 enum Stop {
     /// Try again after a wait.
     Retry(String),
+    /// The server is there but can't take it now (over its limit, or
+    /// failing): longer waits, or everybody's tries keep it down.
+    Busy(String),
     /// Don't: it's over.
     Done,
 }
@@ -298,21 +301,26 @@ fn run(options: Options, outgoing: Receiver<Value>, incoming: Inbox, stop: Arc<A
         }
         first = false;
         let started = Instant::now();
-        match connection(&options, &outgoing, &incoming, &stop, &mut kept, &clock) {
+        let (why, most) = match connection(&options, &outgoing, &incoming, &stop, &mut kept, &clock) {
             Stop::Done => return,
-            Stop::Retry(why) => eprintln!("{}: connection dropped ({why})", options.name),
-        }
+            // Not long at most: a phone back on the network should be back
+            // in the Party soon, and a try with no network fails at once.
+            Stop::Retry(why) => (why, Duration::from_secs(15)),
+            Stop::Busy(why) => (why, Duration::from_secs(300)),
+        };
+        eprintln!("{}: connection dropped ({why})", options.name);
         // A connection that lasted a while starts the waits over.
         if started.elapsed() > Duration::from_secs(60) {
             wait = Duration::from_secs(1);
         }
-        let until = Instant::now() + wait;
+        wait = wait.min(most);
+        // Up to a quarter longer, so devices dropped together don't all come
+        // back together.
+        let until = Instant::now() + wait + wait.mul_f32(account::chance() * 0.25);
         while Instant::now() < until && !stop.load(Ordering::Relaxed) {
             thread::sleep(Duration::from_millis(100));
         }
-        // Not long at most: a phone back on the network should be back in
-        // the Party soon, and a try with no network fails at once.
-        wait = (wait * 2).min(Duration::from_secs(15));
+        wait *= 2;
     }
 }
 
@@ -386,7 +394,7 @@ fn connection(
                 incoming.put(Incoming::Refused(status));
                 return Stop::Done;
             }
-            return Stop::Retry(format!("the server answered {status}"));
+            return Stop::Busy(format!("the server answered {status}"));
         }
         Err(e) => return Stop::Retry(e.to_string()),
     };

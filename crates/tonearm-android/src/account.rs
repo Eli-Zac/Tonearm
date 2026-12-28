@@ -96,6 +96,11 @@ impl Tonearm {
         Ok(account::request_code(&email)?)
     }
 
+    /// The address a code was sent to that still works.
+    pub fn account_code_waiting(&self) -> Option<String> {
+        account::code_waiting()
+    }
+
     /// Signs in with the emailed code.
     pub fn account_sign_in(&self, email: String, code: String) -> Result<TonearmAccount, TonearmError> {
         let signed_in = of(account::sign_in(&email, &code, "")?);
@@ -188,8 +193,9 @@ impl Tonearm {
     pub fn sync_settings(&self) -> Vec<String> {
         // Discord linked or unlinked on another device: show the status the
         // new way here too.
+        static ASKED: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
         let before = tonearm_core::discord_link::linked();
-        if tonearm_core::discord_link::refresh().is_ok_and(|link| link.linked != before) {
+        if tonearm_core::account::hourly(&ASKED) && tonearm_core::discord_link::refresh().is_ok_and(|link| link.linked != before) {
             self.services.send(tonearm_core::services::Event::DiscordLinkChanged);
         }
         let changed = tonearm_core::settings_sync::sync().unwrap_or_default();

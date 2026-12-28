@@ -232,7 +232,7 @@ pub(crate) fn begin() {
                 POLLING.store(false, Ordering::SeqCst);
                 return;
             }
-            if !crate::connect::live() {
+            if !crate::connect::live() && !account::resting() {
                 refresh();
             }
         })

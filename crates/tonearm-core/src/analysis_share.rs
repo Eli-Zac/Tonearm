@@ -13,6 +13,9 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::sync::Mutex;
 
+/// The time kept for an analysis the server gave, before any made here: it
+/// is never sent back.
+const FROM_SERVER: i64 = 0;
 /// The version a shared analysis has to be to be worth taking: one made
 /// with the neural network.
 const SHARED_VERSION: u32 = 4;
@@ -181,7 +184,7 @@ pub fn share_backlog() {
                 let (at, id) = text.split_once(' ')?;
                 Some((at.parse().ok()?, id.to_string()))
             })
-            .unwrap_or((0, String::new()));
+            .unwrap_or((FROM_SERVER + 1, String::new()));
         'outer: loop {
             let batch = library::analyses_after(SHARED_VERSION, (mark.0, &mark.1), 50);
             if batch.is_empty() {
@@ -305,7 +308,7 @@ fn ask(ids: &[String], token: &str) -> Vec<String> {
             }
             let data = entry["data"].as_str().and_then(|text| serde_json::from_str::<Value>(text).ok());
             if let Some(analysis) = data.as_ref().and_then(from_json) {
-                library::save_analysis_as(id, &analysis, version);
+                library::save_analysis_as(id, &analysis, version, FROM_SERVER);
                 if version >= GOOD_ENOUGH {
                     found.push(id.clone());
                 }

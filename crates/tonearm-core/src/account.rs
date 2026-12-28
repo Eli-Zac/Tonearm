@@ -8,7 +8,8 @@
 use crate::innertube::agent;
 use crate::store;
 use serde_json::{json, Value};
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 pub const DEFAULT_SERVER: &str = "https://api.tonearm.eli-zac.dev";
 
@@ -174,7 +175,28 @@ fn device_json(device: &str) -> Value {
 
 /// Asks for a sign-in code to be emailed.
 pub fn request_code(email: &str) -> Result<(), String> {
-    call("POST", "/v1/auth/code", None, Some(json!({ "email": email.trim() }))).map(|_| ())
+    let email = email.trim();
+    let sent = call("POST", "/v1/auth/code", None, Some(json!({ "email": email }))).map(|_| ());
+    // Refused for one just sent, whose answer may have been lost: it is in
+    // the mail all the same.
+    if sent.as_ref().err().is_none_or(|why| why.contains("a code was just sent")) {
+        store::save_soon(CODE_SENT, &format!("{} {email}", crate::party::now_ms()));
+    }
+    sent
+}
+
+const CODE_SENT: &str = "code-sent";
+
+/// The address a sign-in code was sent to, while it still works: the page
+/// left or the app closed meanwhile, its box for the code shows again.
+pub fn code_waiting() -> Option<String> {
+    let kept = store::load(CODE_SENT)?;
+    sent_lately(&kept, crate::party::now_ms()).map(str::to_string)
+}
+
+fn sent_lately(kept: &str, now: u64) -> Option<&str> {
+    let (at, email) = kept.split_once(' ')?;
+    (now.abs_diff(at.parse().ok()?) < 10 * 60_000).then_some(email)
 }
 
 /// Swaps the emailed code for this device's sign-in. `device` names it in the
@@ -249,6 +271,7 @@ fn keep(answer: &Value) -> Result<Account, String> {
         device_id: text("device_id")?,
     };
     store::save("account-token", &text("token")?)?;
+    store::clear(CODE_SENT);
     store::save(
         "account",
         &json!({ "email": account.email, "account_id": account.account_id, "device_id": account.device_id }).to_string(),
@@ -386,6 +409,7 @@ pub(crate) fn call_coded(method: &str, path: &str, token: Option<&str>, body: Op
     if let Ok(answer) | Err(ureq::Error::Status(_, answer)) = &result {
         crate::season::note_time(answer);
     }
+    note_health(result.as_ref().err());
     match result {
         Ok(response) => response.into_json::<Value>().map_err(|e| (0, e.to_string())),
         Err(ureq::Error::Status(code, response)) => {
@@ -402,11 +426,40 @@ pub(crate) fn call_coded(method: &str, path: &str, token: Option<&str>, body: Op
     }
 }
 
+/// A number from 0 to 1, for waits that shouldn't all end together.
+pub(crate) fn chance() -> f32 {
+    use std::hash::{BuildHasher, Hasher};
+    (std::hash::RandomState::new().build_hasher().finish() % 1000) as f32 / 1000.0
+}
+
+/// How long the server is left alone, and until when.
+static RESTING: Mutex<Option<(Duration, Instant)>> = Mutex::new(None);
+
+/// A server over its limit or failing is left alone for a while, longer
+/// each time.
+fn note_health(failed: Option<&ureq::Error>) {
+    let mut resting = RESTING.lock().unwrap_or_else(|e| e.into_inner());
+    *resting = match failed {
+        Some(ureq::Error::Status(429 | 500.., _)) => {
+            let wait = resting.map_or(Duration::from_secs(60), |(wait, _)| (wait * 2).min(Duration::from_secs(900)));
+            Some((wait, Instant::now() + wait))
+        }
+        Some(ureq::Error::Transport(_)) => *resting,
+        _ => None,
+    };
+}
+
+/// Whether to hold off what is asked for only by the clock, not by a person.
+pub fn resting() -> bool {
+    RESTING.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|(_, until)| Instant::now() < until)
+}
+
 /// Forgets the account here only.
 fn forget() {
+    // First, as it notes whose settings these were.
+    crate::settings_sync::forget();
     store::clear("account-token");
     store::clear("account");
-    crate::settings_sync::forget();
     crate::youtube_account::forget_devices();
     crate::history::forget_devices();
     crate::friends::forget_you();
@@ -414,8 +467,22 @@ fn forget() {
     crate::discord_link::forget();
 }
 
+/// Whether an hour has gone by since `asked`, which then is now.
+pub fn hourly(asked: &Mutex<Option<Instant>>) -> bool {
+    let mut asked = asked.lock().unwrap_or_else(|e| e.into_inner());
+    let due = asked.is_none_or(|at| at.elapsed() >= Duration::from_secs(3600));
+    if due {
+        *asked = Some(Instant::now());
+    }
+    due
+}
+
 /// If the server says it lives elsewhere now, remembers that.
 pub(crate) fn follow_move() {
+    static ASKED: Mutex<Option<Instant>> = Mutex::new(None);
+    if !hourly(&ASKED) {
+        return;
+    }
     let Ok(config) = call("GET", "/v1/config", None, None) else { return };
     let Some(host) = config["host"].as_str() else { return };
     let url = format!("https://{}", host.trim_matches('/'));
@@ -428,6 +495,13 @@ pub(crate) fn follow_move() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_code_waits_for_ten_minutes() {
+        assert_eq!(sent_lately("1000000 me@example.com", 1_300_000), Some("me@example.com"));
+        assert_eq!(sent_lately("1000000 me@example.com", 1_600_001), None);
+        assert_eq!(sent_lately("", 5), None);
+    }
 
     #[test]
     fn the_server_defaults_to_the_constant() {

@@ -48,7 +48,10 @@ pub(crate) fn check_discord_link(services: &services::Services) {
 /// Blocks: call off the event loop, signed in.
 fn sync_account(services: &services::Services) {
     use tonearm_core::{history, youtube_account};
-    check_discord_link(services);
+    static ASKED: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    if account::hourly(&ASKED) {
+        check_discord_link(services);
+    }
     tonearm_core::analysis_share::share_backlog();
     if let Ok(changed) = tonearm_core::settings_sync::sync() {
         if !changed.is_empty() {
@@ -83,6 +86,7 @@ impl App {
             self.tonearm_devices.borrow_mut().clear();
             self.ui.set_tonearm_devices(ModelRc::new(VecModel::from(Vec::new())));
             self.ui.set_tonearm_pair_code("".into());
+            self.tonearm_code_waiting();
         }
         self.ui.set_tonearm_email(email.into());
     }
@@ -159,10 +163,22 @@ impl App {
                         app.ui.set_tonearm_code_sent(true);
                         app.ui.set_tonearm_note("Code sent. It works for 10 minutes.".into());
                     }
-                    Err(message) => app.ui.set_tonearm_note(crate::plain(&message).into()),
+                    Err(message) => {
+                        app.tonearm_code_waiting();
+                        app.ui.set_tonearm_note(crate::plain(&message).into());
+                    }
                 }
             });
         });
+    }
+
+    /// Shows the box for a code sent before the app was closed, or whose
+    /// answer was lost.
+    fn tonearm_code_waiting(&self) {
+        if let Some(email) = account::code_waiting() {
+            self.ui.set_tonearm_code_sent(true);
+            self.ui.set_setup_mail_text(email.into());
+        }
     }
 
     /// Signs in with the emailed code.
@@ -241,7 +257,7 @@ impl App {
         });
         let weak = Rc::downgrade(self);
         self.settings_timer.start(TimerMode::Repeated, Duration::from_secs(300), move || {
-            if let Some(app) = weak.upgrade() {
+            if let Some(app) = weak.upgrade().filter(|_| !account::resting()) {
                 app.sync_settings_soon();
             }
         });
