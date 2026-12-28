@@ -52,6 +52,7 @@ fun SuggestList(
     state: androidx.compose.foundation.lazy.LazyListState = androidx.compose.foundation.lazy.rememberLazyListState(),
 ) {
     ArrivesAfter(loading && found == null)
+    ArrivesAfter(found?.more == true)
     // Under a pinned header (Search's box): starts below it, scrolls up
     // under it.
     LazyColumn(modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 2.dp + LocalPinnedHeight.current, bottom = 2.dp)) {
@@ -80,6 +81,8 @@ fun SuggestList(
         items(found.searches, key = { "search:${it.query}" }) { s ->
             SearchRow(Icons.search, s.head, s.tail) { onSearch(s.query) }
         }
+        // As many as there will be results.
+        if (found.more) items(4, key = { "blank:$it" }) { Bones { SuggestItemRow(uniffi.tonearm_android.blankItem(it.toUInt()), {}, {}) } }
         items(found.items.size, key = { "item:$it" }) { i ->
             val item = found.items[i]
             SuggestItemRow(item, { onItem(item) }, { onItemMenu(item) })

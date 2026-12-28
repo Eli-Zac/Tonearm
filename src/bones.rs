@@ -73,6 +73,11 @@ impl App {
         if self.stood_in.get().is_none_or(|since| since.elapsed() < SEEN) {
             return;
         }
+        self.fade_in();
+    }
+
+    /// What is made in the next moment fades in.
+    pub(crate) fn fade_in(&self) {
         self.ui.global::<Arriving>().set_now(true);
         // Long enough for the rows to be made, in the next frame or two.
         let ui = self.ui.as_weak();
@@ -83,13 +88,13 @@ impl App {
         });
     }
 
-    /// A shelf's stand-in rows, on a page of this kind.
-    pub(crate) fn blank_shelf(self: &Rc<Self>, shelf: Shelf, kind: Option<PageKind>) -> Vec<RowData> {
+    /// A shelf's stand-in rows, the first going at `at`, on a page of this kind.
+    pub(crate) fn blank_shelf(self: &Rc<Self>, shelf: Shelf, at: usize, kind: Option<PageKind>) -> Vec<RowData> {
         // On an album its artist is named once, in the hero.
         let byline = "Its artist".to_string();
-        let how = ShelfKind { kind, byline, wrap: false, first: true, searching: false, blank: true };
+        let how = ShelfKind { kind, byline, wrap: false, first: true, searching: false };
         let mut made = Made::default();
-        self.shelf_rows(shelf, 0, &how, &mut made);
+        self.shelf_rows(shelf, at, &how, &mut made);
         blank(made.rows)
     }
 
@@ -133,7 +138,17 @@ impl App {
         }
         let mut made: Vec<RowData> = kind.map(|kind| head_rows(kind, true)).unwrap_or_default();
         for shelf in shelves {
-            made.extend(self.blank_shelf(shelf, kind));
+            made.extend(self.blank_shelf(shelf, rows.row_count() + made.len(), kind));
+        }
+        if of == Of::Artist {
+            self.blank_artist_column(route);
+        }
+        // A list in Mix mode: its songs' tempos and keys, and the room
+        // between them for their transitions.
+        if self.ui.get_header().mixing {
+            for row in made.iter_mut().filter(|r| r.kind == 1) {
+                (row.bpm, row.camelot, row.mix) = ("120".into(), "8A".into(), "Auto".into());
+            }
         }
         // The chart's songs are videos.
         for row in made.iter_mut().filter(|r| matches!(route, Route::Explore) && r.kind == 1) {
@@ -145,6 +160,31 @@ impl App {
         }
         self.ui.set_list_dense(self.ui.get_header().has_list && tonearm_core::settings::list_compact());
         rows.extend(blank(made));
+    }
+
+    /// The column beside an artist's Popular, on its way.
+    fn blank_artist_column(&self, route: &Route) {
+        use tonearm_core::liked_by;
+        // None of theirs is liked, as far as is known: no room kept for it.
+        let none = match route {
+            Route::Browse { id, .. } => {
+                let page = match id.strip_prefix(detail::BY_NAME) {
+                    Some(name) => liked_by::page_id(name, None),
+                    None => liked_by::page_id("", Some(id)),
+                };
+                liked_by::counted(&page) == Some(0)
+            }
+            _ => false,
+        };
+        let songs = self.client.signed_in() && !none;
+        self.ui.set_artist_aside(ArtistAside {
+            songs: if songs { "12 songs" } else { "" }.into(),
+            songs_line: "Liked, by their name".into(),
+            songs_bones: songs,
+            latest: ItemData { id: -1, bones: true, title: "Its name".into(), card_line: "Album".into(), ..ItemData::default() },
+            has_latest: true,
+            latest_new: false,
+        });
     }
 
     /// Home's mood chips on their way, where none are held up.

@@ -41,10 +41,18 @@ pub struct Suggested {
 /// Asks for the suggested searches and the search's results at once.
 /// The suggestion call's own items are YouTube Music's guesses and often
 /// differ from what the search returns, so they are not used. Fails only
-/// when both fail. Blocks, so call it from a worker.
-pub fn fetch(client: &Client, query: &str) -> Result<Suggested, String> {
+/// when both fail. `first` is given the suggested searches as soon as they
+/// are here, which is well before the results. Blocks, so call it from a
+/// worker.
+pub fn fetch(client: &Client, query: &str, first: impl FnOnce(Vec<String>) + Send) -> Result<Suggested, String> {
     let (queries, page) = std::thread::scope(|scope| {
-        let queries = scope.spawn(|| client.suggest(query));
+        let queries = scope.spawn(|| {
+            let found = client.suggest(query);
+            if let Ok((queries, _)) = &found {
+                first(queries.clone());
+            }
+            found
+        });
         // Your playlists with the name typed lead the results.
         let yours = scope.spawn(|| crate::my_playlists::cards(client));
         let page = crate::youtube_songs::search_in(client, query, 0);

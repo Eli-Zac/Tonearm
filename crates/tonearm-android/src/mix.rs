@@ -502,6 +502,12 @@ impl Tonearm {
         tonearm_core::dj::mixed_playlists().contains(&playlist_id)
     }
 
+    /// As `playlist_mix_enabled`, by a page's id too and without asking the
+    /// database each time, so a list on its way is laid out for it.
+    pub fn playlist_mixes(&self, page_id: String) -> bool {
+        tonearm_core::dj::is_mixed(&page_id)
+    }
+
     /// Turns a playlist's mix mode on or off.
     pub fn set_playlist_mix(&self, playlist_id: String, on: bool) {
         tonearm_core::library::set_playlist_mix(&playlist_id, on);

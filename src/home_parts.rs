@@ -45,10 +45,10 @@ impl App {
             let shelf = shelf.unwrap_or_else(|| bones::shelf(bones::TITLE, Some(section.layout()), 12));
             let likely = section.likely(signed_in, &self.taste.borrow());
             sections.push((section, rows.row_count()));
-            rows.extend(self.blank_shelf(shelf, None).into_iter().map(|row| RowData { hidden: !likely, ..row }));
+            rows.extend(self.blank_shelf(shelf, 0, None).into_iter().map(|row| RowData { hidden: !likely, ..row }));
         }
         for _ in 0..2 {
-            rows.extend(self.blank_shelf(bones::shelf(bones::TITLE, Some(Layout::Cards), 12), None));
+            rows.extend(self.blank_shelf(bones::shelf(bones::TITLE, Some(Layout::Cards), 12), 0, None));
         }
         self.page.borrow_mut().sections = sections;
     }
@@ -143,7 +143,7 @@ impl App {
         let mut made = self.made();
         let card = shelf.as_ref().is_some_and(|s| s.items.iter().any(is_dj_making));
         if let Some(shelf) = shelf {
-            let how = ShelfKind { kind: None, byline: String::new(), wrap: false, first: true, searching: false, blank: false };
+            let how = ShelfKind { kind: None, byline: String::new(), wrap: false, first: true, searching: false };
             self.shelf_rows(shelf, at, &how, &mut made);
         }
         // Its rows stay its own, so none after them changes place.

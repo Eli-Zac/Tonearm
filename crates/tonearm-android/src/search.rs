@@ -14,6 +14,14 @@ pub struct Suggestions {
     /// The search's first results, each with the short line the list shows
     /// ("Song • Artist") as its subtitle.
     pub items: Vec<Item>,
+    /// The results are still on their way.
+    pub more: bool,
+}
+
+/// Hears the suggested searches, which come well before the results.
+#[uniffi::export(with_foreign)]
+pub trait SearchesFirst: Send + Sync {
+    fn searches(&self, found: Suggestions);
 }
 
 /// A suggested search: `head` is the part that was typed, shown bold.
@@ -24,16 +32,19 @@ pub struct SuggestedSearch {
     pub tail: String,
 }
 
+fn searches(typed: &str, queries: Vec<String>) -> Vec<SuggestedSearch> {
+    let split = |query: String| {
+        let (head, tail) = suggest::split_typed(&query, typed);
+        SuggestedSearch { query, head, tail }
+    };
+    queries.into_iter().take(suggest::QUERIES).map(split).collect()
+}
+
 fn suggestions(typed: &str, found: &suggest::Suggested) -> Suggestions {
     let typed = typed.trim();
     Suggestions {
-        searches: suggest::queries(found)
-            .into_iter()
-            .map(|query| {
-                let (head, tail) = suggest::split_typed(&query, typed);
-                SuggestedSearch { query, head, tail }
-            })
-            .collect(),
+        more: false,
+        searches: searches(typed, suggest::queries(found)),
         items: suggest::items(&found.page, typed)
             .iter()
             .map(|item| {
@@ -77,11 +88,16 @@ impl Tonearm {
 
     /// The list for `query`: the suggested searches and the search itself,
     /// asked for together, and kept so the results page opens at once.
-    pub fn suggestions(&self, query: String) -> Result<Suggestions, TonearmError> {
+    /// `first` hears the suggested searches before the rest is here.
+    pub fn suggestions(&self, query: String, first: std::sync::Arc<dyn SearchesFirst>) -> Result<Suggestions, TonearmError> {
         if let Some(found) = self.cached_suggestions(query.clone()) {
             return Ok(found);
         }
-        let mut found = suggest::fetch(&self.client, query.trim())?;
+        let mut found = suggest::fetch(&self.client, query.trim(), |queries| {
+            if !queries.is_empty() {
+                first.searches(Suggestions { searches: searches(query.trim(), queries), items: Vec::new(), more: true });
+            }
+        })?;
         // Tailored as the results page will be, which reuses this page.
         self.tailor(&query, &mut found.page, true);
         self.suggest.lock().unwrap().put(&query, found.clone());

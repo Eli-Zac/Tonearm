@@ -12,6 +12,7 @@ pub mod bones;
 pub mod mix_lessons;
 pub mod mix_library;
 pub mod animated_art;
+pub mod artist_links;
 pub mod audio;
 pub mod artist_mix;
 pub mod backdrop;

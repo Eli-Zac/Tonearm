@@ -106,16 +106,15 @@ fn artist_links(text: &str, item: &Item) -> Vec<(String, String)> {
 }
 
 /// Cuts a subtitle into runs, so the artist and album names in it can be
-/// clicked. Gives the runs, and the runs without the album, for rows that
-/// show the album in a column of its own. Both are empty when nothing in
-/// the text links anywhere, and the plain text shows instead.
-pub fn link_runs(text: &str, item: &Item) -> (Vec<Run>, Vec<Run>) {
-    let mut runs: Vec<(String, String, bool)> = Vec::new();
+/// clicked. Empty when nothing in the text links anywhere, and the plain
+/// text shows instead.
+pub fn link_runs(text: &str, item: &Item) -> Vec<Run> {
+    let mut runs: Vec<(String, String)> = Vec::new();
     let mut rest = text;
     let mut linked = false;
-    let plain = |runs: &mut Vec<(String, String, bool)>, s: &str| {
+    let plain = |runs: &mut Vec<(String, String)>, s: &str| {
         if !s.is_empty() {
-            runs.push((s.to_string(), String::new(), false));
+            runs.push((s.to_string(), String::new()));
         }
     };
     for (name, id) in artist_links(text, item) {
@@ -127,7 +126,7 @@ pub fn link_runs(text: &str, item: &Item) -> (Vec<Run>, Vec<Run>) {
         }
         if let Some(at) = rest.find(name) {
             plain(&mut runs, &rest[..at]);
-            runs.push((name.to_string(), id.clone(), false));
+            runs.push((name.to_string(), id.clone()));
             rest = &rest[at + name.len()..];
             linked = true;
         }
@@ -135,45 +134,32 @@ pub fn link_runs(text: &str, item: &Item) -> (Vec<Run>, Vec<Run>) {
     if let Some((name, id)) = &item.album {
         let name = name.trim();
         if let Some(at) = rest.find(name).filter(|_| !name.is_empty()) {
-            let before = &rest[..at];
-            // The dot before the album goes with it, so hiding the album
-            // hides both.
-            match before.strip_suffix(" • ") {
-                Some(head) => {
-                    plain(&mut runs, head);
-                    runs.push((" • ".into(), String::new(), true));
-                }
-                None => plain(&mut runs, before),
-            }
-            runs.push((name.to_string(), id.clone(), true));
+            plain(&mut runs, &rest[..at]);
+            runs.push((name.to_string(), id.clone()));
             rest = &rest[at + name.len()..];
             linked = true;
         }
     }
     plain(&mut runs, rest);
     if !linked {
-        return (Vec::new(), Vec::new());
+        return Vec::new();
     }
     // Each run carries the text before it, so the window can measure
     // where it starts on the line.
-    let build = |pieces: Vec<&(String, String, bool)>| -> Vec<Run> {
-        let mut before = String::new();
-        pieces
-            .into_iter()
-            .map(|(text, browse, _)| {
-                let run = Run {
-                    text: text.as_str().into(),
-                    browse: browse.as_str().into(),
-                    before: before.as_str().into(),
-                };
-                before.push_str(text);
-                run
-            })
-            .collect()
-    };
-    let full = build(runs.iter().collect());
-    let short = build(runs.iter().filter(|r| !r.2).collect());
-    (full, short)
+    let mut before = String::new();
+    runs.iter()
+        .map(|(text, browse)| {
+            let run = Run { text: text.as_str().into(), browse: browse.as_str().into(), before: before.as_str().into() };
+            before.push_str(text);
+            run
+        })
+        .collect()
+}
+
+/// Who a song is by, on its own: its artists as it names them, and only for
+/// one that names none, the artist its line says.
+pub fn by(item: &Item) -> String {
+    if item.artists.is_empty() { tonearm_core::history::artist_of(item) } else { item.artist_line() }
 }
 
 /// True when every artist of a track is the album's own artist.
@@ -357,7 +343,7 @@ impl App {
 
     /// The links under the playing track's title: just its artists.
     pub fn show_track_links(&self, item: &Item, artist: &str) {
-        let (_, runs) = link_runs(artist, item);
+        let runs = link_runs(artist, item);
         // Shows the plain artist when nothing links.
         self.ui.set_track_runs(ModelRc::new(VecModel::from(runs)));
     }
@@ -542,7 +528,7 @@ mod tests {
             album: Some(("Pylon".into(), "MPREb_p".into())),
             ..Item::default()
         };
-        let (runs, _) = link_runs("beabadoobee & Brendan Yates \u{2022} 785K plays \u{2022} Pylon", &item);
+        let runs = link_runs("beabadoobee & Brendan Yates \u{2022} 785K plays \u{2022} Pylon", &item);
         let links: Vec<(String, String)> =
             runs.iter().filter(|r| !r.browse.is_empty()).map(|r| (r.text.to_string(), r.browse.to_string())).collect();
         assert_eq!(
@@ -560,7 +546,7 @@ mod tests {
     #[test]
     fn names_in_a_subtitle_become_links() {
         let item = song("Daft Punk & Pharrell Williams • Random Access Memories • 6:10");
-        let (full, short) = link_runs(&item.subtitle, &item);
+        let full = link_runs(&item.subtitle, &item);
         let texts: Vec<String> = full.iter().map(|r| r.text.to_string()).collect();
         assert_eq!(
             texts,
@@ -569,8 +555,15 @@ mod tests {
         assert_eq!(full[0].browse, "UC1");
         assert_eq!(full[4].browse, "MPREb_1");
         assert_eq!(full[2].before, "Daft Punk & ");
-        let short: Vec<String> = short.iter().map(|r| r.text.to_string()).collect();
-        assert_eq!(short, ["Daft Punk", " & ", "Pharrell Williams", " • 6:10"]);
+        // The artists alone have no album in them, linked or not.
+        for album in [item.album.clone(), None] {
+            let item = Item { album, ..item.clone() };
+            let alone: Vec<String> = link_runs(&by(&item), &item).iter().map(|r| r.text.to_string()).collect();
+            assert_eq!(alone, ["Daft Punk", " & ", "Pharrell Williams"]);
+        }
+        // Nor for a song that names nobody but in its line.
+        let unlinked = Item { subtitle: "Clairo • Charm".into(), ..Item::default() };
+        assert_eq!(by(&unlinked), "Clairo");
     }
 
     #[test]
@@ -579,6 +572,6 @@ mod tests {
             subtitle: "Song • 3:32".into(),
             ..Item::default()
         };
-        assert!(link_runs(&item.subtitle, &item).0.is_empty());
+        assert!(link_runs(&item.subtitle, &item).is_empty());
     }
 }

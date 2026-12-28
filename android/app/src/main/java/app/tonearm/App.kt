@@ -657,6 +657,7 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
         override fun setSaved(playlistId: String, save: Boolean, title: String) =
             libraryCall { core.setSaved(playlistId, save, title) }
         override fun playlistMixEnabled(playlistId: String) = core.playlistMixEnabled(playlistId)
+        override fun playlistMixes(pageId: String) = core.playlistMixes(pageId)
         override fun setPlaylistMix(playlistId: String, on: Boolean, onComplete: () -> Unit) {
             scope.launch {
                 try {
@@ -1747,6 +1748,7 @@ fun SearchScreen(core: Core, actions: Actions, onSearched: (String?) -> Unit = {
     // else asked for once typing pauses. A newer letter cancels the wait.
     var found by remember { mutableStateOf<Suggestions?>(null) }
     var finding by remember { mutableStateOf(false) }
+    val onFirst = { first: Suggestions -> found = first }
     LaunchedEffect(query) {
         val typed = query.trim()
         if (typed.isEmpty()) {
@@ -1763,7 +1765,15 @@ fun SearchScreen(core: Core, actions: Actions, onSearched: (String?) -> Unit = {
         finding = true
         delay(core.suggestDelayMs().toLong())
         // A failed list isn't worth a message; Search still searches.
-        found = withContext(Dispatchers.IO) { runCatching { core.suggestions(typed) }.getOrNull() }
+        val whole = withContext(Dispatchers.IO) {
+            runCatching {
+                core.suggestions(typed, object : uniffi.tonearm_android.SearchesFirst {
+                    // The whole list may be here by the time this is shown.
+                    override fun searches(found: Suggestions) { launch(Dispatchers.Main) { if (finding) onFirst(found) } }
+                })
+            }.getOrNull()
+        }
+        found = whole
         finding = false
     }
     fun search(text: String) {

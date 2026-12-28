@@ -423,6 +423,46 @@ pub(crate) fn shelf(s: &model::Shelf) -> Shelf {
     }
 }
 
+/// Somewhere else an artist is (the core's `artist_links`).
+#[derive(uniffi::Record)]
+pub struct ArtistLink {
+    pub site: ArtistSite,
+    pub name: String,
+    pub url: String,
+}
+
+#[derive(uniffi::Enum)]
+pub enum ArtistSite {
+    Website,
+    Instagram,
+    TikTok,
+    X,
+    Facebook,
+    YouTube,
+    SoundCloud,
+    Spotify,
+    AppleMusic,
+}
+
+/// An artist's links to other sites, by the channel their page follows
+/// (`Header.channel_id`). Empty when none are known. Blocks.
+#[uniffi::export]
+pub fn artist_links(channel: String) -> Vec<ArtistLink> {
+    use tonearm_core::artist_links::{fetch, Site};
+    let site = |site| match site {
+        Site::Website => ArtistSite::Website,
+        Site::Instagram => ArtistSite::Instagram,
+        Site::TikTok => ArtistSite::TikTok,
+        Site::X => ArtistSite::X,
+        Site::Facebook => ArtistSite::Facebook,
+        Site::YouTube => ArtistSite::YouTube,
+        Site::SoundCloud => ArtistSite::SoundCloud,
+        Site::Spotify => ArtistSite::Spotify,
+        Site::AppleMusic => ArtistSite::AppleMusic,
+    };
+    fetch(&channel).into_iter().map(|l| ArtistLink { site: site(l.site), name: l.site.name().into(), url: l.url }).collect()
+}
+
 /// The kinds of page there is something to stand in for (the core's `bones`).
 #[derive(uniffi::Enum, Clone, Copy, PartialEq, Debug)]
 pub enum Blank {

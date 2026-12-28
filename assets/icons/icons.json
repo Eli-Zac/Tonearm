@@ -7,7 +7,9 @@
     "colour of its own, and both builds refuse one that does. The icon fonts",
     "are cut from Phosphor 2.1 (Phosphor.ttf, Phosphor-Fill.ttf here) by",
     "tools/icon-pass/build_fonts.py, so each holds the glyphs listed here in",
-    "the weights listed. After changing glyphs, run that script."
+    "the weights listed. After changing glyphs, run that script. A glyph",
+    "with a `logo` is a company's own, its file from Simple Icons (CC0) as it",
+    "came, which the script puts in the font at the size of the rest."
   ],
   "sizes": {
     "about": [
@@ -787,6 +789,70 @@
       "weights": [
         "regular"
       ]
+    },
+    {
+      "name": "instagram",
+      "code": "f110",
+      "weights": [
+        "regular"
+      ],
+      "logo": "logos/instagram.svg"
+    },
+    {
+      "name": "tiktok",
+      "code": "f111",
+      "weights": [
+        "regular"
+      ],
+      "logo": "logos/tiktok.svg"
+    },
+    {
+      "name": "x-logo",
+      "code": "f112",
+      "weights": [
+        "regular"
+      ],
+      "logo": "logos/x.svg"
+    },
+    {
+      "name": "facebook",
+      "code": "f113",
+      "weights": [
+        "regular"
+      ],
+      "logo": "logos/facebook.svg"
+    },
+    {
+      "name": "youtube",
+      "code": "f114",
+      "weights": [
+        "regular"
+      ],
+      "logo": "logos/youtube.svg"
+    },
+    {
+      "name": "soundcloud",
+      "code": "f115",
+      "weights": [
+        "regular"
+      ],
+      "logo": "logos/soundcloud.svg"
+    },
+    {
+      "name": "spotify",
+      "code": "f116",
+      "weights": [
+        "regular"
+      ],
+      "logo": "../../ui/spotify.svg"
+    },
+    {
+      "name": "apple-music",
+      "code": "f117",
+      "weights": [
+        "regular"
+      ],
+      "logo": "logos/applemusic.svg"
     }
   ],
   "shapes": {

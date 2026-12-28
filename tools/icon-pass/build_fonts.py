@@ -15,6 +15,7 @@ Needs fontTools (pip install fonttools).
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 from fontTools import subset
@@ -41,7 +42,8 @@ def draw_in(font: TTFont, g: dict, shape: dict) -> None:
     scale = upm / shape["box"]
     pen = TTGlyphPen(None)
     top = font["hhea"].ascent
-    parse_path(shape["path"], TransformPen(Cu2QuPen(pen, 1.0), (scale, 0, 0, -scale, 0, top)))
+    edge = (shape["box"] - shape.get("ink", shape["box"])) / 2 * scale
+    parse_path(shape["path"], TransformPen(Cu2QuPen(pen, 1.0), (scale, 0, 0, -scale, edge, top - edge)))
     name = g["name"]
     font.setGlyphOrder(font.getGlyphOrder() + [name])
     font["glyf"][name] = pen.glyph()
@@ -51,12 +53,20 @@ def draw_in(font: TTFont, g: dict, shape: dict) -> None:
             table.cmap[int(g["code"], 16)] = name
 
 
+def logo(file: str) -> dict:
+    """A logo's file as a shape: its 24 units inked at 81% of the size."""
+    svg = (SOURCE / file).read_text(encoding="utf-8")
+    return {"box": 24 / 0.81, "ink": 24, "path": re.search(r'<path d="([^"]+)"', svg)[1]}
+
+
 def cut(weight: str, glyphs: list[dict], shapes: dict) -> TTFont:
     wanted = [g for g in glyphs if weight in g["weights"]]
     font = TTFont(FULL[weight])
     for g in wanted:
         if "shape" in g:
             draw_in(font, g, shapes[g["shape"]])
+        if "logo" in g:
+            draw_in(font, g, logo(g["logo"]))
     options = subset.Options()
     options.layout_features = []
     options.name_IDs = ["*"]

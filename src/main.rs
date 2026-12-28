@@ -2,6 +2,7 @@
 
 mod app_log;
 mod artist_about;
+mod artist_links;
 mod artist_mix;
 mod assistants;
 mod blur;
@@ -657,8 +658,6 @@ struct ShelfKind {
     wrap: bool,
     first: bool,
     searching: bool,
-    /// Made up, to stand in for the page (`bones`).
-    blank: bool,
 }
 
 /// How the track list of this kind of page looks: 1 numbered with no art for
@@ -1881,9 +1880,8 @@ impl App {
     /// key once known (`load_queue_tempos`).
     fn queue_data(self: &Rc<Self>, item: &Item, generation: u64, index: usize) -> ItemData {
         let mut data = self.list_data(item, index, Target::Queue { generation, index });
-        let artist = if item.artists.is_empty() { history::artist_of(item) } else { item.artist_line() };
-        let line = tonearm_core::queue::line(&artist, &item.duration);
-        data.runs = ModelRc::new(VecModel::from(detail::link_runs(&line, item).0));
+        let line = tonearm_core::queue::line(&detail::by(item), &item.duration);
+        data.runs = ModelRc::new(VecModel::from(detail::link_runs(&line, item)));
         data.subtitle = line.into();
         if let Some((bpm, camelot)) = item.video_id.as_ref().and_then(|id| self.queue_tempos.borrow().get(id).cloned()) {
             data.key_color = mixing::key_color(&camelot);
@@ -1966,9 +1964,11 @@ impl App {
         };
         let mixed = tonearm_core::dj::mixed_subtitle(item);
         let subtitle = mixed.clone().unwrap_or_else(|| item.subtitle.clone());
-        let (runs, short) = detail::link_runs(&subtitle, item);
+        let runs = detail::link_runs(&subtitle, item);
+        let by = detail::by(item);
+        let by_runs = detail::link_runs(&by, item);
         let card_line = tonearm_core::card_line::of(item);
-        let card_runs = detail::link_runs(&card_line, item).0;
+        let card_runs = detail::link_runs(&card_line, item);
         let (album, album_browse) = item.album.clone().unwrap_or_default();
         let mut data = ItemData {
             id: id as i32,
@@ -1981,7 +1981,8 @@ impl App {
             card_runs: ModelRc::new(VecModel::from(card_runs)),
             because: item.because.as_str().into(),
             runs: ModelRc::new(VecModel::from(runs)),
-            short_runs: ModelRc::new(VecModel::from(short)),
+            by: by.into(),
+            by_runs: ModelRc::new(VecModel::from(by_runs)),
             album: album.into(),
             album_browse: album_browse.into(),
             duration: item.duration.as_str().into(),
@@ -2168,7 +2169,9 @@ impl App {
         // Until the page arrives, the kind guessed from the link lays it out
         // (`bones`). The last page's colour must not flash on this one.
         let guess = detail::guess_kind(&route);
-        self.ui.set_header(bones::header(&route, guess, self.client.signed_in()));
+        let mut header = bones::header(&route, guess, self.client.signed_in());
+        self.show_mix_header(&mut header, guess == 3);
+        self.ui.set_header(header);
         self.ui.set_page_tint(slint::Color::from_rgb_u8(0x33, 0x33, 0x3a));
         self.ui.set_loading(true);
         self.stand_in_rows(&route, guess);
@@ -3492,6 +3495,7 @@ impl App {
                 1 => 56.0,
                 2 | 11 => 236.0,
                 5 => 84.0,
+                artist_links::ROW => 52.0,
                 6 => 32.0,
                 7 => 156.0,
                 8 => 104.0,
@@ -3530,6 +3534,7 @@ impl App {
                 21 => t.episodes += 1,
                 4 => t.heroes += 1,
                 5 => t.abouts += 1,
+                artist_links::ROW => t.links += 1,
                 6 => t.columns += 1,
                 7 => t.tops += 1,
                 8 => t.eights += 1,
@@ -3576,6 +3581,8 @@ impl App {
         let first = rows.row_count() == 0 || stood_in;
         if stood_in {
             self.arrive();
+            // Popular's place is found again from its real rows.
+            self.ui.set_aside_row(-1);
         }
         // A chart's numbers carry up and down marks, in a wider column.
         if first {
@@ -3621,7 +3628,7 @@ impl App {
         // A page that is one row of cards, as "Show all" opens: the cards
         // wrap onto as many lines as they need instead of scrolling sideways.
         let wrap = first && new.shelves.len() == 1;
-        let how = ShelfKind { kind, byline, wrap, first, searching: self.page.borrow().query.is_some(), blank: false };
+        let how = ShelfKind { kind, byline, wrap, first, searching: self.page.borrow().query.is_some() };
         let mut made = self.made();
         let at = rows.row_count();
         for shelf in new.shelves {
@@ -3640,6 +3647,9 @@ impl App {
                 title: about.into(),
                 ..RowData::default()
             });
+        }
+        if first && new.continuation.is_none() && kind == Some(PageKind::Artist) {
+            self.find_artist_links(generation);
         }
         if new.continuation.is_some() {
             rows.push(more_row(rows.iter().last(), kind, numbered));
@@ -3900,11 +3910,10 @@ impl App {
                 let plays_column = style == 1 || (style == 2 && kind == Some(PageKind::Artist));
                 if let Some(plays) = item.plays().filter(|_| plays_column) {
                     let line = item.line_without_plays();
-                    let (runs, short) = detail::link_runs(&line, &item);
+                    let runs = detail::link_runs(&line, &item);
                     data.plays = plays.into();
                     data.subtitle = line.into();
                     data.runs = ModelRc::new(VecModel::from(runs));
-                    data.short_runs = ModelRc::new(VecModel::from(short));
                     self.ui.set_list_plays(true);
                 }
                 if style >= 2 && !data.album.is_empty() {
@@ -3937,7 +3946,7 @@ impl App {
             }
             // The artist's column stands beside their Popular songs, and
             // under them on a narrow page, in this row.
-            if !how.blank && kind == Some(PageKind::Artist) && style == 2 && heading < at + made.rows.len() {
+            if kind == Some(PageKind::Artist) && style == 2 && heading < at + made.rows.len() {
                 self.ui.set_aside_row(heading as i32);
                 self.ui.set_aside_rows((at + made.rows.len() - heading) as i32);
                 made.rows.push(RowData { kind: 20, ..RowData::default() });
@@ -4699,10 +4708,31 @@ impl App {
                 let Some(app) = weak.upgrade() else { return };
                 let (client, query) = (app.client.clone(), query.clone());
                 app.api.run(move || {
-                    let result = suggest::fetch(&client, &query);
+                    let result = suggest::fetch(&client, &query, |queries| {
+                        let query = query.clone();
+                        on_ui(move |app| app.suggest_first(generation, &query, queries));
+                    });
                     on_ui(move |app| app.got_suggestions(generation, &query, result));
                 });
             });
+    }
+
+    /// The suggested searches, with blanks under them for the results, which
+    /// take longer.
+    fn suggest_first(self: &Rc<Self>, generation: u64, typed: &str, queries: Vec<String>) {
+        if self.suggest.borrow().generation != generation || queries.is_empty() {
+            return;
+        }
+        let (mut rows, picks) = suggested_rows(queries, typed);
+        for seed in 0..suggest::ITEMS {
+            let made_up = tonearm_core::bones::item(seed);
+            let item = ItemData { bones: true, ..self.item_data(&made_up, seed, 0, Target::Suggest { generation, row: usize::MAX }) };
+            rows.push(SuggestData { kind: 1, item, ..SuggestData::default() });
+        }
+        let mut suggest = self.suggest.borrow_mut();
+        suggest.picks = picks;
+        self.fade_in();
+        suggest.rows.set_vec(rows);
     }
 
     fn got_suggestions(
@@ -4732,18 +4762,7 @@ impl App {
         queries: Vec<String>,
         mut page: Page,
     ) {
-        let mut rows = Vec::new();
-        let mut picks = Vec::new();
-        for query in queries.into_iter().take(suggest::QUERIES) {
-            let (head, tail) = suggest::split_typed(&query, typed);
-            rows.push(SuggestData {
-                kind: 0,
-                head: head.into(),
-                tail: tail.into(),
-                ..SuggestData::default()
-            });
-            picks.push(Pick::Query(query));
-        }
+        let (mut rows, mut picks) = suggested_rows(queries, typed);
         // The first results of the real search, tailored exactly as the
         // results page will be, so the list is a preview of that page.
         self.tailor_results(typed, &mut page, true);
@@ -4759,9 +4778,17 @@ impl App {
             });
             picks.push(Pick::Item(item));
         }
+        if self.ui.get_suggest_loading() {
+            self.fade_in();
+        }
         let mut suggest = self.suggest.borrow_mut();
         suggest.picks = picks;
-        suggest.rows.set_vec(rows);
+        // The searches already there stay as they are.
+        let kept = (0..rows.len()).take_while(|&i| rows[i].kind == 0 && suggest.rows.row_data(i).is_some_and(|r| r.kind == 0 && r.head == rows[i].head && r.tail == rows[i].tail)).count();
+        while suggest.rows.row_count() > kept {
+            suggest.rows.remove(suggest.rows.row_count() - 1);
+        }
+        suggest.rows.extend(rows.into_iter().skip(kept));
         drop(suggest);
         self.ui.set_suggest_loading(false);
     }
@@ -11153,6 +11180,17 @@ fn backdrop_of(image: &Image) -> Image {
     image.to_rgba8().map(|pixels| Image::from_rgba8(blur::backdrop(&pixels))).unwrap_or_default()
 }
 
+/// The rows of the suggested searches, and what each picks.
+fn suggested_rows(queries: Vec<String>, typed: &str) -> (Vec<SuggestData>, Vec<Pick>) {
+    let queries = queries.into_iter().take(suggest::QUERIES);
+    queries
+        .map(|query| {
+            let (head, tail) = suggest::split_typed(&query, typed);
+            (SuggestData { kind: 0, head: head.into(), tail: tail.into(), ..SuggestData::default() }, Pick::Query(query))
+        })
+        .unzip()
+}
+
 /// A link Tonearm opens: a Party's, a friend's, or a `tonearm://` one (a
 /// notification's button).
 fn is_app_link(text: &str) -> bool {
@@ -11952,6 +11990,7 @@ translate: Cell::new(load_translate()),
     on!(on_play_shelf, |app, from, count| app.play_shelf(from as usize, count as usize));
     on!(on_chip_clicked, |app, index| app.chip_clicked(index as usize));
     on!(on_byline_clicked, |app| app.byline_clicked());
+    on!(on_open_web, |_app, url| services::open_browser(&url));
     on!(on_toggle_follow, |app| app.toggle_follow());
     on!(on_toggle_follow_about, |app| app.toggle_follow_about());
     on!(on_toggle_like_page, |app| app.toggle_like_page());

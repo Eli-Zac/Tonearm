@@ -183,6 +183,8 @@ interface Actions {
     fun setSaved(playlistId: String, save: Boolean, title: String) {}
     /** Reads or changes a playlist's persistent mix mode. */
     fun playlistMixEnabled(playlistId: String): Boolean = false
+    /** The same by a page's id, quick enough to lay the page out by. */
+    fun playlistMixes(pageId: String): Boolean = false
     fun setPlaylistMix(playlistId: String, on: Boolean, onComplete: () -> Unit = {}) = onComplete()
     /** Tempo, key and transition labels for the songs of a mixed playlist. */
     fun mixRows(playlistId: String, songs: List<Item>): List<MixRow> = emptyList()
@@ -1157,7 +1159,7 @@ fun LazyListScope.shelf(
             // this row's top margin to its cover: drawn over the row, as
             // the row's own background hides the line drawn above it.
             val prev = shelf.items.getOrNull(i - 1)?.videoId
-            val joinAbove = mixing && item.videoId != null && prev != null
+            val joinAbove = mixing && item.videoId != null && prev != null && mixRows[prev to item.videoId] != null
             Bones(shelf.blank) { Column(
                 Modifier.drawWithContent {
                     drawContent()
@@ -1205,7 +1207,7 @@ fun LazyListScope.shelf(
                     },
                 )
                 }
-                if (mixing && item.videoId != null) {
+                if (mixing && (shelf.blank || item.videoId != null)) {
                     val following = (i + 1..shelf.items.lastIndex).firstNotNullOfOrNull { shelf.items[it].videoId } ?: follows
                     MixRowLine(
                         mixRows[item.videoId to following],
@@ -1866,6 +1868,44 @@ fun PageHeader(
     }
 }
 
+/** An artist's links to other sites, at the foot of their page, so that
+ *  coming after it they move nothing. */
+@Composable
+private fun ArtistLinks(channel: String, onFailed: (String) -> Unit) {
+    var links by remember(channel) { mutableStateOf(emptyList<uniffi.tonearm_android.ArtistLink>()) }
+    LaunchedEffect(channel) {
+        links = withContext(Dispatchers.IO) { runCatching { uniffi.tonearm_android.artistLinks(channel) }.getOrDefault(emptyList()) }
+    }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    AnimatedVisibility(links.isNotEmpty(), enter = fadeIn(), exit = fadeOut()) {
+        Column {
+            SectionHeader("Links", onShowAll = null)
+            androidx.compose.foundation.layout.FlowRow(Modifier.padding(horizontal = 6.dp)) {
+                for (link in links) {
+                    Box(Modifier.semantics { contentDescription = link.name }) {
+                        HeroIcon(siteIcon(link.site)) {
+                            runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(link.url))) }
+                                .onFailure { onFailed("Couldn't open ${link.name}") }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun siteIcon(site: uniffi.tonearm_android.ArtistSite) = when (site) {
+    uniffi.tonearm_android.ArtistSite.WEBSITE -> Icons.globe
+    uniffi.tonearm_android.ArtistSite.INSTAGRAM -> Icons.instagram
+    uniffi.tonearm_android.ArtistSite.TIK_TOK -> Icons.tiktok
+    uniffi.tonearm_android.ArtistSite.X -> Icons.xLogo
+    uniffi.tonearm_android.ArtistSite.FACEBOOK -> Icons.facebook
+    uniffi.tonearm_android.ArtistSite.YOU_TUBE -> Icons.youtube
+    uniffi.tonearm_android.ArtistSite.SOUND_CLOUD -> Icons.soundcloud
+    uniffi.tonearm_android.ArtistSite.SPOTIFY -> Icons.spotify
+    uniffi.tonearm_android.ArtistSite.APPLE_MUSIC -> Icons.appleMusic
+}
+
 /** On an artist's page, the way to the listener's liked songs by them: the
  *  artist's picture with a heart on it, how many there are, and an arrow.
  *  Not there when there are none. */
@@ -1982,11 +2022,11 @@ private fun MixRowLine(row: MixRow?, starting: Boolean, onPreview: (MixRow) -> U
     // Between the two songs' covers, as the desktop's list: a line from one
     // cover down to the next with the transition's chip on it under the
     // covers, and the song's tempo and key at the right.
-    val next = row == null || row.toVideoId != null
     Box(Modifier.fillMaxWidth().height(36.dp)) {
         // Down the middle of the covers (16 in, 50 wide).
         // It runs on over the rows' own 7 dp margins, cover to cover.
-        if (next) Box(Modifier.offset(x = 40.5.dp, y = (-7).dp).width(1.dp).height(50.dp).background(Color(0x33FFFFFF)))
+        // Not while on its way: it would show through the bone.
+        if (row?.toVideoId != null) Box(Modifier.offset(x = 40.5.dp, y = (-7).dp).width(1.dp).height(50.dp).background(Color(0x33FFFFFF)))
         Row(
             Modifier.fillMaxSize().padding(start = 16.dp, end = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -3027,6 +3067,7 @@ private fun PageViewBody(
         }
         shown == null -> Box(Modifier.fillMaxSize()) {
             val standIn = remember(key, blank) { blankPage?.invoke() ?: uniffi.tonearm_android.blankPage(blank, actions.signedIn) }
+            val mixes = remember(key) { pageId != null && actions.playlistMixes(pageId) }
             // A list like the page's own, so it can be scrolled through
             // while the page loads.
             LazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(bottom = 24.dp + LocalUnderPlayer.current)) {
@@ -3034,14 +3075,14 @@ private fun PageViewBody(
                 standIn.header?.let { h ->
                     item(key = "header") {
                         Bones {
-                            PageHeader(h, standIn.songs(), actions, canMix = h.canMix && blank != Blank.SPOTIFY,
+                            PageHeader(h, standIn.songs(), actions, canMix = h.canMix, mixing = mixes,
                                 pageId = if (blank == Blank.SPOTIFY) "spotify:" else null, pin = remember { PinnedHeader() }, play = {})
                         }
                     }
                 }
                 // A playlist's songs have a menu at their end.
                 val list = if (standIn.header?.label == "Playlist") "" else null
-                standIn.shelves.forEach { shelf(it, actions, playlistId = list, artist = blank == Blank.ARTIST) }
+                standIn.shelves.forEach { shelf(it, actions, mixing = mixes, playlistId = list, artist = blank == Blank.ARTIST) }
             }
             // The buttons' place at the top right (search, Sort by and the
             // menu, and on one of the user's own playlists the pen before
@@ -3176,7 +3217,7 @@ private fun PageViewBody(
                 }
             }
             val scope = rememberCoroutineScope()
-            var mixing by remember(key, mixId) { mutableStateOf<Boolean?>(if (canMix) null else false) }
+            var mixing by remember(key, mixId) { mutableStateOf<Boolean?>(canMix && (mixLocked || actions.playlistMixes(mixId))) }
             var mixRefresh by remember(key) { mutableIntStateOf(0) }
             var mixRows by remember(key) { mutableStateOf<Map<Pair<String, String?>, MixRow>>(emptyMap()) }
             val songs = remember(shown) { shown.songs() }
@@ -3586,6 +3627,9 @@ private fun PageViewBody(
                             }
                         }
                     }
+                }
+                if (header?.banner == true && shown.continuation == null) header.channelId?.let { channel ->
+                    item(key = "links", contentType = "links") { ArtistLinks(channel, actions::notify) }
                 }
                 // The rest would not load: says so, rather than the list
                 // just ending as if that were all of it.

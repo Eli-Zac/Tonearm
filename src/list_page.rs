@@ -195,6 +195,11 @@ impl App {
     /// a while for the next artist.
     pub(crate) fn show_artist_column(self: &Rc<Self>, latest: Option<(String, i32)>) {
         let mut aside = ArtistAside::default();
+        // Still being counted: its blank stays up until it is.
+        let counting = self.ui.get_artist_aside();
+        if counting.songs_bones && !liked_by::fresh() {
+            (aside.songs, aside.songs_line, aside.songs_bones) = (counting.songs, counting.songs_line, true);
+        }
         if let Some((browse_id, year)) = latest {
             let page = self.page.borrow();
             let found = page.items.iter().zip(&page.places).find(|(item, _)| item.browse_id.as_deref() == Some(browse_id.as_str()));
@@ -225,6 +230,10 @@ impl App {
         let count = liked_by::counted(&id).unwrap_or(0);
         self.find_liked_on_spotify(id);
         let mut aside = self.ui.get_artist_aside();
+        if aside.songs_bones {
+            aside.songs_bones = false;
+            self.fade_in();
+        }
         if count > 0 {
             aside.songs = format!("{count} {}", if count == 1 { "song" } else { "songs" }).into();
             aside.songs_line = format!("Liked, by {}", header.title).into();
@@ -268,6 +277,12 @@ impl App {
                 LIKED_READING.with(|reading| reading.set(false));
                 if read.is_ok() {
                     app.count_your_songs();
+                    return;
+                }
+                let mut aside = app.ui.get_artist_aside();
+                if aside.songs_bones {
+                    (aside.songs, aside.songs_bones) = ("".into(), false);
+                    app.ui.set_artist_aside(aside);
                 }
             });
         });
