@@ -192,7 +192,11 @@ impl App {
     }
 
     fn mix_rows(&self, queue: bool, only: Option<&std::collections::HashSet<usize>>) {
-        let mixing = self.page_mixing();
+        // Out of mix mode the rows keep what they had, so they can close the
+        // room for it smoothly rather than be emptied first.
+        if !self.page_mixing() {
+            return;
+        }
         let mut songs = self.page_songs();
         // A row's chip names the song after it, so the row before a changed
         // one is as stale as the changed one.
@@ -206,11 +210,11 @@ impl App {
         let positions: Vec<usize> = (0..songs.len()).filter(|n| wanted[*n]).collect();
         songs = positions.iter().map(|n| songs[*n].clone()).collect();
         let ids: Vec<String> = songs.iter().filter_map(|(_, item)| item.video_id.clone()).collect();
-        let summaries = if mixing { library::summaries(&ids) } else { Default::default() };
+        let summaries = library::summaries(&ids);
         // Songs already on this computer can be worked out now, so they
         // show as waiting rather than missing.
         // Videos are never analysed, as when they play.
-        if mixing && queue {
+        if queue {
             let song_ids = songs
                 .iter()
                 .filter(|(_, item)| !tonearm_core::innertube::is_video(item))
@@ -225,7 +229,7 @@ impl App {
         // analyzer too, ahead of the suggestions under it, so its mixes are
         // ready before it plays them. Ten at a time keeps a long playlist
         // from fetching everything.
-        let ahead: Vec<String> = if mixing && queue {
+        let ahead: Vec<String> = if queue {
             songs
                 .iter()
                 .filter(|(_, item)| !tonearm_core::innertube::is_video(item))
@@ -243,7 +247,7 @@ impl App {
             .enumerate()
             .map(|(at, (_, item))| (item.video_id.as_deref().unwrap_or(""), next_ids[positions[at]].as_deref().unwrap_or("")))
             .collect();
-        let mixes = if mixing { library::pair_mixes(&pairs) } else { Vec::new() };
+        let mixes = library::pair_mixes(&pairs);
         let page = self.page.borrow();
         let rows = page.rows.clone();
         for (at, (id, item)) in songs.iter().enumerate() {
@@ -254,13 +258,13 @@ impl App {
                 continue;
             };
             let video_id = item.video_id.as_deref().unwrap_or("");
-            let (bpm, camelot) = summaries.get(video_id).filter(|_| mixing).map(library::Summary::shown).unwrap_or_default();
+            let (bpm, camelot) = summaries.get(video_id).map(library::Summary::shown).unwrap_or_default();
             // 0 known, 1 being analyzed here, 2 waiting, 3 nothing to
             // analyze yet, 4 coming from the community's analyses.
             // A video is never analysed, so it waits for nothing: its
             // tempo and key are just left empty.
             let video = tonearm_core::innertube::is_video(item);
-            let state = if !mixing || video || summaries.contains_key(video_id) {
+            let state = if video || summaries.contains_key(video_id) {
                 0
             } else {
                 match crate::analysis::progress(video_id) {
@@ -274,18 +278,12 @@ impl App {
             };
             let fraction = if state == 1 { crate::analysis::fraction(video_id) } else { 0.0 };
             let next = next_ids[positions[at]].as_deref();
-            // Out of mix mode the labels stay, so the rows can close the
-            // gap under them smoothly rather than all at once.
-            let mix = if !mixing {
-                data.mix.to_string()
-            } else {
-                match next {
-                    Some(_) => mixes[at].0.as_ref().map_or("Auto", |s| s.label()).to_string(),
-                    None => String::new(),
-                }
+            let mix = match next {
+                Some(_) => mixes[at].0.as_ref().map_or("Auto", |s| s.label()).to_string(),
+                None => String::new(),
             };
             // A mix the correction library has for the pair, whoever kept it.
-            let verified = mixing && next.is_some() && mixes[at].1;
+            let verified = next.is_some() && mixes[at].1;
             if data.bpm.as_str() == bpm
                 && data.camelot.as_str() == camelot
                 && data.mix.as_str() == mix
@@ -321,8 +319,8 @@ impl App {
             return;
         }
         let extra_ids: Vec<String> = extras.iter().map(|(_, v)| v.clone()).collect();
-        let summaries = if mixing && !extras.is_empty() { library::summaries(&extra_ids) } else { Default::default() };
-        if mixing && queue {
+        let summaries = if extras.is_empty() { Default::default() } else { library::summaries(&extra_ids) };
+        if queue {
             // One queue, the playlist's own songs first.
             let missing = extra_ids.iter().filter(|v| !summaries.contains_key(*v)).cloned();
             self.analyze_recommended(ahead.into_iter().chain(missing).collect());
@@ -335,7 +333,7 @@ impl App {
                 continue;
             };
             let (bpm, camelot) = summaries.get(&video_id).map(library::Summary::shown).unwrap_or_default();
-            let state = if !mixing || summaries.contains_key(&video_id) {
+            let state = if summaries.contains_key(&video_id) {
                 0
             } else {
                 match crate::analysis::progress(&video_id) {

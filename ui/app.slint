@@ -1750,7 +1750,9 @@ global Menu {
 // song: one without an album then moved the columns before it out of line. The
 // UI crate's build refuses that.
 struct SongColumns {
-    tempo: bool,
+    // The tempo and key, and how far the room for them is open: mix mode
+    // opens and closes it.
+    tempo: float,
     votes: bool,
     plays: bool,
     album: bool,
@@ -1767,6 +1769,11 @@ global ListColumns {
     out property <length> gap: 12px;
     out property <length> tempo: 52px;
     out property <length> key: 44px;
+    // The tempo and key's room `t` of the way open, with the gap before them.
+    // None below a gap's width, as the rows' layout puts one in at once.
+    public pure function tempo-room(t: float) -> length {
+        return t * (self.tempo + self.key + 2 * self.gap) < self.gap ? 0px : t * (self.tempo + self.key + 2 * self.gap);
+    }
     out property <length> votes: 82px;
     out property <length> added-by: 96px;
     // Plays, on an album and an artist's Popular songs.
@@ -8110,63 +8117,74 @@ component SongRow inherits SongSource {
                 menu => { root.menu(); }
             }
         }
-        if root.columns.tempo && root.analysis == 0: Words {
-            bones: root.item.bones;
-            width: ListColumns.tempo;
-            text: root.bpm;
-            tone: Theme.dim;
-            font-size: 14px;
-            vertical-alignment: center;
-        }
-        // Not known yet: the tempo and key columns say why, as one.
-        if root.columns.tempo && root.analysis != 0: Rectangle {
-            width: ListColumns.tempo + ListColumns.gap + ListColumns.key;
-            // Queued or not yet analyzed: hovering offers to do it now. The
-            // label and the button take the same room, so nothing moves.
-            analyse-area := TouchArea {
-                enabled: root.analysis == 2 || root.analysis == 3;
-                mouse-cursor: (root.analysis == 2 || root.analysis == 3) ? (Scroll.active ? MouseCursor.default : MouseCursor.pointer) : MouseCursor.default;
-                clicked => { root.analyse-now(); }
-            }
-            // Worked out here (1) or fetched from the community's
-            // analyses (4).
-            if root.analysis == 1 || root.analysis == 4: AnalysisPill {
-                x: 0;
-                y: (parent.height - self.height) / 2;
-                width: parent.width;
-                fetching: root.analysis == 4;
-                progress: root.analysis-progress;
-            }
-            if root.analysis == 2 || root.analysis == 3: Text {
-                x: 0;
-                width: parent.width;
+        if ListColumns.tempo-room(root.columns.tempo) > 0: Rectangle {
+            width: ListColumns.tempo-room(root.columns.tempo) - ListColumns.gap;
+            opacity: root.columns.tempo * root.columns.tempo;
+            HorizontalLayout {
+                x: parent.width - self.width;
+                width: ListColumns.tempo + ListColumns.gap + ListColumns.key;
+                y: 0;
                 height: parent.height;
-                text: analyse-area.has-hover ? "Analyse now" : root.analysis == 2 ? "Queued" : "After a play";
-                color: analyse-area.has-hover ? Theme.accent : Theme.faint;
-                animate color { duration: Fade.hover; }
-                font-size: 13px;
-                font-italic: root.analysis == 3 && !analyse-area.has-hover;
-                vertical-alignment: center;
-                overflow: elide;
-            }
-        }
-        if root.columns.tempo && root.analysis == 0: VerticalLayout {
-            width: ListColumns.key;
-            alignment: center;
-            if root.camelot != "": HorizontalLayout {
-                alignment: start;
-                key-room := Coming {
+                spacing: ListColumns.gap;
+                if root.analysis == 0: Words {
                     bones: root.item.bones;
-                    width: key-chip.width;
-                    height: key-chip.height;
-                    tall: self.height;
-                    corner: 5px;
-                    key-chip := KeyChip {
+                    width: ListColumns.tempo;
+                    text: root.bpm;
+                    tone: Theme.dim;
+                    font-size: 14px;
+                    vertical-alignment: center;
+                }
+                // Not known yet: the tempo and key columns say why, as one.
+                if root.analysis != 0: Rectangle {
+                    width: ListColumns.tempo + ListColumns.gap + ListColumns.key;
+                    // Queued or not yet analyzed: hovering offers to do it now. The
+                    // label and the button take the same room, so nothing moves.
+                    analyse-area := TouchArea {
+                        enabled: root.analysis == 2 || root.analysis == 3;
+                        mouse-cursor: (root.analysis == 2 || root.analysis == 3) ? (Scroll.active ? MouseCursor.default : MouseCursor.pointer) : MouseCursor.default;
+                        clicked => { root.analyse-now(); }
+                    }
+                    // Worked out here (1) or fetched from the community's
+                    // analyses (4).
+                    if root.analysis == 1 || root.analysis == 4: AnalysisPill {
                         x: 0;
-                        y: 0;
-                        opacity: key-room.shown;
-                        text: root.camelot;
-                        fill: root.key-color;
+                        y: (parent.height - self.height) / 2;
+                        width: parent.width;
+                        fetching: root.analysis == 4;
+                        progress: root.analysis-progress;
+                    }
+                    if root.analysis == 2 || root.analysis == 3: Text {
+                        x: 0;
+                        width: parent.width;
+                        height: parent.height;
+                        text: analyse-area.has-hover ? "Analyse now" : root.analysis == 2 ? "Queued" : "After a play";
+                        color: analyse-area.has-hover ? Theme.accent : Theme.faint;
+                        animate color { duration: Fade.hover; }
+                        font-size: 13px;
+                        font-italic: root.analysis == 3 && !analyse-area.has-hover;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+                if root.analysis == 0: VerticalLayout {
+                    width: ListColumns.key;
+                    alignment: center;
+                    if root.camelot != "": HorizontalLayout {
+                        alignment: start;
+                        key-room := Coming {
+                            bones: root.item.bones;
+                            width: key-chip.width;
+                            height: key-chip.height;
+                            tall: self.height;
+                            corner: 5px;
+                            key-chip := KeyChip {
+                                x: 0;
+                                y: 0;
+                                opacity: key-room.shown;
+                                text: root.camelot;
+                                fill: root.key-color;
+                            }
+                        }
                     }
                 }
             }
@@ -11369,8 +11387,9 @@ component TrackColumns inherits Rectangle {
     // Where the BPM and key columns start: before the collaborative ones
     // and the album, or before the length.
     property <length> key-x: root.right - 14px - 40px - 12px - (root.columns.album ? root.width * ListColumns.album + 12px : 0px) - root.plays-w - root.votes-w - root.added-w - ListColumns.key;
-    // The artist's column ends before the tempo, or where the key would.
-    property <length> artist-end: root.columns.tempo ? root.key-x - 12px - ListColumns.tempo - 12px : root.key-x + ListColumns.key;
+    // The artist's column ends before the tempo, or where the key would, or
+    // on its way between them.
+    property <length> artist-end: root.key-x + ListColumns.key - ListColumns.tempo-room(root.columns.tempo);
     // The column the list is sorted by: 0 #, 1 title, 2 album, 5 length,
     // 6 artist (the title column's second click pair, or its own column).
     in property <int> sort-column;
@@ -11392,8 +11411,8 @@ component TrackColumns inherits Rectangle {
     // column after the title.
     property <bool> hot: area.has-hover && !Scroll.active;
     if root.hot && root.dense: ColumnRule { x: root.artist-x - 6px; }
-    if root.hot && root.columns.tempo: ColumnRule { x: root.bpm-x - 6px; }
-    if root.hot && root.columns.tempo: ColumnRule { x: root.key-x - 6px; }
+    if root.hot && root.columns.tempo >= 1: ColumnRule { x: root.bpm-x - 6px; }
+    if root.hot && root.columns.tempo >= 1: ColumnRule { x: root.key-x - 6px; }
     if root.hot && root.columns.votes: ColumnRule { x: root.votes-x - 6px; }
     if root.hot && root.columns.plays: ColumnRule { x: root.plays-x - 6px; }
     if root.hot && root.columns.album: ColumnRule { x: root.album-x - 6px; }
@@ -11431,14 +11450,16 @@ component TrackColumns inherits Rectangle {
             clicked => { root.sort(6); }
         }
         // Shown only while the list mixes.
-        if root.columns.tempo: ColumnTitle {
+        if root.columns.tempo > 0: ColumnTitle {
+            opacity: root.columns.tempo * root.columns.tempo;
             x: root.bpm-x;
             width: ListColumns.tempo;
             height: parent.height;
             text: "BPM";
             sorts: false;
         }
-        if root.columns.tempo: ColumnTitle {
+        if root.columns.tempo > 0: ColumnTitle {
+            opacity: root.columns.tempo * root.columns.tempo;
             x: root.key-x;
             width: ListColumns.key;
             height: parent.height;
@@ -15442,10 +15463,13 @@ export component AppWindow inherits Window {
     property <length> plays-need: votes-w + mixing-w + (fit-added-by ? added-w : 0px)
         + (show-album ? settled-width * ListColumns.album + ListColumns.gap : 0px) + ListColumns.plays + 12px;
     property <bool> show-plays: list-plays && settled-width >= 760px && column-room >= plays-need;
+    // How far the tempo and key are in, eased as `mix-level`.
+    property <float> tempo-level: header.mixing && fit-mixing ? 1 : 0;
+    animate tempo-level { duration: root.header.bones ? 0ms : 280ms; easing: ease-in-out; }
     // The columns of a list of this style, with so much of its width taken.
     pure function columns-of(style: int, taken: length) -> SongColumns {
         return {
-            tempo: style >= 2 && header.mixing && fit-mixing,
+            tempo: style >= 2 ? tempo-level : 0,
             votes: header.voting && fit-votes,
             plays: style >= 1 && show-plays && column-room - taken >= plays-need,
             album: style >= 2 && show-album
