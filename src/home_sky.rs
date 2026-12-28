@@ -1,5 +1,6 @@
 //! The sky behind Home's top: a photograph for the time of day, with the
-//! moon crossing it at night, behind a treeline in the page's own colour.
+//! moon crossing it at night, behind a treeline in the page's own colour. As
+//! the page scrolls it sinks behind the trees and goes dark.
 //! Still but for the change from one sky to the next, which is worked out
 //! here, picture by picture, off the UI thread: daylight rises from the
 //! horizon and night comes down from the top.
@@ -36,7 +37,7 @@ struct State {
 thread_local! {
     static STATE: RefCell<State> = RefCell::default();
     /// Where the top fade was last asked for, to draw it again on a new sky.
-    static FADE_AT: Cell<Option<(f32, f32)>> = const { Cell::new(None) };
+    static FADE_AT: Cell<Option<(f32, f32, f32)>> = const { Cell::new(None) };
 }
 
 fn file(sky: Sky) -> &'static [u8] {
@@ -63,10 +64,10 @@ fn over() -> &'static (Pixels, Pixels) {
 
 pub fn install(ui: &AppWindow) {
     let weak = ui.as_weak();
-    ui.global::<HomeSky>().on_fade_at(move |row, width| {
+    ui.global::<HomeSky>().on_fade_at(move |row, width, scrolled| {
         if let Some(ui) = weak.upgrade() {
-            FADE_AT.set(Some((row, width)));
-            draw_fade(&ui, row, width);
+            FADE_AT.set(Some((row, width, scrolled)));
+            draw_fade(&ui, row, width, scrolled);
         }
     });
 }
@@ -118,8 +119,8 @@ impl App {
         global.set_sky(Image::from_rgba8(pixels.clone()));
         global.set_ready(true);
         STATE.with_borrow_mut(|s| s.drawn = Some(pixels));
-        if let Some((row, width)) = FADE_AT.get() {
-            draw_fade(&self.ui, row, width);
+        if let Some((row, width, scrolled)) = FADE_AT.get() {
+            draw_fade(&self.ui, row, width, scrolled);
         }
     }
 
@@ -236,8 +237,9 @@ impl Laid<'_> {
     }
 }
 
-/// Draws the top fade: the sky as it is `row` down from its top.
-fn draw_fade(ui: &AppWindow, row: f32, width: f32) {
+/// Draws the top fade: the sky as it is `row` down from its top, on a page
+/// `scrolled` that far.
+fn draw_fade(ui: &AppWindow, row: f32, width: f32, scrolled: f32) {
     let global = ui.global::<HomeSky>();
     let island = ui.global::<crate::Theme>().get_island();
     let page = [island.red() as f32, island.green() as f32, island.blue() as f32];
@@ -246,13 +248,14 @@ fn draw_fade(ui: &AppWindow, row: f32, width: f32) {
     // Laid out as the UI's HomeSkyView has them.
     let zoom = global.invoke_zoom(width);
     let foot = global.get_foot();
+    let (behind, light) = (global.invoke_behind(scrolled), global.invoke_light(scrolled));
     let (trees, moon) = over();
     let size = global.get_moon_size();
     let mut out = Pixels::new(w, h);
     STATE.with_borrow(|state| {
         let sky = state.drawn.as_ref().map(|pixels| {
             let scale = pixels.width() as f32 / (global.get_units() * zoom);
-            Laid { pixels, x: 0.0, y: foot - pixels.height() as f32 / scale, scale }
+            Laid { pixels, x: 0.0, y: foot - pixels.height() as f32 / scale + behind, scale }
         });
         let trees = Laid {
             pixels: trees,
@@ -260,9 +263,9 @@ fn draw_fade(ui: &AppWindow, row: f32, width: f32) {
             y: foot - global.get_trees_up() * zoom,
             scale: trees.width() as f32 / (global.get_units() * zoom),
         };
-        let moon = Laid { pixels: moon, x: global.invoke_moon_x(width), y: global.invoke_moon_y(), scale: moon.width() as f32 / size };
-        let moonlight = global.get_moonlight();
-        let layers = [(sky.as_ref(), 1.0), (Some(&moon).filter(|_| moonlight > 0.0), moonlight), (Some(&trees), 1.0)];
+        let moon = Laid { pixels: moon, x: global.invoke_moon_x(width), y: global.invoke_moon_y() + behind, scale: moon.width() as f32 / size };
+        let moonlight = global.get_moonlight() * light;
+        let layers = [(sky.as_ref(), light), (Some(&moon).filter(|_| moonlight > 0.0), moonlight), (Some(&trees), 1.0)];
         for (j, line) in out.make_mut_slice().chunks_mut(w as usize).enumerate() {
             let y = row + (j as f32 + 0.5) / scale;
             let alpha = ((1.0 - j as f32 / h as f32) * 255.0) as u8;

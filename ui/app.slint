@@ -10234,9 +10234,10 @@ export global HomeSky {
     in property <float> moonlight;
     // The page rows' fade under the top edge, drawn of the sky as it is
     // there: Slint fades no picture itself. Asked for with how far down the
-    // sky it starts and the page's width, whenever they change.
+    // sky it starts, the page's width and how far it is scrolled, whenever
+    // they change.
     in property <image> fade;
-    callback fade-at(length, length);
+    callback fade-at(length, length, length);
     out property <length> foot: 299px;
     out property <float> units: 1440;
     // How far above the foot the treeline's picture starts, in units.
@@ -10251,6 +10252,18 @@ export global HomeSky {
     }
     public pure function moon-y() -> length {
         return 22px - 28px * sin(self.moon * 180deg);
+    }
+    // The page scrolled, the sky follows at half its speed, being far away,
+    // so the treeline rises over the mountains...
+    public pure function behind(scrolled: length) -> length {
+        return scrolled * 0.5;
+    }
+    // ...and its light goes, all of it before the last of the sky leaves.
+    public pure function light(scrolled: length) -> float {
+        return 1 - self.eased(clamp(scrolled / (self.foot * 0.85), 0, 1));
+    }
+    pure function eased(t: float) -> float {
+        return t * t * (3 - 2 * t);
     }
 }
 
@@ -10339,6 +10352,7 @@ component Snowfall inherits Rectangle {
 // The sky behind Home's top. Placed with its top where the page's top is; it
 // has no height of its own, so nothing moves when it comes or changes.
 component HomeSkyView inherits Rectangle {
+    in property <length> scrolled;
     height: 0px;
     property <length> zoom: HomeSky.zoom(self.width);
     Rectangle {
@@ -10348,21 +10362,34 @@ component HomeSkyView inherits Rectangle {
         opacity: HomeSky.ready ? 1 : 0;
         visible: self.opacity > 0;
         animate opacity { duration: 500ms; }
-        Image {
-            x: 0;
-            y: HomeSky.foot - self.height;
-            width: HomeSky.units * root.zoom;
-            height: self.width * self.source.height / max(1, self.source.width);
-            source: HomeSky.sky;
-        }
-        Image {
-            x: HomeSky.moon-x(root.width);
-            y: HomeSky.moon-y();
-            width: HomeSky.moon-size;
-            height: self.width;
-            source: HomeSky.moon-picture;
-            opacity: HomeSky.moonlight;
-            visible: self.opacity > 0;
+        // Cut off at the foot, which the sky sinks past.
+        Rectangle {
+            y: 0;
+            width: parent.width;
+            height: HomeSky.foot;
+            clip: true;
+            property <float> light: HomeSky.light(root.scrolled);
+            property <length> behind: HomeSky.behind(root.scrolled);
+            Image {
+                x: 0;
+                y: HomeSky.foot - self.height + parent.behind;
+                width: HomeSky.units * root.zoom;
+                height: self.width * self.source.height / max(1, self.source.width);
+                source: HomeSky.sky;
+                opacity: parent.light;
+                // Drawn between pixels: half the page's speed would step.
+                transform-rotation: 0.01deg;
+            }
+            Image {
+                x: HomeSky.moon-x(root.width);
+                y: HomeSky.moon-y() + parent.behind;
+                width: HomeSky.moon-size;
+                height: self.width;
+                source: HomeSky.moon-picture;
+                opacity: HomeSky.moonlight * parent.light;
+                visible: self.opacity > 0;
+                transform-rotation: 0.01deg;
+            }
         }
         Image {
             x: 0;
@@ -16174,8 +16201,10 @@ export component AppWindow inherits Window {
                     // above the page.
                     property <length> sky-y: (page-list.content-y >= 0 ? page-list.content-y : -root.page-scroll) - self.y;
                     property <length> sky-foot: self.home ? self.sky-y + HomeSky.foot : 0px;
+                    property <length> sky-scrolled: max(0px, -self.sky-y - self.y);
                     if self.home && self.sky-foot > 0: HomeSkyView {
                         y: page-box.sky-y;
+                        scrolled: page-box.sky-scrolled;
                         width: parent.width;
                     }
                     // The Syncs page: each synced pair as a row, drawn here
@@ -16879,17 +16908,17 @@ export component AppWindow inherits Window {
                     property <bool> fade-wanted: self.home-fade-t > 0 && self.sky-up;
                     changed fade-row => {
                         if self.fade-wanted {
-                            HomeSky.fade-at(self.fade-row, self.width);
+                            HomeSky.fade-at(self.fade-row, self.width, self.sky-scrolled);
                         }
                     }
                     changed fade-wanted => {
                         if self.fade-wanted {
-                            HomeSky.fade-at(self.fade-row, self.width);
+                            HomeSky.fade-at(self.fade-row, self.width, self.sky-scrolled);
                         }
                     }
                     changed width => {
                         if self.fade-wanted {
-                            HomeSky.fade-at(self.fade-row, self.width);
+                            HomeSky.fade-at(self.fade-row, self.width, self.sky-scrolled);
                         }
                     }
                     if self.fade-wanted: Image {
