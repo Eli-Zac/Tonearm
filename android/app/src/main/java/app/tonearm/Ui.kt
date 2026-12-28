@@ -1347,6 +1347,21 @@ class PinnedHeader {
      *  there): the bar draws it, and the page's own is hidden. */
     val playPinned: Boolean get() = play != null && barBottom > 0f && slotSize > 0f && playTop < barBottom
 
+    /** The title and play button start in the bar, as past the header. */
+    fun startInBar() {
+        titleBottom = Float.NEGATIVE_INFINITY
+        playTop = Float.NEGATIVE_INFINITY
+        // Where the last page's bar was, or its first frame has neither.
+        barBottom = place[0]
+        slotTop = place[1]
+        slotLeft = place[2]
+        slotSize = place[3]
+    }
+
+    fun keepPlace() {
+        place = floatArrayOf(barBottom, slotTop, slotLeft, slotSize)
+    }
+
     /** How many buttons are at the top right (`CornerButtons`). */
     val corners: Int get() = listOfNotNull(search, sort, edit, menu).size
 
@@ -1364,13 +1379,16 @@ class PinnedHeader {
     /** …and the title, which would run under them, comes in the second. */
     fun titleRoom(fade: Float): Float =
         if (play == null || corners == 0) 1f else (1 - left(fade) * 2).coerceAtLeast(0f)
+
+    private companion object {
+        var place = FloatArray(4)
+    }
 }
 
 /** A page's bar at the top, as Spotify's: clear over the art, the page
  *  fading out under it as the title scrolls up to it (`fadeUnder`); then the title slides up into it, on the
  *  back button's line, and the play button, reaching it, slides up into
- *  its right end, shrinking as it goes, over the next 64dp of scrolling
- *  (and back out the same way). It takes no touches but the button's. */
+ *  its right end over the next 64dp of scrolling (and back out the same way). It takes no touches but the button's. */
 @Composable
 fun PinnedBar(pin: PinnedHeader) {
     val density = LocalDensity.current
@@ -1396,7 +1414,7 @@ fun PinnedBar(pin: PinnedHeader) {
             // it was needed, it came a frame late, and for that frame
             // there was no button at all.
             Box(
-                Modifier.size(56.dp).graphicsLayer {
+                Modifier.size(PLAY).graphicsLayer {
                     if (!pin.playPinned) {
                         // Out of sight, and out of reach of any tap.
                         alpha = 0f
@@ -1416,7 +1434,7 @@ fun PinnedBar(pin: PinnedHeader) {
                     translationY = top + (pin.slotTop - top) * t - origin.y
                 },
             ) {
-                PlayDisc(mixed = pin.mixed, size = 56.dp, face = playFace(*pin.ids.toTypedArray()), onClick = play)
+                PlayDisc(mixed = pin.mixed, face = playFace(*pin.ids.toTypedArray()), onClick = play)
             }
         }
         CornerButtons(pin, fade)
@@ -1580,8 +1598,8 @@ fun GrabBar(modifier: Modifier = Modifier, color: Color = Tonearm.line) {
  *  40dp high, 8dp in from the edge under the status bar, see-through dark,
  *  in the app's button shape. The one place their look is set, so the back
  *  button and the group across from it can't drift apart. */
-private fun Modifier.cornerSurface() =
-    statusBarsPadding().padding(8.dp).height(40.dp).clip(Tonearm.iconShape).background(Color(0x9908080A))
+private fun Modifier.cornerSurface(clear: Boolean = false) =
+    statusBarsPadding().padding(8.dp).height(40.dp).clip(Tonearm.iconShape).background(if (clear) Color.Transparent else Color(0x9908080A))
 
 /** One icon in a top corner's surface, 40dp square. `says` names it for a
  *  screen reader, where the icon has no name of its own. */
@@ -1593,10 +1611,11 @@ private fun CornerIcon(glyph: String, says: String?, onClick: () -> Unit, filled
     }
 }
 
-/** A page's button in a top corner, such as back. */
+/** A page's button in a top corner, such as back. [clear]: no surface, over
+ *  a slim header's colour, which the surface would show against. */
 @Composable
-fun CornerButton(glyph: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    Box(modifier.cornerSurface()) { CornerIcon(glyph, null, onClick) }
+fun CornerButton(glyph: String, onClick: () -> Unit, modifier: Modifier = Modifier, clear: Boolean = false) {
+    Box(modifier.cornerSurface(clear)) { CornerIcon(glyph, null, onClick) }
 }
 
 /** The page's buttons at the top right, grouped in one pill of the back
@@ -1630,32 +1649,38 @@ private fun PinnedBarStrip(pin: PinnedHeader, fade: Float, slide: Float) {
         }
     }
     val play = pin.play
+    val laid = remember { Laid() }
     Box(
         Modifier.fillMaxWidth()
             .graphicsLayer { alpha = if (pin.barBottom > 0f) 1f else 0f }
-            .onGloballyPositioned { c -> pin.barBottom = c.positionInRoot().y + c.size.height },
+            .onGloballyPositioned { c ->
+                pin.barBottom = c.positionInRoot().y + c.size.height
+                pin.keepPlace()
+            },
     ) {
         Row(
-            Modifier.statusBarsPadding().height(56.dp).padding(start = 60.dp, end = if (play != null) 22.dp else 16.dp + 40.dp * pin.corners),
+            Modifier.statusBarsPadding().height(BAR).padding(start = 60.dp, end = if (play != null) 22.dp else 16.dp + 40.dp * pin.corners),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
                 pin.title, color = Tonearm.text, fontFamily = Tonearm.font, fontSize = 18.sp,
                 fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                onTextLayout = { laid.text = it },
                 modifier = Modifier.weight(1f).graphicsLayer {
                     alpha = rise
                     translationY = (1f - rise) * 12.dp.toPx()
-                },
+                }.coming(laid),
             )
             if (play != null) {
                 Spacer(Modifier.width(12.dp))
                 // The button's place: it is drawn travelling, over the bar.
                 Box(
-                    Modifier.size(44.dp).onGloballyPositioned { c ->
+                    Modifier.size(PLAY).onGloballyPositioned { c ->
                         val at = c.positionInRoot()
                         pin.slotTop = at.y
                         pin.slotLeft = at.x
                         pin.slotSize = c.size.width.toFloat()
+                        pin.keepPlace()
                     },
                 )
             }
@@ -1679,6 +1704,9 @@ fun PageHeader(
     /** What the play button does; no button without it. */
     play: (() -> Unit)? = null,
 ) {
+    // The bar over the page is its header: title and play button, never
+    // moving. Under it only the row of actions, which scrolls away.
+    val slim = isSlim(pageId) && pin != null
     if (pin != null) {
         // Scrolled out of the list: both are above the top.
         DisposableEffect(pin) {
@@ -1711,12 +1739,14 @@ fun PageHeader(
             }
         }
         val dj = header.dj
-        if (dj != null) {
+        if (slim) {
+            Spacer(Modifier.statusBarsPadding().height(BAR))
+        } else if (dj != null) {
             DjHeaderArt(dj, header.thumb, actions, title)
         } else {
             HeaderArt(header.thumb, header.banner, motion, title)
         }
-        Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+        if (!slim) Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
             // A collaborative playlist: its members' avatars where the
             // owner's name goes, opening Collaborate, as YouTube Music's.
             val members = header.members
@@ -1769,7 +1799,7 @@ fun PageHeader(
         var saved by remember(header, Undone.count) { mutableStateOf(header.saved) }
         var followed by remember(header, Undone.count) { mutableStateOf(header.followed) }
         Row(
-            Modifier.fillMaxWidth().padding(start = 4.dp, end = 16.dp, top = 8.dp, bottom = 6.dp),
+            Modifier.fillMaxWidth().padding(start = 4.dp, end = if (slim) 4.dp else 16.dp, top = 8.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             // These take the room the others leave, and the download's pill
@@ -1825,7 +1855,7 @@ fun PageHeader(
                 // for YouTube Music's.
                 if (pin != null) SideEffect { pin.saved = saved }
                 // A playlist or album's menu is at the top right (`CornerButtons`).
-                if (spotify == null && (header.banner || pin == null)) HeroIcon(Icons.dots, filled = true) {
+                if (spotify == null && (header.banner || pin == null || slim)) HeroIcon(Icons.dots, filled = true) {
                     val item = header.asItem(saved, pageId, pageParams)
                     when {
                         header.banner -> actions.pageMenu(item, followed == true)
@@ -1834,6 +1864,11 @@ fun PageHeader(
                         else -> actions.menu(item)
                     }
                 }
+            }
+            // The play button is where these are on other pages (`CornerButtons`).
+            if (slim) {
+                pin.search?.let { HeroIcon(Icons.search, onClick = it) }
+                pin.sort?.let { HeroIcon(Icons.viewList, tone = if (pin.sorting) IconTone.On else IconTone.Idle, onClick = it) }
             }
             shuffle?.let { HeroIcon(Icons.shuffle, onClick = it) }
             // A Tonearm mix always mixes: no button to turn it off.
@@ -1844,7 +1879,7 @@ fun PageHeader(
                     MixButton(mixing || header.mixLocked) { if (!header.mixLocked) onMixToggle(!mixing) }
                 }
             }
-            play?.let {
+            play?.takeIf { !slim }?.let {
                 Spacer(Modifier.width(8.dp))
                 Box(
                     Modifier
@@ -1859,7 +1894,7 @@ fun PageHeader(
                         // Gone once it is pinned in the bar, not seen twice.
                         .graphicsLayer { alpha = if (pin?.playPinned == true) 0f else 1f },
                 ) {
-                    PlayDisc(mixed = mixing == true, size = 56.dp, face = playFace(pageId, header.playlistId), onClick = it)
+                    PlayDisc(mixed = mixing == true, face = playFace(pageId, header.playlistId), onClick = it)
                 }
             }
         }
@@ -2475,6 +2510,31 @@ fun RoundButton(glyph: String, accent: Boolean = false, size: Dp = 52.dp, onClic
     }
 }
 
+/** The play button at the top of a page and in the bar it goes up into. */
+private val PLAY = 44.dp
+
+/** How tall that bar is, under the status bar. */
+private val BAR = 56.dp
+
+/** Whether a page has only the bar for its header (`PageHeader.slim`), as
+ *  the listener's liked songs by an artist. */
+private fun isSlim(pageId: String?) = pageId?.startsWith("tonearm:liked-by:") == true
+
+/** The colour behind a slim header, from its [cover], fading out under the
+ *  first songs. It stays put with the header. */
+@Composable
+private fun SlimGround(cover: String) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var tint by remember { mutableStateOf<Color?>(null) }
+    LaunchedEffect(cover) { if (cover.isNotEmpty()) coverTint(context, cover)?.let { tint = it } }
+    val ground by androidx.compose.animation.animateColorAsState(tint ?: Color.Transparent, tween(400), label = "slim")
+    Spacer(
+        Modifier.fillMaxWidth()
+            .background(Brush.verticalGradient(listOf(ground.copy(alpha = ground.alpha * 0.78f), ground.copy(alpha = 0f))))
+            .statusBarsPadding().height(BAR + 104.dp),
+    )
+}
+
 /**
  * The round play button at the top of a page, as the desktop's `PlayDisc`:
  * usually a solid disc in the accent colour; in mix mode a brushed metal
@@ -2482,7 +2542,7 @@ fun RoundButton(glyph: String, accent: Boolean = false, size: Dp = 52.dp, onClic
  * silver rim. The two fade into each other as mix mode turns on or off.
  */
 @Composable
-fun PlayDisc(mixed: Boolean, size: Dp = 56.dp, face: Int = 0, onClick: () -> Unit) {
+fun PlayDisc(mixed: Boolean, size: Dp = PLAY, face: Int = 0, onClick: () -> Unit) {
     val level by animateFloatAsState(if (mixed) 1f else 0f, tween(300, easing = FastOutSlowInEasing), label = "mix")
     Box(Modifier.size(size).coming(corner = size / 2), contentAlignment = Alignment.Center) {
         if (level < 0.99f) {
@@ -2961,7 +3021,7 @@ fun PageView(
         // A page with a bar (`PinnedBar`) fades under it instead: the strip
         // stays clear, never cutting to dark over the art.
         if (underStatusBar) StatusBar(scrolled && shown?.header == null)
-        onBack?.let { CornerButton(Icons.left, it) }
+        onBack?.let { CornerButton(Icons.left, it, clear = isSlim(pageId)) }
         val songs = find.songs
         if (find.open && songs != null) FindScreen(songs, find.hint, actions, find.rows) { find.open = false }
     }
@@ -3077,6 +3137,16 @@ private fun PageViewBody(
             val standIn = remember(key, blank) { blankPage?.invoke() ?: uniffi.tonearm_android.blankPage(blank, actions.signedIn) }
             val mixes = remember(key) { pageId != null && actions.playlistMixes(pageId) }
             val own = pageId != null && OwnPlaylists.has(pageId)
+            val slim = isSlim(pageId)
+            val pin = remember(key) {
+                PinnedHeader().apply {
+                    if (slim) startInBar()
+                    title = "Liked songs by an artist"
+                    play = {}
+                    search = {}
+                    sort = {}
+                }
+            }
             // A list like the page's own, so it can be scrolled through
             // while the page loads.
             LazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(bottom = 24.dp + LocalUnderPlayer.current)) {
@@ -3086,7 +3156,7 @@ private fun PageViewBody(
                     item(key = "header") {
                         Bones {
                             PageHeader(h, standIn.songs(), actions, canMix = h.canMix, mixing = mixes,
-                                pageId = if (blank == Blank.SPOTIFY) "spotify:" else null, pin = remember { PinnedHeader() }, play = {})
+                                pageId = if (blank == Blank.SPOTIFY) "spotify:" else pageId?.takeIf { slim }, pin = pin, play = {})
                         }
                     }
                 }
@@ -3094,10 +3164,11 @@ private fun PageViewBody(
                 val list = if (standIn.header?.label == "Playlist") "" else null
                 standIn.shelves.forEach { shelf(it, actions, mixing = mixes, playlistId = list, artist = blank == Blank.ARTIST) }
             }
+            if (slim) Bones { PinnedBar(pin) }
             // The buttons' place at the top right (search, Sort by and the
             // menu, and on one of the user's own playlists the pen before
             // the menu), so they come in where something already was.
-            if (own || blank == Blank.ALBUM || blank == Blank.PLAYLIST) {
+            else if (own || blank == Blank.ALBUM || blank == Blank.PLAYLIST) {
                 Bone(
                     Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(8.dp)
                         .size(width = if (own) 160.dp else 120.dp, height = 40.dp),
@@ -3394,10 +3465,7 @@ private fun PageViewBody(
                     // Opened again scrolled past the header, which isn't drawn
                     // to say where it is: the bar starts as past it, filled in
                     // with the title and play button, as it was left.
-                    if (state.firstVisibleItemIndex > 0) {
-                        titleBottom = Float.NEGATIVE_INFINITY
-                        playTop = Float.NEGATIVE_INFINITY
-                    }
+                    if (state.firstVisibleItemIndex > 0 || isSlim(pageId)) startInBar()
                 }
             }
             // Play pressed while the order is worked out: starts once it is,
@@ -3427,6 +3495,12 @@ private fun PageViewBody(
             // What the bar shows comes from the page, whether or not its
             // header is drawn.
             shown.header?.let { h ->
+                // Before the first frame too, which a side effect comes after.
+                remember(pin) {
+                    pin.title = h.title
+                    pin.play = play
+                    pin.mixed = mixing == true
+                }
                 SideEffect {
                     pin.title = h.title
                     pin.play = play
@@ -3508,12 +3582,16 @@ private fun PageViewBody(
             var listTop by remember { mutableFloatStateOf(0f) }
             val barFade = with(LocalDensity.current) { 48.dp.toPx() }
             val orderRowPx = with(LocalDensity.current) { ORDER_ROW.toPx() }
+            val slim = isSlim(pageId)
+            if (slim) SlimGround(shown.header?.thumb.orEmpty())
             LazyColumn(
                 Modifier.orderDrag(edit, state)
                     .onGloballyPositioned { c -> listTop = c.positionInRoot().y }
                     .fadeUnder(
                         edge = { pin.barBottom - listTop },
-                        amount = { if (pin.barBottom > 0f) (pin.barBottom + barFade - pin.titleBottom) / barFade else 0f },
+                        // Whole at the top under a slim header, whose title is always in the bar.
+                        amount = { if (slim) (if (state.firstVisibleItemIndex > 0) 1f else state.firstVisibleItemScrollOffset / barFade)
+                            else if (pin.barBottom > 0f) (pin.barBottom + barFade - pin.titleBottom) / barFade else 0f },
                     ),
                 state = state,
                 userScrollEnabled = (edit == null || edit.drag.from < 0) && !QuickAccess.holding,

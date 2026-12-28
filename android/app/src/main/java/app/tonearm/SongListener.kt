@@ -398,6 +398,23 @@ internal fun GraphicsLayerScope.outOfFocus(radius: Dp) {
     renderEffect = if (CAN_BLUR && r > 0.5f) BlurEffect(r, r, TileMode.Decal) else null
 }
 
+/** A cover's colour as a whole, dark enough to have white words on it, as
+ *  the desktop's page tint. `null` when the cover can't be loaded. */
+internal suspend fun coverTint(context: Context, cover: String): Color? = withContext(Dispatchers.IO) {
+    runCatching {
+        val request = ImageRequest.Builder(context).data(cover).size(48).allowHardware(false).build()
+        val bitmap = (SingletonImageLoader.get(context).execute(request) as? SuccessResult)?.image?.toBitmap()
+            ?: return@runCatching null
+        val px = IntArray(bitmap.width * bitmap.height)
+        bitmap.getPixels(px, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+        fun mean(shift: Int) = px.sumOf { (it shr shift) and 0xFF } / px.size
+        val hsv = FloatArray(3)
+        android.graphics.Color.RGBToHSV(mean(16), mean(8), mean(0), hsv)
+        hsv[2] = hsv[2].coerceIn(0.22f, 0.45f)
+        Color(android.graphics.Color.HSVToColor(hsv))
+    }.getOrNull()
+}
+
 /** Three glowing colours from a cover, to light with: its most vivid
  *  colour, the next most vivid hue apart from it, and a third between or
  *  beside them, each made bright enough to glow. A grey cover glows in
