@@ -76,6 +76,8 @@ const MIX: &str = "mix/";
 /// (without "VL"), in unix seconds.
 const PLAYED: &str = "played/";
 const STATE: &str = "sync-state";
+/// What the account signed out of last had agreed with this device.
+const LEFT: &str = "sync-left";
 /// The most changes the server takes in one request.
 const CHANGES_PER_CALL: usize = 100;
 
@@ -178,9 +180,24 @@ impl Unread {
     }
 }
 
-/// Forgets what was agreed, as signing out does.
+/// Forgets what was agreed, as signing out does, but notes what was the
+/// account's, so another one signed in to here doesn't get it.
 pub(crate) fn forget() {
+    if let (Some(account), Some(state)) = (account::current(), load_state()) {
+        store::save_soon(LEFT, &json!({ "account": account.account_id, "base": state.base }).to_string());
+    }
     store::clear(STATE);
+}
+
+/// What on this device is still as the account signed out of had it, when
+/// the one signed in to is another. Nothing for the same account.
+fn left_by_another(left: Option<&str>, account_id: &str, local: &BTreeMap<String, String>) -> Vec<String> {
+    let Some(left) = left.and_then(|t| serde_json::from_str::<Value>(t).ok()) else { return Vec::new() };
+    if left["account"].as_str() == Some(account_id) {
+        return Vec::new();
+    }
+    let Some(base) = left["base"].as_object() else { return Vec::new() };
+    local.iter().filter(|(key, value)| base.get(*key).and_then(Value::as_str) == Some(value)).map(|(key, _)| key.clone()).collect()
 }
 
 fn now_ms() -> i64 {
@@ -408,13 +425,28 @@ fn sync_once() -> Result<Vec<String>, String> {
     // Quick access without folders once did over folders made elsewhere.
     // A key changed both here and elsewhere takes the other device's.
     let answer = account::call("GET", &format!("/v1/settings?since={}", state.since), Some(&token), None)?;
+    let account_id = account::current().map(|a| a.account_id).unwrap_or_default();
+    // Another account's pins, mixes and plays go: it keeps them itself.
+    let theirs = if first { left_by_another(store::load(LEFT).as_deref(), &account_id, &read_local()) } else { Vec::new() };
+    let gone: Vec<&String> = theirs.iter().filter(|key| Unread::has(&[PIN, TRANSITION, MIX, PLAYED], key)).collect();
+    for key in &gone {
+        write_local(key, None);
+    }
     apply(&mut state, remotes(&answer));
     state.since = answer["now"].as_i64().unwrap_or(state.since);
 
-    // Push what changed here.
+    // Push what changed here. Another account's settings stay on this
+    // device, but don't go up as changes of this one's.
     let mut local = read_local();
+    for key in theirs.iter().filter(|key| *key != LAYOUT) {
+        if let (Some(value), None) = (local.get(key), state.base.get(key)) {
+            state.base.insert(key.clone(), value.clone());
+        }
+    }
     local.extend(crate::history::opened_here());
-    let now = now_ms();
+    // By the server's clock: a change made with this device's clock behind
+    // would lose to the value it replaces.
+    let now = answer["now"].as_i64().unwrap_or_else(now_ms);
     let mut unread_now = Unread::now(state.library, library::kept().map(|kept| kept.id));
     unread_now.later.extend(&unread.later);
     let mut sent = unread_now.changes(&local, &state.base);
@@ -464,6 +496,8 @@ fn sync_once() -> Result<Vec<String>, String> {
         state.since = 0;
     }
     store::save_soon(STATE, &state_text(&state));
+    store::clear(LEFT);
+    changed.extend(gone.into_iter().cloned());
     changed.sort();
     changed.dedup();
     Ok(changed)
@@ -520,6 +554,16 @@ mod tests {
         state = State { since: 9, base: map(&[(LAYOUT, "")]), library: 1 };
         assert!(!unread.forget_lost(&mut state));
         assert_eq!(state.since, 9);
+    }
+
+    #[test]
+    fn another_accounts_things_are_told_from_ones_own() {
+        let left = json!({ "account": "a", "base": { "pin/x": "{}", "translate": "de", "levelling": "1" } }).to_string();
+        // Pinned, and a setting changed, after signing out: whoever signs in next made those.
+        let local = map(&[("pin/x", "{}"), ("pin/new", "{}"), ("translate", "de"), ("levelling", "0")]);
+        assert_eq!(left_by_another(Some(&left), "b", &local), ["pin/x", "translate"]);
+        assert!(left_by_another(Some(&left), "a", &local).is_empty());
+        assert!(left_by_another(None, "b", &local).is_empty());
     }
 
     #[test]
