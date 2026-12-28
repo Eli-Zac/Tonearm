@@ -59,7 +59,7 @@ fun NowCards(
 @Composable
 private fun NowCard(title: String, link: String = "", onLink: () -> Unit = {}, content: @Composable ColumnScope.() -> Unit) {
     Column(Modifier.fillMaxWidth().clip(Tonearm.panelShape).background(Color(0x0DFFFFFF))) {
-        Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().height(lineHeight(48)), verticalAlignment = Alignment.CenterVertically) {
             Title(title, size = 15.sp, weight = FontWeight.Bold, modifier = Modifier.weight(1f).padding(start = INSET))
             if (link.isNotEmpty()) {
                 Box(Modifier.fillMaxHeight().clickable(onClick = onLink).padding(horizontal = INSET), contentAlignment = Alignment.Center) {
@@ -85,7 +85,7 @@ private fun NextCard(core: Core, now: NowPlaying, onQueue: () -> Unit, onMenu: (
     }
     val coming = (next as? UpNext.Track)?.song
     NowCard("Next in queue", "Open queue", onQueue) {
-        Box(Modifier.fillMaxWidth().height(QUEUE_ROW + 8.dp).padding(start = INSET - 4.dp, end = INSET - 8.dp), contentAlignment = Alignment.TopStart) {
+        Box(Modifier.fillMaxWidth().height(queueRow + 8.dp).padding(start = INSET - 4.dp, end = INSET - 8.dp), contentAlignment = Alignment.TopStart) {
             when (val row = next) {
                 is UpNext.Track -> QueueRow(
                     core, row.song, rememberTempo(core, coming?.videoId), current = false,
@@ -94,8 +94,8 @@ private fun NextCard(core: Core, now: NowPlaying, onQueue: () -> Unit, onMenu: (
                 )
                 is UpNext.Dj -> DjQueueRow(core, Modifier.padding(end = 8.dp))
                 else ->
-                    if (looked) Box(Modifier.height(QUEUE_ROW).padding(start = 4.dp), contentAlignment = Alignment.CenterStart) { Dim("Nothing after this song") }
-                    else ArtRowBones(Modifier.height(QUEUE_ROW).padding(start = 4.dp))
+                    if (looked) Box(Modifier.height(queueRow).padding(start = 4.dp), contentAlignment = Alignment.CenterStart) { Dim("Nothing after this song") }
+                    else ArtRowBones(Modifier.height(queueRow).padding(start = 4.dp))
             }
         }
     }
@@ -125,7 +125,7 @@ private fun ArtistCard(
             val height = width * 0.62f
             if (shown == null) Bone(Modifier.size(width, height), RectangleShape)
             else Art(shown.picture, height, RectangleShape, width = width)
-            Column(Modifier.fillMaxWidth().padding(horizontal = INSET, vertical = 12.dp).height(58.dp), verticalArrangement = Arrangement.Center) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = INSET, vertical = 12.dp).height(lineHeight(58)), verticalArrangement = Arrangement.Center) {
                 if (shown == null) TextBones() else {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Title(shown.name, size = 17.sp, weight = FontWeight.Bold, modifier = Modifier.weight(1f))
@@ -143,7 +143,7 @@ private fun ArtistCard(
             Modifier.fillMaxWidth().height(64.dp)
                 .background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color(0x80000000), Color.Transparent))),
         )
-        Box(Modifier.height(48.dp).padding(start = INSET), contentAlignment = Alignment.CenterStart) {
+        Box(Modifier.height(lineHeight(48)).padding(start = INSET), contentAlignment = Alignment.CenterStart) {
             Title("About the artist", size = 15.sp, weight = FontWeight.Bold)
         }
     }
@@ -180,12 +180,12 @@ private fun CreditsCard(core: Core, song: Song, onOpenArtist: (String, String) -
     val more = people.size - PEOPLE_SHOWN
     NowCard("Credits", if (more <= 0) "" else if (open) "Show less" else "Show $more more", { open = !open }) {
         Column(Modifier.fillMaxWidth().animateContentSize(tween(240, easing = panelEasing)).padding(bottom = 8.dp)) {
-            if (lines == null) repeat(PEOPLE_SHOWN) { ArtRowBones(Modifier.height(QUEUE_ROW).padding(horizontal = INSET), CircleShape) }
+            if (lines == null) repeat(PEOPLE_SHOWN) { ArtRowBones(Modifier.height(queueRow).padding(horizontal = INSET), CircleShape) }
             for (person in shown) {
                 ArtRow(
                     person.names, person.role,
                     art = { pictures[person.link]?.let { Art(it, 48.dp, CircleShape) } ?: PartyAvatar(person.names, 48.dp) },
-                    modifier = Modifier.clickable { onOpenArtist(person.link, person.names) }.height(QUEUE_ROW).padding(horizontal = INSET),
+                    modifier = Modifier.clickable { onOpenArtist(person.link, person.names) }.height(queueRow).padding(horizontal = INSET),
                 )
             }
             for (line in lines.orEmpty().filter { !it.person }) TextLine(line)

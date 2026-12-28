@@ -91,7 +91,7 @@ internal fun SoundSyncPage() {
             Dim(
                 "Tonearm measures how late the phone's sound is heard, but a car or speaker can hold it back longer without saying. If the lyrics, haptics or the cover's pulse come early on one, move its slider later.",
                 14.sp,
-                lines = 6,
+                lines = 12,
             )
         }
     }

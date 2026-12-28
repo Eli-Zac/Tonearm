@@ -8,6 +8,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
@@ -138,7 +140,7 @@ private fun Glyph(glyph: String, size: Dp, modifier: Modifier, color: Color, fil
     val sp = with(LocalDensity.current) { size.toSp() }
     Text(
         glyph,
-        modifier = modifier,
+        modifier = modifier.clearAndSetSemantics { spoken(glyph)?.let { contentDescription = it } },
         style = TextStyle(
             fontFamily = if (filled) Icons.fill else Icons.regular,
             fontSize = sp,

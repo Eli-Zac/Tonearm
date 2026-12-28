@@ -238,7 +238,7 @@ class PartyUi {
 fun PartyBar(ui: PartyUi, modifier: Modifier = Modifier) {
     val p = ui.party ?: return
     Row(
-        modifier.fillMaxWidth().height(60.dp).clip(Tonearm.iconShape)
+        modifier.fillMaxWidth().height(lineHeight(60)).clip(Tonearm.iconShape)
             .background(Tonearm.hover).border(1.dp, Tonearm.line, Tonearm.iconShape)
             .clickable { ui.sheet = true }
             .padding(start = 12.dp, end = 10.dp),
@@ -727,6 +727,7 @@ fun PartyChooser(core: Core, ui: PartyUi) {
         Column(
             Modifier.fillMaxWidth().clip(Tonearm.panelShape).background(Tonearm.raised)
                 .border(1.dp, Tonearm.line, Tonearm.panelShape)
+                .verticalScroll(rememberScrollState())
                 .padding(20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {

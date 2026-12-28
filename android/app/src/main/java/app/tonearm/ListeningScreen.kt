@@ -87,7 +87,7 @@ fun ListeningScreen(core: Core, actions: Actions, onBack: () -> Unit) {
         ) {
             Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Title("Listening stats", size = 28.sp, weight = FontWeight.ExtraBold)
-                Dim(shown?.note.orEmpty(), 14.sp, lines = 3)
+                Dim(shown?.note.orEmpty(), 14.sp, lines = 5)
                 PeriodChips(period) { period = it }
             }
             Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -125,9 +125,9 @@ private fun StatsChart(bars: List<StatBar>, average: String, modifier: Modifier)
     val words = rememberTextMeasurer()
     val style = TextStyle(color = Tonearm.dim, fontFamily = Tonearm.font, fontSize = 12.sp)
     Column(modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth().height(28.dp), verticalAlignment = Alignment.CenterVertically) {
-            Title(picked?.time ?: average, modifier = Modifier.weight(1f))
-            Dim(picked?.name.orEmpty(), 14.sp)
+        Row(Modifier.fillMaxWidth().height(lineHeight(28)), verticalAlignment = Alignment.CenterVertically) {
+            Title(picked?.time ?: average)
+            Dim(picked?.name.orEmpty(), 14.sp, modifier = Modifier.weight(1f).wrapContentWidth(Alignment.End).padding(start = 12.dp))
         }
         Canvas(
             Modifier.fillMaxWidth().height(172.dp)
@@ -149,6 +149,7 @@ private fun StatsChart(bars: List<StatBar>, average: String, modifier: Modifier)
             // From one bar to the next, the first and last on the chart's edges.
             val step = if (bars.size > 1) (size.width - wide) / (bars.size - 1) else 0f
             val round = CornerRadius(minOf(4.dp.toPx(), wide / 3))
+            var labelled = 0f
             bars.forEachIndexed { i, bar ->
                 val middle = wide / 2 + step * i
                 if (bar.share > 0f) {
@@ -164,7 +165,11 @@ private fun StatsChart(bars: List<StatBar>, average: String, modifier: Modifier)
                     val label = words.measure(bar.label, style)
                     // The ones at the ends stay inside the chart.
                     val x = (middle - label.size.width / 2).coerceIn(0f, size.width - label.size.width)
-                    drawText(label, topLeft = Offset(x, plot + 10.dp.toPx()))
+                    // One with no room after the last is left out.
+                    if (labelled == 0f || x >= labelled) {
+                        drawText(label, topLeft = Offset(x, plot + 10.dp.toPx()))
+                        labelled = x + label.size.width + 6.dp.toPx()
+                    }
                 }
             }
         }

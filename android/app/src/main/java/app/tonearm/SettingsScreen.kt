@@ -39,6 +39,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.ui.graphics.Color
@@ -50,6 +51,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntOffset
@@ -1418,7 +1420,7 @@ internal fun SubpageRow(
     val press = remember { MutableInteractionSource() }
     val pressed by press.collectIsPressedAsState()
     Row(
-        Modifier.fillMaxWidth().height(68.dp).clip(Tonearm.panelShape)
+        Modifier.fillMaxWidth().height(lineHeight(68)).clip(Tonearm.panelShape)
             .background(if (pressed) pressedCard else card)
             .clickable(interactionSource = press, indication = null, onClick = onClick)
             .padding(horizontal = 16.dp),
@@ -1504,8 +1506,8 @@ internal fun SettingRow(
     subtitleSkeleton: Boolean = false,
     control: @Composable () -> Unit,
 ) {
-    Row(modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    WordsAndControl(modifier.padding(vertical = 4.dp), control) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Title(title, size = 16.sp, lines = 2)
             if (subtitleSkeleton) {
                 Box(Modifier.height(19.dp), contentAlignment = Alignment.CenterStart) { TextSkeleton(0.8f, 14.dp) }
@@ -1513,7 +1515,25 @@ internal fun SettingRow(
                 Text(subtitle, color = Tonearm.dim, fontFamily = Tonearm.font, fontSize = 14.sp, lineHeight = 19.sp)
             }
         }
-        control()
+    }
+}
+
+/** [words] with what they are about at their right, or under them where a
+ *  large text size would leave the words a sliver, or it would take more
+ *  than [most] of the row. */
+@Composable
+internal fun WordsAndControl(modifier: Modifier = Modifier, control: @Composable () -> Unit, most: Float = 1f, words: @Composable () -> Unit) {
+    Layout(listOf(words, { Box { control() } }), modifier.fillMaxWidth()) { (word, controls), room ->
+        val button = controls.first().measure(room.copy(minWidth = 0, minHeight = 0))
+        val under = button.width > room.maxWidth * (if (fontScale > 1.2f) 0.3f else most)
+        val gap = (if (under) 10 else 16).dp.roundToPx()
+        val wide = if (under) room.maxWidth else (room.maxWidth - button.width - gap).coerceAtLeast(0)
+        val text = word.first().measure(Constraints(maxWidth = wide))
+        val height = if (under) text.height + gap + button.height else maxOf(text.height, button.height)
+        layout(room.maxWidth, height) {
+            text.placeRelative(0, if (under) 0 else (height - text.height) / 2)
+            button.placeRelative(if (under) 0 else room.maxWidth - button.width, if (under) height - button.height else (height - button.height) / 2)
+        }
     }
 }
 
@@ -1534,8 +1554,11 @@ private fun AccountRow(
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (divider) SheetLine()
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        WordsAndControl(control = {
+            if (linked) PillButton(unlinkText, danger = true, onClick = onUnlink)
+            else PillButton(linkText, primary = true, onClick = onLink)
+        }) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.size(8.dp).clip(CircleShape).background(if (linked) Color(0xFF3BA55D) else Color(0x40FFFFFF)))
                     if (title.isEmpty()) {
@@ -1550,8 +1573,6 @@ private fun AccountRow(
                     Text(subtitle, color = Tonearm.dim, fontFamily = Tonearm.font, fontSize = 14.sp, lineHeight = 19.sp)
                 }
             }
-            if (linked) PillButton(unlinkText, danger = true, onClick = onUnlink)
-            else PillButton(linkText, primary = true, onClick = onLink)
         }
     }
 }
@@ -1559,7 +1580,7 @@ private fun AccountRow(
 @Composable
 internal fun Field(value: String, onChange: (String) -> Unit, placeholder: String, secret: Boolean = false) {
     var focused by remember { mutableStateOf(false) }
-    // While focused, the whole pill (and a little room round it) is kept
+    // While focused, the whole pill (and the button under it) is kept
     // in view, asked again as the keyboard slides up, so it ends clear of
     // the keyboard rather than half under it.
     val requester = remember { androidx.compose.foundation.relocation.BringIntoViewRequester() }
@@ -1570,7 +1591,7 @@ internal fun Field(value: String, onChange: (String) -> Unit, placeholder: Strin
         if (focused && size.height > 0) {
             val room = with(density) { 16.dp.toPx() }
             requester.bringIntoView(
-                androidx.compose.ui.geometry.Rect(0f, -room, size.width.toFloat(), size.height + room),
+                androidx.compose.ui.geometry.Rect(0f, -room, size.width.toFloat(), size.height + room * 4.5f),
             )
         }
     }
@@ -1909,14 +1930,16 @@ internal fun ChoicePicker(
                 .padding(top = 20.dp, bottom = 8.dp),
         ) {
             Title(title, size = 20.sp, weight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 24.dp))
-            if (!about.isNullOrEmpty()) {
-                Text(
-                    about, color = Tonearm.dim, fontFamily = Tonearm.font, fontSize = 14.sp, lineHeight = 19.sp,
-                    modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 8.dp),
-                )
-            }
-            Spacer(Modifier.height(12.dp))
-            Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+            // All but the name and Cancel scrolls, so both stay in reach on a
+            // small screen, or one on its side.
+            Column(Modifier.weight(1f, fill = false).heightIn(max = 520.dp).verticalScroll(rememberScrollState())) {
+                if (!about.isNullOrEmpty()) {
+                    Text(
+                        about, color = Tonearm.dim, fontFamily = Tonearm.font, fontSize = 14.sp, lineHeight = 19.sp,
+                        modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 8.dp),
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
                 options.forEachIndexed { i, name ->
                     val on = i == selected
                     Row(

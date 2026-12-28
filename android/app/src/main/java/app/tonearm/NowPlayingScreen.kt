@@ -36,6 +36,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -130,7 +133,7 @@ fun NowPlayingScreen(
         lyricsPrefs = Prefs.version
         // Same song, a new translation: the lines stay up meanwhile.
         if (shown !is LyricsState.Found || shownLyricsFor != id) value = LyricsState.Loading
-        val found = if (id == null) null else withContext(Dispatchers.IO) {
+        suspend fun search() = if (id == null) null else withContext(Dispatchers.IO) {
             runCatching { core.lyrics(id, title, artist, 0f) }.getOrNull()
         }
         var found = search()
@@ -382,7 +385,7 @@ fun NowPlayingScreen(
                     // Each line keeps one height, loaded or not, so nothing
                     // above or below moves when it fills in.
                     // One line, scrolling when too long, as the desktop's.
-                    Box(Modifier.fillMaxWidth().height(30.dp), contentAlignment = Alignment.CenterStart) {
+                    Box(Modifier.fillMaxWidth().height(lineHeight(30)), contentAlignment = Alignment.CenterStart) {
                         if (songTitle.isEmpty()) {
                             TextSkeleton(width = 0.6f, height = 24.dp, appearAfterMs = SONG_SKELETON_WAIT)
                         } else {
@@ -396,7 +399,7 @@ fun NowPlayingScreen(
                         }
                     }
                     Spacer(Modifier.height(4.dp))
-                    Box(Modifier.fillMaxWidth().height(24.dp), contentAlignment = Alignment.CenterStart) {
+                    Box(Modifier.fillMaxWidth().height(lineHeight(24)), contentAlignment = Alignment.CenterStart) {
                         // A Party's song can come with no artist: nothing to wait for.
                         if (songArtist.isEmpty() && now.party.isEmpty()) {
                             TextSkeleton(width = 0.35f, height = 18.dp, appearAfterMs = SONG_SKELETON_WAIT)
@@ -489,7 +492,8 @@ fun NowPlayingScreen(
                 Spacer(Modifier.weight(1f))
                 // Lit while the music plays on a device, or is reaching one.
                 Box(
-                    Modifier.size(48.dp).clip(Tonearm.iconShape).clickable(onClick = onCast),
+                    Modifier.size(48.dp).clip(Tonearm.iconShape).clickable(onClick = onCast)
+                        .semantics { contentDescription = "Devices" },
                     contentAlignment = Alignment.Center,
                 ) {
                     val away = !connect?.remote.isNullOrEmpty() || (cast != null && (cast.active >= 0 || cast.connecting))
@@ -542,15 +546,15 @@ private fun PlayerPage(
         }
         // The desktop's expanded Now playing background, flowing.
         FlowingBackdrop(cover, Modifier.fillMaxSize())
-        Column(Modifier.fillMaxSize().then(end).verticalScroll(scroll, enabled = scrolls)) {
+        Column(Modifier.fillMaxSize().then(end).verticalScroll(scroll, enabled = scrolls || low)) {
             Column(
-                Modifier.fillMaxWidth().height(page).windowInsetsPadding(bars.only(WindowInsetsSides.Top)).then(sides),
+                Modifier.fillMaxWidth().height(tall).windowInsetsPadding(bars.only(WindowInsetsSides.Top)).then(sides),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 content = player,
             )
             Box(sides.windowInsetsPadding(bars.only(WindowInsetsSides.Bottom)).padding(bottom = 24.dp)) { under() }
         }
-        val past = with(LocalDensity.current) { (page - BUTTONS_FOOT).roundToPx() }
+        val past = with(LocalDensity.current) { (tall - BUTTONS_FOOT).roundToPx() }
         val pinned by remember(past) { derivedStateOf { scroll.value > past } }
         AnimatedVisibility(
             pinned,
@@ -763,7 +767,7 @@ fun SeekBar(now: NowPlaying, controller: MediaController) {
         Box(Modifier.fillMaxWidth()) {
             val at = dragging?.let { (it * duration).toLong() } ?: position
             Dim(clock(at), 12.sp, modifier = Modifier.align(Alignment.CenterStart))
-            StatusWords(status.line, Modifier.align(Alignment.Center).padding(horizontal = 40.dp).shone(shine, 0), status.heard)
+            StatusWords(status.line, Modifier.align(Alignment.Center).padding(horizontal = lineHeight(40)).shone(shine, 0), status.heard)
             Dim(if (duration > 0) clock(duration) else "", 12.sp, modifier = Modifier.align(Alignment.CenterEnd))
         }
         // What the Status line page adds about where the song comes from. Its
@@ -1123,6 +1127,8 @@ fun Controls(now: NowPlaying, controller: MediaController, core: Core) {
         // of reach, shown faint. A Tonearm Connect remote's reach the
         // device playing.
         val guest = now.party.isNotEmpty() && !now.connect
+        // The narrowest phones have no room to spare.
+        val gap = if (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 360) 6.dp else 18.dp
         if (dj != DjState.OFF) {
             // Tonearm DJ has no order to shuffle: "Switch it up" instead.
             ModeButton(Icons.magicWand, dj == DjState.SWITCHING) {
@@ -1140,12 +1146,12 @@ fun Controls(now: NowPlaying, controller: MediaController, core: Core) {
         }
         Spacer(Modifier.weight(1f))
         IconButton(Icons.rewind, IconRole.Transport, enabled = now.canMove) { controller.seekToPrevious() }
-        Spacer(Modifier.width(18.dp))
+        Spacer(Modifier.width(gap))
         // Plain white glyphs, no disc behind play, as on the desktop.
         IconButton(if (now.playing) Icons.pause else Icons.play, IconRole.Play, enabled = now.canPause) {
             if (now.playing) controller.pause() else controller.play()
         }
-        Spacer(Modifier.width(18.dp))
+        Spacer(Modifier.width(gap))
         IconButton(Icons.fastForward, IconRole.Transport, enabled = dj != DjState.PICKING && now.canMove) { controller.seekToNext() }
         Spacer(Modifier.weight(1f))
         if (dj != DjState.OFF) {
@@ -1170,7 +1176,7 @@ fun Controls(now: NowPlaying, controller: MediaController, core: Core) {
 /** Shuffle or repeat: the accent and a dot under it while on. */
 @Composable
 private fun ModeButton(glyph: String, on: Boolean, faint: Boolean = false, onClick: () -> Unit) {
-    Box(Modifier.size(48.dp).clip(Tonearm.iconShape).clickable(enabled = !faint, onClick = onClick), contentAlignment = Alignment.Center) {
+    Box(Modifier.size(48.dp).clip(Tonearm.iconShape).clickable(enabled = !faint, onClick = onClick).semantics { selected = on }, contentAlignment = Alignment.Center) {
         Icon(glyph, role = IconRole.Transport, tone = if (faint) IconTone.Off else if (on) IconTone.On else IconTone.Idle)
         if (on) {
             Box(
@@ -1201,3 +1207,8 @@ internal fun bigCover(url: String): String {
     if (at < 0) return url
     return url.substring(0, at) + "=w1200-h1200-l90-rj"
 }
+
+/** A line of [dp], taller as the phone's text size is larger. By how much
+ *  its ordinary words grow: big sizes grow less. */
+@Composable
+internal fun lineHeight(dp: Int) = dp.dp * with(LocalDensity.current) { maxOf(1f, 16.sp.toDp() / 16.dp) }

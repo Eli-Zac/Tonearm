@@ -52,7 +52,7 @@ import kotlin.math.roundToInt
 // song playing, then what plays next, which can be dragged into a new
 // order. Keep the two alike.
 
-internal val QUEUE_ROW = 60.dp
+internal val queueRow @Composable get() = lineHeight(60)
 
 /**
  * The queue as a full-screen sheet over Now playing, as Spotify's phone
@@ -283,7 +283,7 @@ private fun QueuePane(
     // A heading takes a row's room, so a held song steps past it as it
     // steps past a song.
     val upNext = upNextRows(songs, index, parts)
-    val rowPx = with(LocalDensity.current) { QUEUE_ROW.toPx() }
+    val rowPx = queueRow.let { with(LocalDensity.current) { it.toPx() } }
 
     Box(modifier) {
             LazyColumn(
@@ -320,7 +320,7 @@ private fun QueuePane(
                 // LEAD counts these two.
                 item(key = "now-label") {
                     // Room for a button, there or not, so the list stays where it is.
-                    Row(Modifier.fillMaxWidth().padding(horizontal = SIDE).height(34.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = SIDE).height(lineHeight(34)), verticalAlignment = Alignment.CenterVertically) {
                         SectionLabel("Now playing")
                         Spacer(Modifier.weight(1f))
                         votes?.takeIf { it.skip.isNotEmpty() }?.let { v ->
@@ -340,7 +340,7 @@ private fun QueuePane(
                 }
                 itemsIndexed(upNext) { i, row ->
                     if (row is UpNext.Heading) {
-                        Row(Modifier.rowShift(drag, i, rowPx).fillMaxWidth().padding(horizontal = SIDE).height(QUEUE_ROW), verticalAlignment = Alignment.Bottom) {
+                        Row(Modifier.rowShift(drag, i, rowPx).fillMaxWidth().padding(horizontal = SIDE).height(queueRow), verticalAlignment = Alignment.Bottom) {
                             SectionLabel(row.text)
                             if (i == 0 && clears) {
                                 Spacer(Modifier.weight(1f))
@@ -418,7 +418,7 @@ private fun SectionLabel(text: String) {
     Text(
         text,
         style = TextStyle(fontFamily = Tonearm.font, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = Tonearm.text),
-        modifier = Modifier.padding(start = 4.dp, bottom = 4.dp).height(24.dp).wrapContentHeight(Alignment.CenterVertically),
+        modifier = Modifier.padding(start = 4.dp, bottom = 4.dp).height(lineHeight(24)).wrapContentHeight(Alignment.CenterVertically),
     )
 }
 
@@ -459,7 +459,7 @@ internal fun DjQueueRow(core: Core, modifier: Modifier) {
         row.title,
         row.line,
         art = { Art(row.cover, 48.dp, Tonearm.artShape(48.dp)) },
-        modifier = modifier.height(QUEUE_ROW).padding(start = 4.dp),
+        modifier = modifier.height(queueRow).padding(start = 4.dp),
     ) {
         PillButton("Switch it up", small = true) { core.djSwitch() }
     }
@@ -494,7 +494,7 @@ internal fun QueueRow(
         remember(song) { core.queueLine(song) },
         art = { PlayingArt(song.cover, 48.dp, Tonearm.artShape(48.dp), playing = current, width = if (wide) 85.dp else 48.dp) },
         modifier = modifier
-            .height(QUEUE_ROW)
+            .height(queueRow)
             .raisedRow(lifted)
             .then(
                 if (onClick != null || onLongClick != null) {

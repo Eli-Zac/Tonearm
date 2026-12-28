@@ -377,13 +377,15 @@ fun VideoFullscreenLayer(core: uniffi.tonearm_android.Tonearm, controller: andro
     val activity = LocalContext.current as? Activity
     val view = LocalView.current
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    // A tablet is held sideways to begin with, and has room for the page.
+    val tablet = LocalConfiguration.current.smallestScreenWidthDp >= 600
     val stream = VideoScreen.stream
     val full = VideoScreen.full
 
     // The screen turned with the phone (auto-rotate on): a video goes
     // fullscreen sideways, and comes back upright.
     LaunchedEffect(landscape, stream != null) {
-        if (landscape && stream != null && !VideoScreen.full && !VideoScreen.waitUpright) {
+        if (landscape && !tablet && stream != null && !VideoScreen.full && !VideoScreen.waitUpright) {
             VideoScreen.enter(activity, byButton = false)
         } else if (!landscape && VideoScreen.full && !VideoScreen.held) {
             VideoScreen.exit(activity, upright = true)

@@ -32,6 +32,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
@@ -52,6 +54,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -128,8 +131,9 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
         swipedAway = false
         // A search box under it that kept the cursor would bring the
         // keyboard back over it.
-        keyboard?.hide()
         focus.clearFocus(force = true)
+        // Last: Android 8 gives the box the cursor back, and the keyboard.
+        keyboard?.hide()
     }
     // What Now Playing shows above the song: the cover or the lyrics.
     var panel by rememberSaveable { mutableStateOf(Panel.Cover) }
@@ -1312,6 +1316,8 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
         // The last words stay while the toast slides away.
         var lastToast by remember { mutableStateOf("") }
         toast?.let { lastToast = it }
+        // Over the keyboard while that is open.
+        val keyboard = with(LocalDensity.current) { WindowInsets.ime.getBottom(this).toDp() }
         AnimatedVisibility(
             toast != null,
             modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 150.dp),
@@ -1369,7 +1375,14 @@ fun TabHeading(title: String, leading: (@Composable () -> Unit)? = null, trailin
         verticalAlignment = Alignment.CenterVertically,
     ) {
         leading?.invoke()
-        Title(title, size = 28.sp, weight = FontWeight.ExtraBold, modifier = Modifier.weight(1f))
+        // Smaller where a button beside it, or a large text size, leaves less room.
+        BasicText(
+            title,
+            Modifier.weight(1f),
+            style = TextStyle(color = Tonearm.text, fontFamily = Tonearm.font, fontWeight = FontWeight.ExtraBold),
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+            autoSize = TextAutoSize.StepBased(minFontSize = 14.sp, maxFontSize = 28.sp, stepSize = 1.sp),
+        )
         trailing?.invoke(this)
     }
 }
@@ -1681,8 +1694,9 @@ fun SearchScreen(core: Core, actions: Actions, onSearched: (String?) -> Unit = {
     // Clearing focus alone can leave the keyboard up.
     fun putAway() {
         suggesting = false
-        keyboard?.hide()
         focus.clearFocus()
+        // Last: Android 8 gives the box the cursor back, and the keyboard.
+        keyboard?.hide()
     }
     var query by rememberSaveable { mutableStateOf("") }
     var searched by rememberSaveable { mutableStateOf<String?>(null) }

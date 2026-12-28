@@ -10,6 +10,8 @@ import androidx.compose.foundation.gestures.awaitVerticalTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.verticalDrag
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -22,8 +24,12 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.abs
 import uniffi.tonearm_android.EqualiserBand
 import uniffi.tonearm_android.equaliserMove
 import uniffi.tonearm_android.equaliserPick
@@ -104,7 +110,7 @@ private fun EqualiserBands(
     Column(modifier.fillMaxWidth().alpha(strength)) {
         Row(Modifier.fillMaxWidth()) {
             bands.forEach { band ->
-                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { Title(band.value.removeSuffix(" dB"), size = 13.sp) }
+                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { BandText(band.value.removeSuffix(" dB"), 13.sp, Tonearm.text, FontWeight.SemiBold) }
             }
         }
         Canvas(
@@ -119,6 +125,8 @@ private fun EqualiserBands(
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         val band = bandAt(down.position.x, shown.size)
+                        // Away from its knob, a swipe scrolls the page.
+                        if (abs(heightAt(down.position.y) - shown[band].value) * size.height > KnobReach.toPx()) return@awaitEachGesture
                         val drag = awaitVerticalTouchSlopOrCancellation(down.id) { change, _ -> change.consume() } ?: return@awaitEachGesture
                         held = true
                         move(band, heightAt(drag.position.y))
@@ -157,10 +165,24 @@ private fun EqualiserBands(
             shown.indices.forEach { drawCircle(Color.White, 9.dp.toPx(), Offset(x(it), y(it))) }
         }
         Row(Modifier.fillMaxWidth()) {
-            bands.forEach { band -> Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { Dim(band.name, 12.sp) } }
+            bands.forEach { band -> Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { BandText(band.name, 12.sp, Tonearm.dim) } }
         }
     }
 }
+
+/** A band's name or value, smaller where a large text size leaves no room. */
+@Composable
+private fun BandText(text: String, size: TextUnit, color: Color, weight: FontWeight? = null) {
+    BasicText(
+        text,
+        style = TextStyle(color = color, fontFamily = Tonearm.font, fontWeight = weight),
+        maxLines = 1,
+        autoSize = TextAutoSize.StepBased(minFontSize = 6.sp, maxFontSize = size, stepSize = 0.5.sp),
+    )
+}
+
+/** How far over or under a knob a finger still takes hold of it. */
+private val KnobReach = 32.dp
 
 /** Over and under the plot, for a knob at either end. */
 private val Room = 14.dp

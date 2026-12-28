@@ -164,7 +164,7 @@ private fun ProfileHeader(account: AccountState, you: AccountState, core: Core, 
                 Dim("Profile", 13.sp)
                 when (you) {
                     AccountState.Loading -> {
-                        Box(Modifier.height(35.dp), contentAlignment = Alignment.CenterStart) {
+                        Box(Modifier.height(lineHeight(35)), contentAlignment = Alignment.CenterStart) {
                             Bone(Modifier.fillMaxWidth(0.6f).height(26.dp))
                         }
                         Box(Modifier.height(18.dp), contentAlignment = Alignment.CenterStart) {
@@ -281,10 +281,10 @@ private fun LastfmTop(title: String, rows: List<LastfmRow>?, result: Result<Last
 @Composable
 internal fun StatTile(value: String?, label: String, modifier: Modifier = Modifier) {
     Column(
-        modifier.height(84.dp).clip(Tonearm.panelShape).background(Color(0x0AFFFFFF))
+        modifier.height(lineHeight(84)).clip(Tonearm.panelShape).background(Color(0x0AFFFFFF))
             .padding(horizontal = 14.dp).padding(top = 12.dp),
     ) {
-        Box(Modifier.height(35.dp), contentAlignment = Alignment.CenterStart) {
+        Box(Modifier.height(lineHeight(35)), contentAlignment = Alignment.CenterStart) {
             if (value == null) Bone(Modifier.width(64.dp).height(26.dp))
             else Title(value, size = 28.sp, weight = FontWeight.ExtraBold)
         }
@@ -298,10 +298,10 @@ private fun StatTile(value: Int?, label: String, modifier: Modifier = Modifier) 
     Column(
         // Numbers on one line across the tiles: from the top, so a label
         // wrapping to two lines (narrow phones) only uses room below.
-        modifier.height(84.dp).clip(Tonearm.panelShape).background(Color(0x0AFFFFFF))
+        modifier.height(lineHeight(84)).clip(Tonearm.panelShape).background(Color(0x0AFFFFFF))
             .padding(horizontal = 14.dp).padding(top = 12.dp),
     ) {
-        Box(Modifier.height(35.dp), contentAlignment = Alignment.CenterStart) {
+        Box(Modifier.height(lineHeight(35)), contentAlignment = Alignment.CenterStart) {
             if (value == null) Bone(Modifier.width(44.dp).height(26.dp))
             else Title(value.toString(), size = 28.sp, weight = FontWeight.ExtraBold)
         }

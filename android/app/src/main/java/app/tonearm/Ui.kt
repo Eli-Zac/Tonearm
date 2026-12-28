@@ -252,7 +252,7 @@ fun Actions.tap(item: Item) {
 @Composable
 fun Title(text: String, size: TextUnit = 16.sp, color: Color = Tonearm.text, weight: FontWeight = FontWeight.SemiBold, lines: Int = 1, modifier: Modifier = Modifier) {
     Text(text, modifier = modifier, color = color, fontFamily = Tonearm.font, fontWeight = weight,
-        fontSize = size, maxLines = lines, overflow = TextOverflow.Ellipsis, lineHeight = size * 1.25f)
+        fontSize = size, maxLines = linesFor(lines), overflow = TextOverflow.Ellipsis, lineHeight = size * 1.25f)
 }
 
 @Composable
@@ -295,9 +295,6 @@ fun Art(url: String?, size: Dp, shape: Shape = Tonearm.artShape(size), modifier:
     // idle screen stays idle.
     val model = url?.ifEmpty { null }
     var loading by remember(model) { mutableStateOf(model != null) }
-    var failed by remember(model) { mutableStateOf(false) }
-    var attempt by remember(model) { mutableIntStateOf(0) }
-    RetryOnline(failed) { failed = false; attempt++ }
     LaunchedEffect(model) {
         kotlinx.coroutines.delay(8000)
         loading = false
@@ -2110,8 +2107,14 @@ fun Header.asItem(saved: Boolean?, pageId: String? = null, pageParams: String? =
     color = null, trend = Trend.NONE,
 )
 
-/** How a page header's art is shaped: an artist's banner is wider than tall. */
-fun headerRatio(banner: Boolean) = if (banner) 1.25f else 1f
+/** How a page header's art is shaped: an artist's banner is wider than tall.
+ *  On a screen on its side it is wider still, so the title and the buttons
+ *  under it are on the screen too. */
+@Composable
+fun headerRatio(banner: Boolean): Float {
+    val screen = LocalConfiguration.current
+    return maxOf(if (banner) 1.25f else 1f, screen.screenWidthDp / (screen.screenHeightDp * 0.6f))
+}
 
 /**
  * A page's art across the full width, from the top edge, fading into the
@@ -2182,7 +2185,7 @@ fun DjHeaderArt(dj: DjHeader, still: String, actions: Actions, over: @Composable
             .animateFloat(0f, 14f, infiniteRepeatable(tween(14_000, easing = LinearEasing)), label = "t").value
     } else 0f
     val ease = remember { androidx.compose.animation.core.CubicBezierEasing(0.45f, 0.05f, 0.55f, 0.95f) }
-    BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(1f).background(deep)) {
+    BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(headerRatio(false)).background(deep)) {
         val side = maxWidth
         val gap = side * (6f / 640f)
         Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(gap)) {
@@ -2692,6 +2695,8 @@ fun PillButton(
         overPicture -> if (pressed) Color(0xB3747474) else Color(0x995C5C5C)
         else -> if (pressed) Color(0x24FFFFFF) else Color(0x14FFFFFF)
     }
+    // Words made much larger may need a second row.
+    val lines = if (!stacked && LocalDensity.current.fontScale > 1.25f) 2 else 1
     val words = @Composable {
         Text(
             text,
@@ -2704,10 +2709,10 @@ fun PillButton(
                 else -> Tonearm.text
             },
             fontFamily = Tonearm.font, fontWeight = FontWeight.SemiBold,
-            fontSize = if (small || stacked) 13.sp else if (tall) 16.sp else 14.sp, maxLines = 1,
+            fontSize = if (small || stacked) 13.sp else if (tall) 16.sp else 14.sp, maxLines = lines, textAlign = TextAlign.Center,
         )
     }
-    val box = modifier.height(if (stacked) STACKED else if (small) 30.dp else if (tall) 48.dp else 36.dp)
+    val box = modifier.then(if (stacked) Modifier.height(STACKED) else Modifier.heightIn(min = if (small) 30.dp else if (tall) 48.dp else 36.dp))
         .clip(Tonearm.iconShape).background(background)
         .clickable(enabled = enabled, interactionSource = press, indication = null, onClick = onClick)
         .padding(horizontal = if (stacked) 4.dp else if (small) 12.dp else 18.dp)
@@ -3794,6 +3799,13 @@ internal fun rememberFieldText(value: String, onChange: (String) -> Unit): andro
             if (it != (sent.lastOrNull() ?: latest)) {
                 sent.addLast(it)
                 changed(it)
+                // Taken by the next frame, unless some of it was refused, a
+                // letter in a code say: that goes from the field too.
+                repeat(2) { withFrameNanos {} }
+                if (latest != it && state.text.toString() == it) {
+                    sent.clear()
+                    state.setTextAndPlaceCursorAtEnd(latest)
+                }
             }
         }
     }

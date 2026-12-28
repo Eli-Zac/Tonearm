@@ -493,12 +493,8 @@ private fun SmallPill(text: String, active: Boolean, onClick: () -> Unit) {
 /** Someone in the search or a request list, with what their standing calls for. */
 @Composable
 private fun UserLine(user: FriendUser, scope: CoroutineScope, core: Core, onToast: (String) -> Unit, onAdded: () -> Unit) {
-    Row(Modifier.fillMaxWidth().height(60.dp), verticalAlignment = Alignment.CenterVertically) {
-        Face(user.person, 40.dp)
-        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-            Title(user.person.name, size = 15.sp)
-            Dim("@${user.person.username}", 13.sp)
-        }
+    // A request's two buttons go under the name on a narrow phone.
+    WordsAndControl(Modifier.padding(vertical = 8.dp), most = 0.55f, control = {
         when (user.standing) {
             0u -> PillButton("Add", primary = true) {
                 scope.call(onToast) { core.friendsAdd(user.person.username).also { scope.launch { onAdded() } } }
@@ -510,6 +506,14 @@ private fun UserLine(user: FriendUser, scope: CoroutineScope, core: Core, onToas
             }
             1u -> Dim("Friends", 14.sp)
             else -> Dim("You", 14.sp)
+        }
+    }) {
+        Row(Modifier.heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
+            Face(user.person, 40.dp)
+            Column(Modifier.padding(start = 12.dp)) {
+                Title(user.person.name, size = 15.sp)
+                Dim("@${user.person.username}", 13.sp)
+            }
         }
     }
 }

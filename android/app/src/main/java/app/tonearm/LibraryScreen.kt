@@ -404,11 +404,13 @@ private fun SignInBanner(brand: Color, logo: Int, title: String, line: String, b
                 painterResource(logo), null, Modifier.size(40.dp),
                 colorFilter = ColorFilter.tint(Color.White),
             )
-            Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
-                Title(title, 17.sp, Color.White, FontWeight.Bold)
-                Title(line, 13.sp, Color.White.copy(alpha = 0.85f), FontWeight.Normal, lines = 2)
+            Spacer(Modifier.width(14.dp))
+            WordsAndControl(Modifier.weight(1f), { PillButton(button, primary = true, onClick = onConnect) }, most = 0.4f) {
+                Column {
+                    Title(title, 17.sp, Color.White, FontWeight.Bold, lines = 3)
+                    Title(line, 13.sp, Color.White.copy(alpha = 0.85f), FontWeight.Normal, lines = 3)
+                }
             }
-            PillButton(button, primary = true, onClick = onConnect)
         }
     }
 }
