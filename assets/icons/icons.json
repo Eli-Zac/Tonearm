@@ -85,6 +85,7 @@
     "bg": "#08080a",
     "text": "#f5f5f7",
     "dim": "#9c9ca6",
+    "soft": "#ffffffc0",
     "faint": "#ffffff59",
     "accent": "#ff4f6d",
     "white": "#ffffff",
@@ -100,6 +101,10 @@
     "idle": {
       "color": "dim",
       "use": "a button or mark at rest; on Windows it lights to strong under the mouse"
+    },
+    "soft": {
+      "color": "soft",
+      "use": "at rest on a cover's colour, where the grey of idle goes muddy: a list page's header and bar"
     },
     "strong": {
       "color": "text",

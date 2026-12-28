@@ -1874,8 +1874,8 @@ impl App {
         let mixed = tonearm_core::dj::mixed_subtitle(item);
         let subtitle = mixed.clone().unwrap_or_else(|| item.subtitle.clone());
         let (runs, short) = detail::link_runs(&subtitle, item);
-        // A card shows a mixed playlist's own line, the mark alone saying it mixes.
-        let card_runs = if mixed.is_some() { detail::link_runs(&item.subtitle, item).0 } else { Vec::new() };
+        let card_line = tonearm_core::card_line::of(item);
+        let card_runs = detail::link_runs(&card_line, item).0;
         let (album, album_browse) = item.album.clone().unwrap_or_default();
         let mut data = ItemData {
             id: id as i32,
@@ -1884,7 +1884,7 @@ impl App {
             title: item.title.as_str().into(),
             subtitle: subtitle.as_str().into(),
             mixed: mixed.is_some(),
-            card_line: if mixed.is_some() { item.subtitle.as_str().into() } else { Default::default() },
+            card_line: card_line.into(),
             card_runs: ModelRc::new(VecModel::from(card_runs)),
             because: item.because.as_str().into(),
             runs: ModelRc::new(VecModel::from(runs)),
@@ -2232,7 +2232,7 @@ impl App {
             self.api.run(move || {
                 let parts = home::fetch(&client);
                 on_ui(move |app| {
-                    let page = home::compose(parts, &app.taste.borrow());
+                    let page = home::compose(parts, &mut app.taste.borrow_mut());
                     // While Tonearm Mixes makes today's mixes Home isn't kept:
                     // it is fetched again once they're made.
                     let making = page.as_ref().is_ok_and(|p| p.shelves.iter().any(|s| s.items.iter().any(is_dj_making_now)));
@@ -4594,11 +4594,8 @@ impl App {
         for item in suggest::items(&page, typed) {
             let row = rows.len();
             let mut data = self.item_data(&item, row, 64, Target::Suggest { generation, row });
-            let subtitle = suggest::subtitle(&item);
-            // The artist named in the shorter line still links to its page.
-            let (runs, _) = detail::link_runs(&subtitle, &item);
-            data.subtitle = subtitle.into();
-            data.runs = ModelRc::new(VecModel::from(runs));
+            data.subtitle = data.card_line.clone();
+            data.runs = data.card_runs.clone();
             rows.push(SuggestData {
                 kind: 1,
                 item: data,
@@ -10099,7 +10096,7 @@ fn probe(args: &[String]) {
         // computer's history: --probe home
         "home" => tonearm_core::home::compose(
             tonearm_core::home::fetch(&client),
-            &history::History::load(),
+            &mut history::History::load(),
         ),
         "featured" => client.search_featured(arg(1)),
         "explore" => tonearm_core::explore::fetch(&client),

@@ -84,8 +84,8 @@ pub struct Item {
     /// its row shows the mixed mark before its line.
     #[uniffi(default = false)]
     pub mixed: bool,
-    /// A mixed playlist's own line ("Playlist • Eli"), for a card, which
-    /// has the mark alone: the words take too much room there.
+    /// The line under its title on a card, worded the same for every card
+    /// (the core's `card_line`).
     #[uniffi(default = "")]
     pub card_line: String,
     /// A podcast episode on its show's page, drawn as Spotify draws one.
@@ -321,7 +321,7 @@ pub fn item(i: &model::Item) -> Item {
         },
         title: i.title.clone(),
         mixed: mixed.is_some(),
-        card_line: if mixed.is_some() { i.subtitle.clone() } else { String::new() },
+        card_line: tonearm_core::card_line::of(i),
         episode: i.episode.then(|| Episode { about: i.about.clone(), line: i.episode_line() }),
         subtitle: mixed.unwrap_or_else(|| i.subtitle.clone()),
         thumb: art(&i.thumb, 544),

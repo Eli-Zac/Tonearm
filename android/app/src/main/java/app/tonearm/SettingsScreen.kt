@@ -1687,15 +1687,15 @@ private fun SwitchedSlider(
     }
 }
 
-/** A switch, as the Mix sheet's: the knob slides to the end and the track
- *  takes the accent when on. */
+/** A switch: the knob slides to the end and the track takes the accent when
+ *  on. With no [onToggle], its row takes the taps. */
 @Composable
-internal fun ToggleSwitch(on: Boolean, onToggle: (Boolean) -> Unit) {
+internal fun ToggleSwitch(on: Boolean, onToggle: ((Boolean) -> Unit)?) {
     val knob by animateDpAsState(if (on) 21.dp else 3.dp, tween(150), label = "knob")
     val track by animateColorAsState(if (on) Tonearm.accent else Color(0x30FFFFFF), tween(150), label = "track")
     Box(
         Modifier.size(42.dp, 24.dp).clip(Tonearm.barShape).background(track)
-            .clickable { onToggle(!on) },
+            .then(if (onToggle == null) Modifier else Modifier.clickable { onToggle(!on) }),
         contentAlignment = Alignment.CenterStart,
     ) {
         Box(Modifier.offset(x = knob).size(18.dp).clip(CircleShape).background(Color.White))

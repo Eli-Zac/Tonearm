@@ -586,7 +586,7 @@ impl Tonearm {
     /// played and New releases, then YouTube Music's own shelves.
     pub fn home(&self) -> Result<Page, TonearmError> {
         let parts = tonearm_core::home::fetch(&self.client);
-        let composed = tonearm_core::home::compose(parts, &self.taste.lock().unwrap())?;
+        let composed = tonearm_core::home::compose(parts, &mut self.taste.lock().unwrap())?;
         Ok(pages::page(&composed))
     }
 

@@ -821,7 +821,7 @@ fun FeatureCard(item: Item, size: Dp, actions: Actions) {
             }
             Spacer(Modifier.height(2.dp))
             Text(
-                item.line(), color = Color(0xD9FFFFFF), fontFamily = Tonearm.font, fontSize = 15.sp,
+                item.cardLine, color = Color(0xD9FFFFFF), fontFamily = Tonearm.font, fontSize = 15.sp,
                 maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 20.sp,
             )
         }
@@ -905,7 +905,7 @@ fun ItemCard(item: Item, width: Dp, wide: Boolean, actions: Actions) {
         // words "Mixed playlist" taking too much room on a card.
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (item.mixed) MixedMark()
-            Dim(if (item.mixed) item.copy(subtitle = item.cardLine).line() else item.line(), 13.sp, lines = 1)
+            Dim(item.cardLine, 13.sp, lines = 1)
         }
     }
 }

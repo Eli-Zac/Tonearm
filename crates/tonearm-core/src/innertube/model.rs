@@ -52,6 +52,9 @@ pub struct Item {
     /// A song on an upcoming release that isn't out yet: shown greyed,
     /// and nothing to play.
     pub unreleased: bool,
+    /// Listed on an artist's own page, where its card needn't name them
+    /// (`card_line`). Not kept with a saved item.
+    pub on_artist: bool,
     /// Why it was picked for you, as YouTube Music's app words it under a
     /// daily discover card: "Sounds like Rendezvous by Don Toliver".
     pub because: String,

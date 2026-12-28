@@ -8,8 +8,9 @@
 //! typed, so deleting a letter shows its results at once and pressing
 //! Enter opens the results page without asking again.
 
+use crate::card_line;
 use crate::history;
-use crate::innertube::model::{Item, Kind, Page};
+use crate::innertube::model::{Item, Page};
 use crate::innertube::Client;
 use crate::store;
 use std::collections::HashMap;
@@ -123,7 +124,7 @@ pub fn items(page: &Page, query: &str) -> Vec<Item> {
     for item in top.iter().chain(yours.into_iter().take(2)).chain(rest) {
         let key = history::key_of(item);
         // Two versions of one song (explicit and clean) read the same.
-        let looks = |i: &Item| i.title.eq_ignore_ascii_case(&item.title) && subtitle(i) == subtitle(item);
+        let looks = |i: &Item| i.title.eq_ignore_ascii_case(&item.title) && card_line::of(i) == card_line::of(item);
         if key.is_some() && !items.iter().any(|i| history::key_of(i) == key || looks(i)) {
             items.push(item.clone());
             if items.len() == ITEMS {
@@ -132,59 +133,6 @@ pub fn items(page: &Page, query: &str) -> Vec<Item> {
         }
     }
     items
-}
-
-/// Names as YouTube Music writes them: "A", "A & B", "A, B & C".
-fn artist_line<'a>(names: impl Iterator<Item = &'a str>) -> String {
-    let names: Vec<&str> = names.collect();
-    match names.split_last() {
-        Some((last, first)) if !first.is_empty() => format!("{} & {last}", first.join(", ")),
-        Some((last, _)) => last.to_string(),
-        None => String::new(),
-    }
-}
-
-/// "Artist", "Song • Journey", "Album • Daft Punk": what an item is and
-/// who made it, without the play counts YouTube Music adds.
-pub fn subtitle(item: &Item) -> String {
-    if item.kind == Kind::Artist {
-        return "Artist".into();
-    }
-    let labels = [
-        "Song", "Video", "Single", "Album", "EP", "Playlist", "Episode", "Podcast", "Profile",
-    ];
-    let counts = [" views", " plays", " likes", " audience", " subscribers", " songs"];
-    let parts: Vec<&str> = item
-        .subtitle
-        .split(" • ")
-        .map(str::trim)
-        .filter(|p| !p.is_empty())
-        .collect();
-    let label = parts
-        .first()
-        .filter(|p| labels.contains(p))
-        .copied()
-        .unwrap_or(match item.kind {
-            Kind::Song => "Song",
-            Kind::Album => "Album",
-            Kind::Playlist => "Playlist",
-            _ => "",
-        });
-    // A length ("2:24") names no one.
-    let length = |p: &str| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit() || c == ':') && p.contains(':');
-    // Songs under the top result's artist come without the artist in
-    // their line: their artists are still on the item.
-    let named = artist_line(item.artists.iter().map(|(name, _)| name.as_str()));
-    let by = parts
-        .iter()
-        .copied()
-        .find(|p| !labels.contains(p) && !counts.iter().any(|c| p.ends_with(c)) && !length(p))
-        .or((!named.is_empty()).then_some(named.as_str()));
-    match by {
-        Some(by) if !label.is_empty() => format!("{label} • {by}"),
-        Some(by) => by.to_string(),
-        None => label.to_string(),
-    }
 }
 
 /// The recent searches saved on this device, newest first.
@@ -220,15 +168,7 @@ pub fn save_recent(text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::innertube::model::Shelf;
-
-    #[test]
-    fn artists_are_listed_as_youtube_music_writes_them() {
-        assert_eq!(artist_line(["A"].into_iter()), "A");
-        assert_eq!(artist_line(["A", "B"].into_iter()), "A & B");
-        assert_eq!(artist_line(["A", "B", "C"].into_iter()), "A, B & C");
-        assert_eq!(artist_line([].into_iter()), "");
-    }
+    use crate::innertube::model::{Kind, Shelf};
 
     #[test]
     fn the_song_leads_over_a_video_of_it_as_on_the_results_page() {

@@ -3,7 +3,7 @@
 //! artists you follow, then YouTube Music's own shelves.
 
 use crate::history::{self, History};
-use crate::innertube::model::{Item, Layout, Page, Shelf};
+use crate::innertube::model::{Header, Item, Kind, Layout, Page, Shelf};
 use crate::innertube::Client;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
@@ -24,6 +24,25 @@ pub struct Parts {
     /// Each daily discover song's radio, by its video id, to say which of
     /// your songs it sounds like.
     radios: HashMap<String, Vec<Item>>,
+    /// The pages of albums opened lately that were kept without their artist.
+    unnamed: Vec<(String, Header)>,
+}
+
+/// Albums for Jump back in that were kept as an artist's page used to list
+/// them, by their year alone: their own pages, which say whose they are.
+fn unnamed(client: &Client) -> Vec<(String, Header)> {
+    let ids: Vec<String> = History::load().recent(false, SHELF).into_iter().filter(nameless).filter_map(|i| i.browse_id).collect();
+    std::thread::scope(|scope| {
+        let pages: Vec<_> = ids.into_iter().map(|id| scope.spawn(move || Some((client.browse(&id, None).ok()?.header?, id)))).collect();
+        pages.into_iter().filter_map(|page| page.join().ok().flatten()).map(|(header, id)| (id, header)).collect()
+    })
+}
+
+fn nameless(item: &Item) -> bool {
+    item.kind == Kind::Album
+        && item.browse_id.as_deref().is_some_and(|id| id.starts_with("MPREb"))
+        && item.artists.is_empty()
+        && history::artist_of(item).is_empty()
 }
 
 /// The daily discover shelf's title.
@@ -131,6 +150,7 @@ pub fn fetch(client: &Client) -> Parts {
                 .then(|| client.browse("FEmusic_history", None).ok())
                 .flatten()
         });
+        let unnamed = scope.spawn(|| unnamed(client));
         let followed = scope.spawn(|| {
             signed_in
                 .then(|| client.browse("FEmusic_library_corpus_artists", None).ok())
@@ -156,6 +176,7 @@ pub fn fetch(client: &Client) -> Parts {
             dj: dj.join().unwrap_or_default(),
             played: played.join().ok().flatten(),
             followed: followed.join().unwrap_or_default(),
+            unnamed: unnamed.join().unwrap_or_default(),
         }
     })
 }
@@ -236,9 +257,13 @@ fn shelf(title: &str, items: Vec<Item>) -> Option<Shelf> {
 }
 
 /// Puts the Home page together from what `fetch` got and the listening
-/// history kept on this computer.
-pub fn compose(parts: Parts, taste: &History) -> Result<Page, String> {
+/// history kept on this computer, which learns the artists found for it (and
+/// is saved with the next song played or page opened).
+pub fn compose(parts: Parts, taste: &mut History) -> Result<Page, String> {
     let mut home = parts.home?;
+    for (id, header) in &parts.unnamed {
+        taste.freshen(id, header);
+    }
     // Songs the account played, for saying what a discover song sounds like.
     let played_keys: HashSet<String> = parts
         .played

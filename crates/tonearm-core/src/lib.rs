@@ -18,6 +18,7 @@ pub mod backdrop;
 pub mod beat_model;
 pub mod cast;
 pub mod captions;
+pub mod card_line;
 pub mod chapters;
 pub mod collab;
 pub mod connect;

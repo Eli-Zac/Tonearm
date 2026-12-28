@@ -156,8 +156,8 @@ export struct ItemData {
     subtitle: string,
     // A playlist with mix mode on: its line says "Mixed playlist", with the mix mark.
     mixed: bool,
-    // A mixed playlist's own line ("Playlist • Eli") and its links, for a
-    // card, which has the mark alone: the words take too much room there.
+    // The line under its title on a card and its links, worded the same for
+    // every card (the core's `card_line`).
     card-line: string,
     card-runs: [Run],
     // Why it was picked, on a Daily discover card: "Sounds like X by Y".
@@ -870,6 +870,8 @@ export global Theme {
     out property <color> line: #ffffff14;
     out property <color> text: Palette.text;
     out property <color> dim: Palette.dim;
+    // Quieter words on a cover or its colour, where dim goes muddy.
+    out property <color> soft: Palette.soft;
     out property <color> faint: Palette.faint;
     out property <color> accent: Palette.accent;
     out property <length> radius: 14px;
@@ -2390,7 +2392,6 @@ component DragScroll inherits Rectangle {
 component Countdown inherits Rectangle {
     in property <string> day;
     in property <[string]> values;
-    in property <color> soft;
     border-radius: 12px;
     background: #ffffff12;
     VerticalLayout {
@@ -2401,7 +2402,7 @@ component Countdown inherits Rectangle {
         spacing: 6px;
         Text {
             text: root.day;
-            color: root.soft;
+            color: Theme.soft;
             font-size: 11px;
             font-weight: 600;
             letter-spacing: 1.2px;
@@ -2428,7 +2429,7 @@ component Countdown inherits Rectangle {
                     }
                     Text {
                         text: i == 0 ? "DAYS" : i == 1 ? "HRS" : i == 2 ? "MIN" : "SEC";
-                        color: root.soft;
+                        color: Theme.soft;
                         font-size: 10px;
                         font-weight: 600;
                         letter-spacing: 1px;
@@ -3352,6 +3353,7 @@ component WashFade inherits Rectangle {
 // to sit beside one.
 component CloseButton inherits Rectangle {
     in property <string> tip: "Close";
+    in property <IconTone> rest: IconTone.idle;
     callback clicked;
     width: 36px;
     height: 36px;
@@ -3361,7 +3363,7 @@ component CloseButton inherits Rectangle {
     animate background { duration: Fade.hover; }
     Icon {
         text: Icons.close;
-        tone: (touch.has-hover && !Scroll.active) ? IconTone.strong : IconTone.idle;
+        tone: (touch.has-hover && !Scroll.active) ? IconTone.strong : root.rest;
     }
     TipSource {
         tip: root.tip;
@@ -3411,7 +3413,10 @@ component PillButton inherits Rectangle {
     property <bool> hot: ((touch.has-hover || chevron-touch.has-hover) && !Scroll.active) || (root.split && Opener.lights(root.absolute-position.x + root.width - root.chevron, root.absolute-position.y));
     property <length> start: root.bars ? 36px : root.icon != "" || root.glyph != "" ? (root.small ? 38px : 42px) : root.small ? 14px : 18px;
     height: stacked ? 54px : small ? 32px : 36px;
-    width: label.preferred-width + self.start + (small ? 14px : 18px) + root.chevron;
+    // As wide as its words need; given another width, they stay in its middle.
+    out property <length> natural: label.preferred-width + root.start + (small ? 14px : 18px) + root.chevron;
+    width: root.natural;
+    property <length> slack: (root.width - root.natural) / 2;
     // Stacked, as round as a button of the usual height beside it.
     border-radius: stacked ? 9px : self.height / 4;
     background: !root.enabled && !(root.split && root.menu-enabled) ? #ffffff0a
@@ -3425,7 +3430,7 @@ component PillButton inherits Rectangle {
     border-color: #ffffff1a;
     animate background { duration: Fade.hover; }
     if root.icon != "": Path {
-        x: root.small ? 14px : 18px;
+        x: root.slack + (root.small ? 14px : 18px);
         y: (parent.height - self.height) / 2;
         width: 16px;
         height: 16px;
@@ -3448,21 +3453,21 @@ component PillButton inherits Rectangle {
         tone: !root.enabled ? IconTone.off : root.on ? IconTone.on : IconTone.strong;
     }
     if root.glyph != "" && !root.stacked: IconBeside {
-        x: root.small ? 12px : 16px;
+        x: root.slack + (root.small ? 12px : 16px);
         label-size: root.small ? 13px : 14px;
         text: root.glyph;
         role: IconRole.small;
         tone: root.primary ? IconTone.dark : IconTone.strong;
     }
     if root.bars: Bars {
-        x: 16px;
+        x: root.slack + 16px;
         y: (parent.height - self.height) / 2;
         height: 12px;
         running: root.bars-running;
         tint: root.primary ? #08080a : Theme.text;
     }
     label := Text {
-        x: root.stacked ? 0px : root.start;
+        x: root.stacked ? 0px : root.slack + root.start;
         y: root.stacked ? 32px : 0px;
         width: root.stacked ? root.width : self.preferred-width;
         height: root.stacked ? 16px : root.height;
@@ -4032,6 +4037,8 @@ component Field inherits Rectangle {
     in property <bool> clearable;
     // No box while it is empty and the cursor is elsewhere: just its icon.
     in property <bool> bare;
+    // The tone of its icon, X and placeholder: soft on a cover's colour.
+    in property <IconTone> rest: IconTone.idle;
     property <bool> boxed: !root.bare || input.has-focus || input.text != "";
     property <bool> clear-shown: root.clearable && input.text != "";
     property <length> end-room: root.clear-shown ? (root.large ? 48px : 40px) : 18px;
@@ -4046,7 +4053,7 @@ component Field inherits Rectangle {
         label-size: root.large ? 16px : 14px;
         width: root.large ? 22px : 18px;
         text: root.icon;
-        tone: IconTone.idle;
+        tone: root.rest;
         role: root.large ? IconRole.nav : IconRole.small;
     }
     // The words: after the icon, else a box's room in.
@@ -4055,7 +4062,7 @@ component Field inherits Rectangle {
         x: root.words-x;
         width: parent.width - self.x - root.end-room;
         text: input.text == "" && root.boxed ? root.placeholder : "";
-        color: Theme.dim;
+        color: IconColor.of(root.rest); // instant: the box's owner sets it once
         font-size: root.large ? 16px : 14px;
         vertical-alignment: center;
         overflow: elide;
@@ -4080,6 +4087,7 @@ component Field inherits Rectangle {
         x: parent.width - self.width - (root.large ? 6px : 2px);
         y: (parent.height - self.height) / 2;
         tip: "Clear";
+        rest: root.rest;
         clicked => {
             input.text = "";
             input.focus();
@@ -6967,8 +6975,10 @@ component HeroIcon inherits Rectangle {
     in property <bool> dot;
     in property <IconRole> role: IconRole.page;
     in property <string> tip;
+    // Its tone at rest: soft, as it is on the header's colour.
+    in property <IconTone> rest: IconTone.soft;
     out property <bool> hovered: (touch.has-hover && !Scroll.active);
-    out property <IconTone> tone: root.on ? IconTone.on : (touch.has-hover && !Scroll.active) ? IconTone.strong : IconTone.idle;
+    out property <IconTone> tone: root.on ? IconTone.on : (touch.has-hover && !Scroll.active) ? IconTone.strong : root.rest;
     // Wider by this at the right, the icon staying where it is.
     in property <length> stretch;
     callback clicked;
@@ -8773,6 +8783,7 @@ component SyncRowView inherits Rectangle {
                 HeroIcon {
                     icon: Icons.back;
                     role: IconRole.control;
+                    rest: IconTone.idle;
                     tip: "Undo last sync";
                     clicked => { root.act(1); }
                 }
@@ -8782,6 +8793,7 @@ component SyncRowView inherits Rectangle {
                 HeroIcon {
                     icon: Icons.trash;
                     role: IconRole.control;
+                    rest: IconTone.idle;
                     tip: "Stop syncing";
                     clicked => { root.act(4); }
                 }
@@ -10110,8 +10122,8 @@ component Card inherits Rectangle {
             width: 156px;
             height: 18px;
             item: root.item;
-            line: root.item.mixed ? root.item.card-line : root.item.subtitle;
-            runs: root.item.mixed ? root.item.card-runs : root.item.runs;
+            line: root.item.card-line;
+            runs: root.item.card-runs;
             service: root.item.service;
             open(b) => { root.open(b); }
             menu => { root.menu(); }
@@ -10120,7 +10132,7 @@ component Card inherits Rectangle {
             x: 10px;
             y: 200px;
             width: 156px;
-            text: item.subtitle;
+            text: item.card-line;
             color: Theme.dim;
             font-size: 14px;
             overflow: elide;
@@ -10518,7 +10530,7 @@ component VideoCard inherits Rectangle {
             x: root.pad;
             y: VideoCards.art-h + 42px;
             width: VideoCards.card-w;
-            text: card.subtitle;
+            text: card.card-line;
             color: Theme.dim;
             font-size: 13px;
             overflow: elide;
@@ -11265,8 +11277,8 @@ component ArtistSide inherits Rectangle {
                         overflow: elide;
                     }
                     Text {
-                        text: root.data.latest.subtitle;
-                        color: #ffffffc0;
+                        text: root.data.latest.card-line;
+                        color: Theme.soft;
                         font-size: 13px;
                         overflow: elide;
                     }
@@ -11297,13 +11309,11 @@ component ColumnTitle inherits Rectangle {
     in property <bool> right;
     // 0 not sorted by this column, 1 rising, 2 falling.
     in property <int> order;
-    // The list mixes, so its order is the mix's: a click sorts nothing,
-    // and says how to.
-    in property <bool> locked;
+    // Off for a column nothing sorts by, and for all while Edit order is
+    // open: a click does nothing, so it isn't lit under the mouse.
+    in property <bool> sorts: true;
     callback clicked;
-    property <string> shown-tip: root.locked ? "Turn off mix to change your sort order" : root.tip;
-    // Lit under the mouse only when a click sorts.
-    property <bool> lit: root.order > 0 || (!root.locked && touch.has-hover && !Scroll.active);
+    property <bool> lit: root.order > 0 || (root.sorts && touch.has-hover && !Scroll.active);
     HorizontalLayout {
         alignment: root.centred ? center : root.right ? end : start;
         spacing: 4px;
@@ -11333,15 +11343,15 @@ component ColumnTitle inherits Rectangle {
             role: IconRole.mark;
         }
     }
-    if root.shown-tip != "": TipSource {
-        tip: root.shown-tip;
+    if root.tip != "": TipSource {
+        tip: root.tip;
         hovered: touch.has-hover && !Scroll.active;
         pressed: touch.pressed;
     }
     touch := TouchArea {
-        mouse-cursor: Scroll.active || root.locked ? default : pointer;
+        mouse-cursor: Scroll.active || !root.sorts ? default : pointer;
         clicked => {
-            if !root.locked {
+            if root.sorts {
                 root.clicked();
             }
         }
@@ -11366,8 +11376,6 @@ component TrackColumns inherits Rectangle {
     property <length> plays-w: root.columns.plays ? ListColumns.plays + 12px : 0px;
     // The Compact view: the artist in a column of its own, as SongRow has.
     in property <bool> dense;
-    // The list mixes: its order is the mix's, so no title sorts.
-    in property <bool> locked;
     property <length> added-w: root.columns.added-by ? ListColumns.added-by + 12px : 0px;
     property <length> votes-w: root.columns.votes ? ListColumns.votes + 12px : 0px;
     // Edit order: the rows' "was 4" and handle, with their gaps, at the
@@ -11415,7 +11423,7 @@ component TrackColumns inherits Rectangle {
             height: parent.height;
             text: "#";
             centred: true;
-            locked: root.locked;
+            sorts: !root.editing;
             // The list's own order is the usual one, so it is not marked.
             order: root.sort-column == 0 && root.sort-descending ? 2 : 0;
             clicked => { root.sort(0); }
@@ -11425,7 +11433,7 @@ component TrackColumns inherits Rectangle {
             width: 160px;
             height: parent.height;
             text: root.sort-column == 6 && !root.dense ? "Artist" : "Title";
-            locked: root.locked;
+            sorts: !root.editing;
             order: root.dense ? root.order(1) : max(root.order(1), root.order(6));
             clicked => { root.sort(1); }
         }
@@ -11434,24 +11442,24 @@ component TrackColumns inherits Rectangle {
             width: 160px;
             height: parent.height;
             text: "Artist";
-            locked: root.locked;
+            sorts: !root.editing;
             order: root.order(6);
             clicked => { root.sort(6); }
         }
-        // Shown only while the list mixes, when it can't be sorted.
+        // Shown only while the list mixes.
         if root.columns.tempo: ColumnTitle {
             x: root.bpm-x;
             width: ListColumns.tempo;
             height: parent.height;
             text: "BPM";
-            locked: true;
+            sorts: false;
         }
         if root.columns.tempo: ColumnTitle {
             x: root.key-x;
             width: ListColumns.key;
             height: parent.height;
             text: "Key";
-            locked: true;
+            sorts: false;
         }
         if root.columns.votes: ColumnTitle {
             x: root.votes-x;
@@ -11459,20 +11467,21 @@ component TrackColumns inherits Rectangle {
             height: parent.height;
             text: "Votes";
             centred: true;
+            sorts: false;
         }
         if root.columns.plays: ColumnTitle {
             x: root.plays-x;
             width: ListColumns.plays;
             height: parent.height;
             text: "Plays";
-            locked: true;
+            sorts: false;
         }
         if root.columns.album: ColumnTitle {
             x: root.album-x;
             width: 160px;
             height: parent.height;
             text: "Album";
-            locked: root.locked;
+            sorts: !root.editing;
             order: root.order(2);
             clicked => { root.sort(2); }
         }
@@ -11481,6 +11490,7 @@ component TrackColumns inherits Rectangle {
             width: ListColumns.added-by;
             height: parent.height;
             text: "Added by";
+            sorts: false;
         }
         // The length, as Spotify marks it: a clock over the column.
         ColumnTitle {
@@ -11490,7 +11500,7 @@ component TrackColumns inherits Rectangle {
             icon: Icons.recent;
             tip: "Length";
             right: true;
-            locked: root.locked;
+            sorts: !root.editing;
             order: root.order(5);
             clicked => { root.sort(5); }
         }
@@ -11507,6 +11517,7 @@ component MoreButton inherits Rectangle {
     callback clicked();
     // Just the dots, dim until the mouse is on them.
     in property <bool> bare;
+    in property <IconTone> rest: IconTone.idle;
     in property <IconRole> role: root.bare ? IconRole.nav : IconRole.control;
     in property <string> tip: "More options";
     property <bool> hot: (touch.has-hover && !Scroll.active) || Opener.lights(root.absolute-position.x, root.absolute-position.y);
@@ -11519,7 +11530,7 @@ component MoreButton inherits Rectangle {
         text: Icons.dots;
         fill: true;
         role: root.role;
-        tone: !root.bare || root.hot ? IconTone.strong : IconTone.idle;
+        tone: !root.bare || root.hot ? IconTone.strong : root.rest;
     }
     TipSource {
         tip: root.tip;
@@ -11565,6 +11576,11 @@ component PageFind inherits Rectangle {
         field.blur();
         root.opened = false;
     }
+    // Emptied from outside, as a page opened over this one does.
+    property <bool> empty: field.text == "";
+    changed empty => {
+        root.opened = !self.empty || field.focused;
+    }
     property <int> presses: Presses.count;
     changed presses => {
         if root.opened && !area.has-hover {
@@ -11595,6 +11611,7 @@ component PageFind inherits Rectangle {
                 placeholder: root.placeholder;
                 clearable: true;
                 bare: true;
+                rest: IconTone.soft;
                 edited(text) => { root.edited(text); }
                 changed focused => {
                     if !self.focused && self.text == "" {
@@ -11641,7 +11658,7 @@ component SortButton inherits Rectangle {
         spacing: 10px;
         if root.label-shown: Text {
             text: root.text;
-            color: root.hot ? Theme.text : Theme.dim;
+            color: root.hot ? Theme.text : Theme.soft;
             font-size: 14px;
             font-weight: 600;
             vertical-alignment: center;
@@ -11650,7 +11667,7 @@ component SortButton inherits Rectangle {
             text: root.busy ? "" : root.dense ? Icons.list : Icons.view-list;
             label-size: 14px;
             role: IconRole.control;
-            tone: root.hot ? IconTone.strong : IconTone.idle;
+            tone: root.hot ? IconTone.strong : IconTone.soft;
             if root.busy: Spinner {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
@@ -11671,6 +11688,43 @@ component SortButton inherits Rectangle {
     }
 }
 
+// A list page's search and sort, at the right of its header's actions. The
+// page draws them over the list rather than in the header, so that they stop
+// in the bar at the top as the header scrolls away under it: one set, whose
+// search keeps its words and the keys wherever the page is.
+component ListTools inherits Rectangle {
+    in property <bool> shown;
+    in property <bool> album;
+    in property <bool> compact;
+    // The list's sort, by name, and whether it shows in the Compact view.
+    in property <string> sort-name;
+    // The sort picked is still being worked out.
+    in property <bool> sorting;
+    in property <bool> dense;
+    // What the search in the page has typed.
+    in-out property <string> find;
+    callback find-edited(string);
+    callback sort-menu();
+    width: root.shown ? row.preferred-width : 0px;
+    height: 40px;
+    row := HorizontalLayout {
+        spacing: 8px;
+        if root.shown: PageFind {
+            placeholder: root.album ? "Search in album" : "Search in playlist";
+            open-width: root.compact ? 180px : 220px;
+            text <=> root.find;
+            edited(text) => { root.find-edited(text); }
+        }
+        if root.shown: SortButton {
+            text: root.sort-name;
+            busy: root.sorting;
+            dense: root.dense;
+            label-shown: !root.compact;
+            clicked => { root.sort-menu(); }
+        }
+    }
+}
+
 // The top of an artist, album or playlist page. It is the first row of the
 // list, so it scrolls away with it. Everything inside is placed by hand in
 // bands of fixed height (see Hero), so the row never feeds back into the
@@ -11685,13 +11739,8 @@ component DetailHeader inherits Rectangle {
     // An album's moving cover, faded in over the still art once it plays.
     in property <image> motion;
     in property <bool> motion-on;
-    // The list's sort, by name, and whether it shows in the Compact view.
-    in property <string> sort-name;
-    // The sort picked is still being worked out.
-    in property <bool> sorting;
-    in property <bool> dense;
-    // What the search in the page has typed.
-    in-out property <string> find;
+    // The room the page's `ListTools` take at the right of the actions.
+    in property <length> tools-room;
     callback play();
     callback shuffle();
     callback mix();
@@ -11703,8 +11752,6 @@ component DetailHeader inherits Rectangle {
     callback members-clicked();
     // A right click or the dots button.
     callback menu();
-    callback find-edited(string);
-    callback sort-menu();
     callback add-songs();
     callback edit-details();
     property <length> top: Hero.top(root.data, root.compact);
@@ -11713,8 +11760,6 @@ component DetailHeader inherits Rectangle {
     property <bool> banner: root.data.banner;
     property <bool> side-art: !root.banner && root.data.kind != 7;
     property <length> text-x: root.side-art ? Edge.page * 2 + root.art-size : Edge.page;
-    // Softer text for the label and the meta line.
-    property <color> soft: #ffffffc0;
 
     // The title as large as fits on one line: the largest of its steps
     // that does, else the smallest, cut short. Measured once, at the
@@ -11737,7 +11782,7 @@ component DetailHeader inherits Rectangle {
     // band has room for it and for the dots at the end, before the search
     // and sort. The rest go into the dots menu, which Rust fills, so `fit`
     // tells it how many still show: shuffle, mix, follow, save, download.
-    property <length> room: root.width - Edge.page * 2 - (root.data.has-list ? tools.preferred-width + 16px : 0px);
+    property <length> room: root.width - Edge.page * 2 - (root.tools-room > 0 ? root.tools-room + 16px : 0px);
     property <length> step: 48px + 8px;
     property <length> play-w: root.data.can-play ? root.disc + 16px : 0px;
     property <length> w1: root.data.can-shuffle ? root.step : 0px;
@@ -11914,7 +11959,6 @@ component DetailHeader inherits Rectangle {
         y: root.top - self.height - Edge.page;
         day: root.data.countdown-day;
         values: root.data.countdown;
-        soft: root.soft;
     }
 
     // The words, their foot level with the art's.
@@ -11945,7 +11989,7 @@ component DetailHeader inherits Rectangle {
                 }
                 Text {
                     text: root.data.label;
-                    color: root.soft;
+                    color: Theme.soft;
                     font-size: root.data.dj ? 12px : 14px;
                     letter-spacing: root.data.dj ? 1.6px : 0px;
                     font-weight: 700;
@@ -11967,7 +12011,7 @@ component DetailHeader inherits Rectangle {
             }
             if root.data.description != "": Text {
                 text: root.data.description;
-                color: root.soft;
+                color: Theme.soft;
                 font-size: 14px;
                 overflow: elide;
             }
@@ -12062,7 +12106,7 @@ component DetailHeader inherits Rectangle {
                 }
                 if root.data.meta != "": Text {
                     text: root.data.byline != "" ? "\u{2022} " + root.data.meta : root.data.meta;
-                    color: root.soft;
+                    color: Theme.soft;
                     font-size: 14px;
                     vertical-alignment: center;
                     horizontal-stretch: 1;
@@ -12078,7 +12122,6 @@ component DetailHeader inherits Rectangle {
                 Countdown {
                     day: root.data.countdown-day;
                     values: root.data.countdown;
-                    soft: root.soft;
                 }
             }
         }
@@ -12180,32 +12223,12 @@ component DetailHeader inherits Rectangle {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
                 bare: true;
+                rest: IconTone.soft;
                 role: IconRole.nav;
                 clicked => { root.menu(); }
             }
         }
     }
-    tools := HorizontalLayout {
-        x: root.width - Edge.page - self.width;
-        y: root.top + Edge.page + (root.disc - 40px) / 2;
-        width: self.preferred-width;
-        height: 40px;
-        spacing: 8px;
-        if root.data.has-list: PageFind {
-            placeholder: root.data.kind == 2 || root.data.kind == 4 ? "Search in album" : "Search in playlist";
-            open-width: root.compact ? 180px : 220px;
-            text <=> root.find;
-            edited(text) => { root.find-edited(text); }
-        }
-        if root.data.has-list: SortButton {
-            text: root.sort-name;
-            busy: root.sorting;
-            dense: root.dense;
-            label-shown: !root.compact;
-            clicked => { root.sort-menu(); }
-        }
-    }
-
     // The user's own playlist: ways to add to it and change it.
     if root.data.own: HorizontalLayout {
         x: Edge.page;
@@ -13050,21 +13073,14 @@ component MixVocalsHandle inherits TouchArea {
     }
 }
 
-// A part of a transition and how it is set, as a row with a menu.
-component MixChoice inherits Rectangle {
-    in property <string> title;
-    in property <color> accent;
-    in property <[string]> options;
-    in property <bool> enabled: true;
-    in-out property <int> selected;
-    callback changed(int);
-    // As `ButtonMenu`'s.
-    callback tried(int);
+// A row of the mix editor: its box and hover, which `MixChoice` and
+// `MixToggle` fill.
+component MixRow inherits Rectangle {
+    in property <bool> hovered;
     // Which setting the row is (-1 for none) and the editor's, hovered one:
     // the pointer on the row has the picture show only its line.
     in property <int> key: -1;
     in-out property <int> current: -1;
-    out property <bool> hovered: menu-button.hovered;
     changed hovered => {
         if self.key < 0 {
             return;
@@ -13085,6 +13101,19 @@ component MixChoice inherits Rectangle {
     border-radius: 12px;
     background: self.hovered ? #ffffff12 : #ffffff0a;
     animate background { duration: Fade.hover; }
+}
+
+// A part of a transition and how it is set, as a row with a menu.
+component MixChoice inherits MixRow {
+    in property <string> title;
+    in property <color> accent;
+    in property <[string]> options;
+    in property <bool> enabled: true;
+    in-out property <int> selected;
+    callback changed(int);
+    // As `ButtonMenu`'s.
+    callback tried(int);
+    hovered: menu-button.hovered;
     Rectangle {
         x: 14px;
         y: (parent.height - self.height) / 2;
@@ -13117,45 +13146,18 @@ component MixChoice inherits Rectangle {
 }
 
 // A switch on the right of a row in the mix editor.
-component MixToggle inherits Rectangle {
+component MixToggle inherits MixRow {
     in property <string> title;
     in property <bool> on;
     in property <bool> enabled: true;
     // Says what it does, when the mouse rests on it.
     in property <string> tip;
     callback toggled();
-    // As on `MixChoice`.
-    in property <int> key: -1;
-    in-out property <int> current: -1;
-    out property <bool> hovered: row-touch.has-hover && !Scroll.active;
-    changed hovered => {
-        if self.key < 0 {
-            return;
-        }
-        if self.hovered {
-            self.current = self.key;
-        } else if self.current == self.key {
-            self.current = -1;
-        }
-    }
-    init => {
-        if self.key >= 0 && self.current == self.key {
-            self.current = -1;
-        }
-    }
-    height: 52px;
-    border-radius: 12px;
-    background: self.hovered ? #ffffff12 : #ffffff0a;
-    animate background { duration: Fade.hover; }
+    hovered: row-touch.has-hover && !Scroll.active;
     if root.tip != "": TipSource {
         tip: root.tip;
         hovered: root.hovered;
         pressed: row-touch.pressed;
-    }
-    row-touch := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: Scroll.active ? default : pointer;
-        clicked => { root.toggled(); }
     }
     Text {
         x: 16px;
@@ -13165,22 +13167,17 @@ component MixToggle inherits Rectangle {
         font-weight: 600;
         vertical-alignment: center;
     }
-    Rectangle {
+    Switch {
         x: parent.width - self.width - 16px;
-        width: 42px;
-        height: 24px; // centred
-        border-radius: 12px; // round: a switch's track
-        background: root.on && root.enabled ? Theme.accent : #ffffff30;
-        opacity: root.enabled ? 1 : 0.4;
-        animate background { duration: 150ms; }
-        Rectangle {
-            x: root.on && root.enabled ? parent.width - self.width - 3px : 3px;
-            animate x { duration: 150ms; easing: ease-out; }
-            width: 18px;
-            height: 18px; // centred
-            border-radius: 9px;
-            background: #ffffff;
-        }
+        y: (parent.height - self.height) / 2;
+        on: root.on && root.enabled;
+        enabled: root.enabled;
+    }
+    // Over the switch: a click anywhere on the row flips it.
+    row-touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: Scroll.active ? default : pointer;
+        clicked => { root.toggled(); }
     }
 }
 
@@ -16482,12 +16479,7 @@ export component AppWindow inherits Window {
                                     lifted: root.banner-lifted;
                                     motion: root.page-motion;
                                     motion-on: root.page-motion-on;
-                                    sort-name: root.sort-name;
-                                    sorting: root.sorting;
-                                    dense: root.list-dense;
-                                    find <=> root.page-find;
-                                    find-edited(text) => { root.page-find-edited(text); }
-                                    sort-menu => { root.show-menu(7, 0); }
+                                    tools-room: list-tools.width;
                                     add-songs => { root.add-songs(); }
                                     edit-details => { root.edit-details(); }
                                     play => { root.play-page(false); }
@@ -16598,7 +16590,6 @@ export component AppWindow inherits Window {
                                     sort-descending: root.sort-descending;
                                     dense: root.list-dense;
                                     editing: root.ro-open;
-                                    locked: root.header.mixing;
                                     sort(c) => { root.sort-by(c); }
                                 }
                                 // The rest would not load after a few tries:
@@ -16711,13 +16702,38 @@ export component AppWindow inherits Window {
                             x: root.header.can-play ? 72px : 24px;
                             y: 0;
                             height: 64px;
-                            width: parent.width - self.x - 16px;
+                            width: parent.width - self.x - (list-tools.shown ? Edge.page + list-tools.width : 0px) - 16px;
                             text: root.header.title;
                             color: Theme.text;
                             font-size: 24px;
                             font-weight: 800;
                             vertical-alignment: center;
                             overflow: elide;
+                        }
+                    }
+                    Rectangle {
+                        clip: true;
+                        list-tools := ListTools {
+                            property <length> hero-top: page-box.hero-left - 12px - root.hero-height + root.page-pull;
+                            x: parent.width - Edge.page - self.width;
+                            // Beside the header's actions, then in the middle of the bar.
+                            y: max((64px - self.height) / 2, self.hero-top + Hero.top(root.header, root.compact)
+                                + Edge.page + (Hero.disc(root.compact) - self.height) / 2);
+                            shown: root.header.has-list && !root.header.slim && root.rows.length > 0 && root.rows[0].kind == 4;
+                            album: root.header.kind == 2 || root.header.kind == 4;
+                            compact: root.compact;
+                            sort-name: root.sort-name;
+                            sorting: root.sorting;
+                            dense: root.list-dense;
+                            find <=> root.page-find;
+                            find-edited(text) => {
+                                // Searched from down the list: from the first match, under the bar.
+                                if page-box.stuck && text != "" {
+                                    page-list.content-y = min(0px, page-list.content-y + root.page-scroll - (root.hero-height + 12px - 64px));
+                                }
+                                root.page-find-edited(text);
+                            }
+                            sort-menu => { root.show-menu(7, 0); }
                         }
                     }
                     if root.header.kind != 0 && page-box.stuck && page-box.columns > 0: Rectangle {
@@ -16740,7 +16756,6 @@ export component AppWindow inherits Window {
                             sort-descending: root.sort-descending;
                             dense: root.list-dense;
                             editing: root.ro-open;
-                            locked: root.header.mixing;
                             sort(c) => { root.sort-by(c); }
                         }
                     }
@@ -22091,38 +22106,20 @@ export component AppWindow inherits Window {
                     }
                     HorizontalLayout {
                         spacing: 8px;
-                            // Sharing the row evenly, but narrower (down to 8 pixels
-                            // each side) where the panel is too narrow for
-                            // all of them, rather than running off its edge.
-                            for name[i] in root.mix-presets: Rectangle {
-                                property <length> content: (i == 0 ? 14px + 6px : 0px) + preset-label.preferred-width;
-                                height: 36px;
-                                min-width: self.content + 16px;
-                                preferred-width: self.content + 24px;
-                                horizontal-stretch: 1;
-                                border-radius: 10px;
-                                background: i == root.mix-preset ? #f0f0f3 : (preset-touch.has-hover && !Scroll.active) ? #ffffff24 : #ffffff14;
-                                animate background { duration: Fade.hover; }
-                                if i == 0: IconBeside {
-                                    x: (parent.width - parent.content) / 2;
-                                    label-size: 14px;
-                                    width: 14px;
-                                    text: Icons.mix;
-                                    fill: false;
-                                    tone: i == root.mix-preset ? IconTone.dark : IconTone.on;
-                                    role: IconRole.mark;
-                                }
-                                preset-label := Text {
-                                    x: (parent.width - parent.content) / 2 + (i == 0 ? 14px + 6px : 0px);
-                                    width: self.preferred-width;
-                                    text: name;
-                                    color: i == root.mix-preset ? #08080a : Theme.text;
-                                    font-size: 14px;
-                                    font-weight: 600;
-                                    vertical-alignment: center;
-                                }
-                            preset-touch := TouchArea {
-                                mouse-cursor: Scroll.active ? default : pointer;
+                        // Sharing the row evenly, but narrower (down to 8 pixels
+                        // each side) where the panel is too narrow for
+                        // all of them, rather than running off its edge.
+                        for name[i] in root.mix-presets: Rectangle {
+                            height: preset.height;
+                            min-width: preset.natural - 20px;
+                            preferred-width: preset.natural - 12px;
+                            horizontal-stretch: 1;
+                            preset := PillButton {
+                                x: 0;
+                                width: parent.width;
+                                text: name;
+                                glyph: i == 0 ? Icons.mix : "";
+                                primary: i == root.mix-preset;
                                 clicked => { root.mix-preset-picked(i); }
                             }
                         }

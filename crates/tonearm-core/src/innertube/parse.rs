@@ -815,6 +815,7 @@ impl Walker {
                         }
                         "musicCarouselShelfRenderer" => self.shelf(child, true),
                         "gridRenderer" => self.shelf(child, true),
+                        "musicShelfRenderer" if is_suggestions(child) => {}
                         "musicShelfRenderer"
                         | "musicPlaylistShelfRenderer"
                         | "playlistPanelRenderer" => self.shelf(child, false),
@@ -905,6 +906,7 @@ pub fn page(v: &Value) -> Page {
                 songs.items.truncate(5);
             }
         }
+        crate::card_line::name_artist(&mut page);
     }
     // A track YouTube Music sends as its artist's "- Topic" video for a
     // while: the song's own audio, shown as the album's other tracks.
@@ -931,6 +933,13 @@ pub fn page(v: &Value) -> Page {
         }
     }
     page
+}
+
+/// "Suggestions", which YouTube Music sometimes sends as the next part of a
+/// playlist of the user's own. Left out: they aren't its songs, and played,
+/// mixed, downloaded and synced as if they were. "Recommended" offers its own.
+fn is_suggestions(shelf: &Value) -> bool {
+    shelf.get("title").is_some_and(|title| text(title) == "Suggestions")
 }
 
 /// A queue row that wraps a music video with its song: the song, as
@@ -1173,6 +1182,24 @@ mod tests {
         assert_eq!(song.video_id.as_deref(), Some("abc"));
         assert_eq!(song.duration_secs(), 321.0);
         assert_eq!(page.continuation.as_deref(), Some("tok"));
+    }
+
+    #[test]
+    fn suggestions_are_not_part_of_the_playlist() {
+        let row = json!({"musicResponsiveListItemRenderer": {
+            "flexColumns": [{"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Man I Need"}]}}}],
+            "playlistItemData": {"videoId": "abc"}
+        }});
+        let next = |title: &str| {
+            page(&json!({"continuationContents": {"sectionListContinuation": {"contents": [{"musicShelfRenderer": {
+                "title": {"runs": [{"text": title}]},
+                "contents": [row],
+                "continuations": [{"nextContinuationData": {"continuation": "tok"}}]
+            }}]}}}))
+        };
+        let suggested = next("Suggestions");
+        assert!(suggested.shelves.is_empty() && suggested.continuation.is_none());
+        assert_eq!(next("Songs").shelves[0].items.len(), 1);
     }
 
     #[test]

@@ -38,7 +38,7 @@ fn suggestions(typed: &str, found: &suggest::Suggested) -> Suggestions {
             .iter()
             .map(|item| {
                 let mut row = pages::item(item);
-                row.subtitle = suggest::subtitle(item);
+                row.subtitle = row.card_line.clone();
                 row
             })
             .collect(),

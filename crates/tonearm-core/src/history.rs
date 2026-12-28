@@ -64,9 +64,6 @@ fn with_cover(mut item: Item) -> Item {
             };
         }
     }
-    if item.kind == Kind::Album {
-        item.subtitle = crate::innertube::labelled_subtitle(&item);
-    }
     item
 }
 
@@ -742,7 +739,6 @@ mod tests {
         let mut history = History::default();
         history.record(&Item { subtitle: "2025".into(), ..album("MPREa") }, 0.5);
         assert!(history.top_artists(5).is_empty());
-        assert_eq!(history.recent(false, 5)[0].subtitle, "Album • 2025");
         let header = Header { kind: PageKind::Album, label: "Album".into(), byline: "Wisp".into(), ..Header::default() };
         assert!(history.freshen("MPREa", &header));
         assert_eq!(history.recent(false, 5)[0].subtitle, "Album • Wisp");

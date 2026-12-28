@@ -521,25 +521,11 @@ fun MixSheet(
                 ) {
                     data!!.presets.forEachIndexed { index, name ->
                         val selected = data!!.presetSelected == index
-                        Row(
-                            Modifier.height(36.dp).clip(Tonearm.iconShape)
-                                .background(if (selected) Color(0xFFF0F0F3) else Color(0x14FFFFFF))
-                                .clickable {
-                                    update { current -> core.mixEditorPreset(from, to, current, index.toUInt()) }
-                                }
-                                .padding(horizontal = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
+                        PillButton(
+                            name, primary = selected,
                             // Auto carries the Mix sliders, as on the desktop.
-                            if (index == 0) {
-                                Icon(Icons.mix, role = IconRole.Mark, tone = if (selected) IconTone.Dark else IconTone.On)
-                                Spacer(Modifier.width(6.dp))
-                            }
-                            Title(
-                                name, size = 14.sp, color = if (selected) Color(0xFF08080A) else Tonearm.text,
-                                weight = FontWeight.SemiBold,
-                            )
-                        }
+                            icon = if (index == 0) ({ Icon(Icons.mix, role = IconRole.Small, tone = if (selected) IconTone.Dark else IconTone.Strong) }) else null,
+                        ) { update { current -> core.mixEditorPreset(from, to, current, index.toUInt()) } }
                     }
                 }
             }
@@ -674,13 +660,7 @@ private fun ToggleRow(title: String, on: Boolean, enabled: Boolean, onHeld: (Boo
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Title(title, size = 15.sp, color = if (enabled) Tonearm.text else Tonearm.dim, modifier = Modifier.weight(1f))
-        Box(
-            Modifier.width(42.dp).height(24.dp).clip(Tonearm.barShape)
-                .background(if (on && enabled) Tonearm.accent else Color(0x30FFFFFF)),
-            contentAlignment = if (on && enabled) Alignment.CenterEnd else Alignment.CenterStart,
-        ) {
-            Box(Modifier.padding(horizontal = 3.dp).size(18.dp).clip(CircleShape).background(Color.White))
-        }
+        ToggleSwitch(on && enabled, onToggle = null)
     }
 }
 
