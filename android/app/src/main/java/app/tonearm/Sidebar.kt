@@ -193,7 +193,7 @@ private fun FriendSkeleton(seed: Int) {
         Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Bone(Modifier.size(44.dp), CircleShape, appearAfterMs = 150)
+        Bone(Modifier.size(44.dp).outlined(CircleShape), CircleShape, appearAfterMs = 150)
         Column(Modifier.weight(1f).padding(start = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Bone(Modifier.width((90 + 24 * (seed % 3)).dp).height(13.dp), appearAfterMs = 150)
             Bone(Modifier.fillMaxWidth(0.55f + 0.1f * (seed % 4)).height(11.dp), appearAfterMs = 150)

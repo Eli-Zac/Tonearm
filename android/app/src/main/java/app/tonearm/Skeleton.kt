@@ -163,7 +163,7 @@ object Arriving {
     fun begin() { until = SystemClock.uptimeMillis() + 300 }
 }
 
-internal val LocalStayed = androidx.compose.runtime.staticCompositionLocalOf { false }
+private val LocalStayed = androidx.compose.runtime.staticCompositionLocalOf { false }
 
 /** [content] made again where it was already on the screen, if it [was]: it
  *  is just drawn, however new what is around it. */
@@ -185,7 +185,7 @@ fun ArrivesAfter(waiting: Boolean) {
  *  length where the words' own won't do, as for numbers down a column. */
 class Laid(val across: Dp? = null) { var text: TextLayoutResult? = null }
 
-internal const val ARRIVE_MS = 260f
+private const val ARRIVE_MS = 260f
 /** Sooner than this it was there already, as a picture kept in memory. */
 private const val AT_ONCE_MS = 60L
 
@@ -309,7 +309,7 @@ fun BlankCard(seed: Int, actions: Actions) = Bones {
 @Composable
 fun ArtRowBones(modifier: Modifier, shape: Shape = Tonearm.artShape(48.dp)) {
     Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Bone(Modifier.size(48.dp), shape)
+        Bone(Modifier.size(48.dp).outlined(shape), shape)
         TextBones(Modifier.weight(1f).padding(start = 14.dp))
     }
 }
