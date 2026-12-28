@@ -903,6 +903,20 @@ impl Client {
         Ok(())
     }
 
+    /// A page's answer. Some artists' top songs (Eminem's, 2026-12-28) come
+    /// back with nothing at all while signed in, and whole signed out: those
+    /// lists, and the rest of a list, are asked for again that way.
+    fn post_browse(&self, body: Value) -> Result<Value, String> {
+        let answer = self.post("browse", body.clone())?;
+        let public = body.get("continuation").is_some()
+            || body["browseId"].as_str().is_some_and(|id| id.starts_with("VLOLAK5uy_"));
+        let bare = ["contents", "continuationContents", "onResponseReceivedActions"].iter().all(|part| answer.get(part).is_none());
+        if bare && public && self.signed_in() {
+            return Ok(Client::new().post("browse", body).unwrap_or(answer));
+        }
+        Ok(answer)
+    }
+
     pub fn browse(&self, id: &str, params: Option<&str>) -> Result<Page, String> {
         let mut body = json!({"browseId": id});
         // An artist's Popular "Show all" opens their top songs' playlist
@@ -912,7 +926,7 @@ impl Client {
         if let Some(p) = params.filter(|_| !id.starts_with("VL")) {
             body["params"] = json!(p);
         }
-        let mut page = parse::page(&self.post("browse", body)?);
+        let mut page = parse::page(&self.post_browse(body)?);
         // A podcast's header names no type, only its author. Its id does.
         if let Some(h) = page.header.as_mut().filter(|h| h.kind == PageKind::Other) {
             if id.starts_with("MPSP") {
@@ -980,9 +994,7 @@ impl Client {
     }
 
     pub fn more(&self, token: &str) -> Result<Page, String> {
-        Ok(parse::page(
-            &self.post("browse", json!({"continuation": token}))?,
-        ))
+        Ok(parse::page(&self.post_browse(json!({"continuation": token}))?))
     }
 
     pub fn search(&self, query: &str) -> Result<Page, String> {
