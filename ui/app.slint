@@ -369,6 +369,8 @@ export struct RowTally {
     nines: int,
     grids: int,
     chips: int,
+    // Kinds 22 and 23: the height of Home's top and what stands in under it.
+    home: length,
     // kind 13, and every card in them.
     wrapped: int,
     wrapped-cards: int,
@@ -1753,12 +1755,11 @@ component SkeletonShelf inherits Rectangle {
 // be, so nothing jumps when it arrives. It sits where the page list does,
 // below the room, title and tabs the layout puts above it. Everything is
 // placed by hand, so it never sizes the window.
-//   style 0: Home, its mood chips, then shelves of cards
+//   style 0: Home under its top: its mood chips, then shelves of cards
+//   style 3: a mood's shelves alone, under the chips held; 4: Home's
 //   style 1: a page of shelves, such as Explore and Library, whose title
 //            only arrives with the page, so a bone holds its 52 pixel band
 //   style 2: search results: the top result, then songs
-// Style 0 Home, 1 a titled page, 2 search results, 3 Home's shelves alone
-// under its chips, which stay up.
 component SkeletonPage inherits Rectangle {
     in property <int> style;
     clip: true;
@@ -3391,6 +3392,8 @@ component PillButton inherits Rectangle {
     in property <string> icon;
     // Or one from the icon font.
     in property <string> glyph;
+    // Filled, as play and pause are everywhere.
+    in property <bool> glyph-fill;
     // Over a picture: the see-through grey of the fullscreen button, so it
     // reads on a dark picture and a light one.
     in property <bool> over-picture;
@@ -3456,6 +3459,7 @@ component PillButton inherits Rectangle {
         x: root.slack + (root.small ? 12px : 16px);
         label-size: root.small ? 13px : 14px;
         text: root.glyph;
+        fill: root.glyph-fill;
         role: IconRole.small;
         tone: root.primary ? IconTone.dark : IconTone.strong;
     }
@@ -10216,20 +10220,75 @@ component Card inherits Rectangle {
     }
 }
 
-// Home's picture from YouTube Music, a new one for each mood chip, in two
-// layers that take turns: the new picture goes in the one behind, which
-// then fades to the front (see `show_home_backdrop`). Both start empty with
-// `b` in front, so the first picture fades in from nothing.
-export global HomeBackdrop {
-    in property <image> a;
-    in property <image> b;
-    in property <bool> b-front: true;
-    // The top fade over the picture, drawn by Rust as the picture is there,
-    // darkened, going from solid to clear down its 32 pixels: Slint fades
-    // no picture itself. Asked for with the row of the picture at the
-    // fade's top and the page's width, whenever they change.
+// The sky behind Home's top, from Rust (`home_sky`): the photograph for the
+// time of day, part way to the next one as it changes. Its pictures are laid
+// out in units, `units` of them across, and all end at `foot`, where the
+// treeline is solid and the plain page begins.
+export global HomeSky {
+    in property <image> sky;
+    in property <image> trees;
+    in property <image> moon-picture;
+    in property <bool> ready;
+    // How far over the moon is, 0 to 1, and how much of it shows.
+    in property <float> moon;
+    in property <float> moonlight;
+    // The page rows' fade under the top edge, drawn of the sky as it is
+    // there: Slint fades no picture itself. Asked for with how far down the
+    // sky it starts and the page's width, whenever they change.
     in property <image> fade;
     callback fade-at(length, length);
+    out property <length> foot: 299px;
+    out property <float> units: 1440;
+    // How far above the foot the treeline's picture starts, in units.
+    out property <float> trees-up: 72;
+    out property <length> moon-size: 120px;
+    // A unit's size: the sky as wide as the page, but always tall enough.
+    public pure function zoom(width: length) -> length {
+        return max(width / self.units, 0.75px);
+    }
+    public pure function moon-x(width: length) -> length {
+        return width * (0.58 + 0.3 * self.moon);
+    }
+    public pure function moon-y() -> length {
+        return 22px - 28px * sin(self.moon * 180deg);
+    }
+}
+
+// A greeting, with its words drawn out of focus (`BlurText`).
+export struct Hello {
+    text: string,
+    soft: image,
+    softer: image,
+    softest: image,
+    pad: length,
+    height: length,
+}
+
+// Home's top (`home_top`): the greeting, in two places that take turns so
+// one can go as the next comes, and Quick access's shortcuts.
+export global HomeTop {
+    in property <Hello> hello-a;
+    in property <Hello> hello-b;
+    in property <bool> b-front;
+    // It has all it shows, and comes in: once, as Tonearm starts.
+    in property <bool> here;
+    in property <[ItemData]> tiles;
+    callback tile-open(int);
+    callback tile-play(int);
+    callback shuffle-likes();
+    // "3:50 left", from the player's two clocks.
+    pure callback left(string, string) -> string;
+    out property <length> hello-size: 50px;
+    // How far down the shortcuts start, and each row of them.
+    out property <length> tiles-y: 284px;
+    out property <length> tile-h: 64px;
+    out property <length> tile-gap: 12px;
+    // The height of Home's top (kind 22) with `style` rows of shortcuts,
+    // and of what stands in under it (23, as `SkeletonPage`'s style).
+    public pure function height(kind: int, style: int) -> length {
+        return kind == 22 ? self.tiles-y + 4px + style * (self.tile-h + self.tile-gap)
+            : (style == 0 ? 52px : 0px) + (style == 3 ? 0px : 364px) + 3 * 292px;
+    }
 }
 
 // Holiday themes: whether Tonearm is dressed for Christmas
@@ -10277,40 +10336,41 @@ component Snowfall inherits Rectangle {
     }
 }
 
-// Home's picture at the top of the page, behind the shelves, darkened
-// under the chips and fading into the page colour below. Placed with its
-// top where the page's top is; it has no height of its own, so nothing
-// moves when it comes or changes. (Named for the glows of colour it
-// replaced, which the edge fades still draw it as.)
-component HomeGlows inherits Rectangle {
+// The sky behind Home's top. Placed with its top where the page's top is; it
+// has no height of its own, so nothing moves when it comes or changes.
+component HomeSkyView inherits Rectangle {
     height: 0px;
-    property <length> tall: min(self.width * 844 / 1500 * 0.8, 440px);
-    property <float> b-t: HomeBackdrop.b-front ? 1 : 0;
-    animate b-t { duration: 400ms; easing: ease-in-out; }
-    for layer in 2: Image {
+    property <length> zoom: HomeSky.zoom(self.width);
+    Rectangle {
         y: 0;
         width: root.width;
-        height: root.tall;
-        source: layer == 0 ? HomeBackdrop.a : HomeBackdrop.b;
-        image-fit: cover;
-        // Only the picture in front draws, and only see-through while the
-        // two fade: the edge fades draw this many times over, and every
-        // see-through picture costs a layer of its own.
-        opacity: layer == 0 ? 1 - root.b-t : root.b-t;
-        visible: self.opacity > 0.001;
-    }
-    // Its darkening is in the picture itself (`home_fade::smooth`): a dark
-    // layer over it, clipped at the island's rounded corners, let the
-    // picture show as a bright rim there. That darkening reaches the page
-    // colour only when the picture is cut as it expects, though, and a wide
-    // window (its height held at 440px) cuts it shorter: so its last part
-    // fades into the page colour here too, wherever it ends. Nowhere near the
-    // corners, so no rim. `home_fade::draw` takes it into its top fade.
-    Rectangle {
-        y: root.tall - self.height;
-        width: root.width;
-        height: root.tall * 0.45;
-        background: @linear-gradient(180deg, Theme.island.transparentize(1) 0%, Theme.island 100%);
+        height: HomeSky.foot + 30px * root.zoom / 1px;
+        opacity: HomeSky.ready ? 1 : 0;
+        visible: self.opacity > 0;
+        animate opacity { duration: 500ms; }
+        Image {
+            x: 0;
+            y: HomeSky.foot - self.height;
+            width: HomeSky.units * root.zoom;
+            height: self.width * self.source.height / max(1, self.source.width);
+            source: HomeSky.sky;
+        }
+        Image {
+            x: HomeSky.moon-x(root.width);
+            y: HomeSky.moon-y();
+            width: HomeSky.moon-size;
+            height: self.width;
+            source: HomeSky.moon-picture;
+            opacity: HomeSky.moonlight;
+            visible: self.opacity > 0;
+        }
+        Image {
+            x: 0;
+            y: HomeSky.foot - HomeSky.trees-up * root.zoom;
+            width: HomeSky.units * root.zoom;
+            height: self.width * self.source.height / max(1, self.source.width);
+            source: HomeSky.trees;
+        }
     }
     if Season.christmas: FairyLights {
         y: 0;
@@ -10319,7 +10379,7 @@ component HomeGlows inherits Rectangle {
     if Season.christmas && Season.snow: Snowfall {
         y: 0;
         width: root.width;
-        height: root.tall;
+        height: HomeSky.foot;
     }
 }
 
@@ -10333,14 +10393,6 @@ component EdgeFades inherits Rectangle {
     in property <bool> down;
     in property <length> size: 48px;
     in property <color> tint: Theme.island;
-    // Home's glows are behind (`HomeGlows`), with their top left corner
-    // here in the window and this wide: the fade is of the page colour
-    // with the glows on it, as the background there is. A gradient of the
-    // plain colour showed as a dark band across them.
-    in property <bool> glows;
-    in property <length> glow-x;
-    in property <length> glow-y;
-    in property <length> glow-width;
     property <float> before-t: root.before ? 1 : 0;
     property <float> after-t: root.after ? 1 : 0;
     animate before-t, after-t { duration: 150ms; }
@@ -10352,18 +10404,9 @@ component EdgeFades inherits Rectangle {
         y: !root.down || !self.last ? 0 : parent.height - self.height;
         opacity: self.last ? root.after-t : root.before-t;
         visible: self.opacity > 0;
-        // Over Home's picture there is no fade: content is cut off at the
-        // edge, as on YouTube Music's own site. Slint fades no picture, and
-        // faking it in thin strips of the picture showed as stripes and
-        // made scrolling lag. Below the picture the page is plain again,
-        // so the plain fade is right there.
-        property <bool> over-picture: root.glows
-            && self.absolute-position.y < root.glow-y + min(root.glow-width * 844 / 1500 * 0.8, 440px);
-        if !self.over-picture: Rectangle {
-            background: root.down
-                ? @linear-gradient(parent.last ? 0deg : 180deg, root.tint 0%, root.tint.with-alpha(0) 100%)
-                : @linear-gradient(parent.last ? 270deg : 90deg, root.tint 0%, root.tint.with-alpha(0) 100%);
-        }
+        background: root.down
+            ? @linear-gradient(self.last ? 0deg : 180deg, root.tint 0%, root.tint.with-alpha(0) 100%)
+            : @linear-gradient(self.last ? 270deg : 90deg, root.tint 0%, root.tint.with-alpha(0) 100%);
     }
 }
 
@@ -10375,11 +10418,6 @@ export global SongGrids {
 
 // Songs four to a column, three columns across, paging sideways.
 component SongGrid inherits Rectangle {
-    // Home's glows behind, for the edge fades (see EdgeFades).
-    in property <bool> glows;
-    in property <length> glow-x;
-    in property <length> glow-y;
-    in property <length> glow-width;
     in property <[ItemData]> cards;
     callback activated(int);
     // The art's play button: plays the song, or pauses it while it plays.
@@ -10439,10 +10477,6 @@ component SongGrid inherits Rectangle {
     EdgeFades {
         before: flick.content-x < 0;
         after: flick.content-x > flick.width - flick.content-width;
-        glows: root.glows;
-        glow-x: root.glow-x;
-        glow-y: root.glow-y;
-        glow-width: root.glow-width;
     }
     if flick.content-x < 0: IconButton {
         x: 4px;
@@ -10556,11 +10590,6 @@ component VideoCard inherits Rectangle {
 
 // A row of music videos, as YouTube Music shows "Music videos for you".
 component VideoCarousel inherits Rectangle {
-    // Home's glows behind, for the edge fades (see EdgeFades).
-    in property <bool> glows;
-    in property <length> glow-x;
-    in property <length> glow-y;
-    in property <length> glow-width;
     in property <[ItemData]> cards;
     callback activated(int);
     callback rested(int);
@@ -10583,10 +10612,6 @@ component VideoCarousel inherits Rectangle {
     EdgeFades {
         before: flick.content-x < 0;
         after: flick.content-x > flick.width - flick.content-width;
-        glows: root.glows;
-        glow-x: root.glow-x;
-        glow-y: root.glow-y;
-        glow-width: root.glow-width;
     }
     if flick.content-x < 0: IconButton {
         x: 4px;
@@ -10607,11 +10632,6 @@ component VideoCarousel inherits Rectangle {
 }
 
 component ChipRow inherits Rectangle {
-    // Home's glows behind, for the edge fades (see EdgeFades).
-    in property <bool> glows;
-    in property <length> glow-x;
-    in property <length> glow-y;
-    in property <length> glow-width;
     // `explicit` marks the one that is on, as chips have no other use for it.
     in property <[ItemData]> chips;
     callback clicked(int);
@@ -10636,10 +10656,6 @@ component ChipRow inherits Rectangle {
         size: 32px;
         before: flick.content-x < 0;
         after: flick.content-x > flick.width - flick.content-width;
-        glows: root.glows;
-        glow-x: root.glow-x;
-        glow-y: root.glow-y;
-        glow-width: root.glow-width;
     }
 }
 
@@ -10951,11 +10967,6 @@ component SignInStrip inherits Rectangle {
 }
 
 component Carousel inherits Rectangle {
-    // Home's glows behind, for the edge fades (see EdgeFades).
-    in property <bool> glows;
-    in property <length> glow-x;
-    in property <length> glow-y;
-    in property <length> glow-width;
     in property <[ItemData]> cards;
     callback activated(int);
     callback play(int);
@@ -10989,10 +11000,6 @@ component Carousel inherits Rectangle {
     EdgeFades {
         before: flick.content-x < 0;
         after: flick.content-x > flick.width - flick.content-width;
-        glows: root.glows;
-        glow-x: root.glow-x;
-        glow-y: root.glow-y;
-        glow-width: root.glow-width;
     }
     if flick.content-x < 0: IconButton {
         x: 4px;
@@ -12821,6 +12828,137 @@ component BlurText inherits Rectangle {
     }
 }
 
+// One greeting coming in or going out as the lyrics do: up and out of focus,
+// the next from under it into focus. `come` is how far in the page is.
+component HelloLine inherits Rectangle {
+    in property <Hello> hello;
+    in property <bool> front;
+    in property <float> come;
+    property <float> rise: root.front ? 1 : 0;
+    animate rise { duration: root.front ? 800ms : 0ms; delay: root.front ? 430ms : 0ms; easing: cubic-bezier(0.228, 0.481, 0.069, 1.05); }
+    property <float> clear: root.front ? 1 : 0;
+    animate clear { duration: root.front ? 500ms : 320ms; delay: root.front ? 430ms : 250ms; easing: ease-out; }
+    property <float> gone: root.front ? 0 : 1;
+    animate gone { duration: root.front ? 0ms : 800ms; delay: root.front ? 0ms : 250ms; easing: cubic-bezier(0.228, 0.481, 0.069, 1.05); }
+    opacity: min(root.clear, root.come);
+    // The rise is read while hidden too: a move first read when shown is over at once.
+    visible: self.opacity > 0 || root.rise > 0;
+    BlurText {
+        x: 0;
+        y: 18px * (1 - root.rise) * (root.front ? 1 : 0) - 34px * root.gone;
+        width: parent.width;
+        height: parent.height;
+        text: root.hello.text;
+        font-size: HomeTop.hello-size;
+        level: 3 * (1 - min(root.clear, root.come));
+        soft: root.hello.soft;
+        softer: root.hello.softer;
+        softest: root.hello.softest;
+        soft-pad: root.hello.pad;
+        soft-height: root.hello.height;
+        transform-rotation: self.y == 0 ? 0deg : Glide.turn;
+    }
+}
+
+// A shortcut at Home's top: a shared row in a box of its own.
+component HomeTile inherits ArtRow {
+    callback clicked();
+    links: false;
+    playable: true;
+    play-button: true;
+    height: HomeTop.tile-h;
+    hovered: (touch.has-hover || root.art-hovered) && !Scroll.active;
+    background: root.hovered ? #ffffff24 : #ffffff14;
+    animate background { duration: Fade.hover; }
+    touch := TouchArea {
+        mouse-cursor: Scroll.active ? default : pointer;
+        clicked => { root.clicked(); }
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                root.menu();
+            }
+        }
+    }
+}
+
+// Home's top, over the sky: the greeting, what to carry on with, and Quick
+// access's shortcuts, two rows of as many as fit.
+component HomeTopRow inherits Rectangle {
+    // The song in the player, if there is one.
+    in property <string> title;
+    in property <string> artist;
+    in property <string> left;
+    in property <bool> playing;
+    in property <bool> signed-in;
+    in property <int> rows;
+    callback toggle-play();
+    callback menu(int);
+    // The milliseconds since it came in (`LyricsIn`).
+    property <float> now: HomeTop.here ? LyricsIn.whole : 0;
+    animate now { duration: LyricsIn.whole * 1ms; }
+    property <bool> song: root.title != "";
+    property <int> across: root.width >= 860px ? 4 : root.width >= 600px ? 3 : 2;
+    property <length> tile-w: (root.width - (root.across - 1) * HomeTop.tile-gap) / root.across;
+    for b in [false, true]: HelloLine {
+        x: 0;
+        y: 65px;
+        width: root.width;
+        height: 64px;
+        hello: b ? HomeTop.hello-b : HomeTop.hello-a;
+        front: b == HomeTop.b-front;
+        come: LyricsIn.come(root.now, 0);
+    }
+    Text {
+        x: 0;
+        y: 132px;
+        width: root.width;
+        height: 22px;
+        opacity: LyricsIn.come(root.now, 1);
+        text: !root.song ? "Search for a song, or pick a mood below"
+            : root.title + (root.artist != "" ? " • " + root.artist : "") + (!root.playing && root.left != "" ? " • " + root.left : "");
+        color: #fffffff2;
+        font-size: 16px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    HorizontalLayout {
+        x: 0;
+        y: 172px;
+        height: 36px;
+        alignment: start;
+        spacing: 10px;
+        opacity: LyricsIn.come(root.now, 2);
+        if root.song: PillButton {
+            primary: true;
+            // As wide either way, so nothing beside it moves.
+            width: 114px;
+            text: root.playing ? "Pause" : "Resume";
+            glyph: root.playing ? Icons.pause : Icons.play;
+            glyph-fill: true;
+            clicked => { root.toggle-play(); }
+        }
+        if root.signed-in: PillButton {
+            over-picture: root.song;
+            primary: !root.song;
+            enabled: Now.starting != "VLLM";
+            text: "Shuffle your likes";
+            glyph: Icons.shuffle;
+            clicked => { HomeTop.shuffle-likes(); }
+        }
+    }
+    for tile[i] in HomeTop.tiles: HomeTile {
+        x: mod(i, root.across) * (root.tile-w + HomeTop.tile-gap);
+        y: HomeTop.tiles-y + floor(i / root.across) * (HomeTop.tile-h + HomeTop.tile-gap);
+        width: root.tile-w;
+        visible: i < root.across * root.rows;
+        item: tile;
+        song-source: 12;
+        clicked => { HomeTop.tile-open(i); }
+        play => { HomeTop.tile-play(i); }
+        menu => { root.menu(i); }
+    }
+}
+
 component Dot inherits Rectangle {
     in property <float> level;
     width: 10px;
@@ -14012,11 +14150,6 @@ export component AppWindow inherits Window {
     callback stealth-hide(int, bool);
     callback stealth-off-changed(int);
     in property <bool> loading;
-    // Home's chips stay up as the only row while a chip's page loads; the
-    // skeleton shows the shelves under them.
-    in property <bool> chips-held;
-    // The chips held are Home's, not a mood's page.
-    in property <bool> chips-home;
     in property <bool> can-back;
     in property <bool> can-forward;
     in property <int> nav: 0;
@@ -15353,6 +15486,7 @@ export component AppWindow inherits Window {
             + root.row-tally.nines * 64px
             + root.row-tally.grids * SongGrids.height
             + root.row-tally.chips * 52px
+            + root.row-tally.home
             + root.row-tally.others * 120px
             + (root.row-tally.wrapped > 0 ? CardGrid.height(width - 32px, root.row-tally.wrapped-cards, root.row-tally.wrapped-wide) : 0px);
     }
@@ -15393,6 +15527,8 @@ export component AppWindow inherits Window {
             : kind == 19 ? 0px
             : kind == 20 ? root.aside-room
             : kind == 21 ? 206px
+            // Home's top, and what stands in under it.
+            : kind == 22 || kind == 23 ? HomeTop.height(kind, style)
             : 120px;
     }
 
@@ -16032,12 +16168,14 @@ export component AppWindow inherits Window {
                     vertical-stretch: 1;
                     property <bool> at-top: page-list.content-y >= -4px;
                     changed at-top => { root.page-at-top = self.at-top; }
-                    // Home: YouTube Music's picture at the top, behind the
-                    // shelves, scrolling away with them. From the island's
-                    // own top edge, up over the room above the page, which
-                    // was left as a dark strip over it.
-                    if root.nav == 0 && root.header.kind == 0: HomeGlows {
-                        y: (page-list.content-y >= 0 ? page-list.content-y : -root.page-scroll) - parent.y;
+                    property <bool> home: root.nav == 0 && root.header.kind == 0;
+                    // Where the sky's top is, scrolling away with the page:
+                    // at first the island's own top edge, over the room
+                    // above the page.
+                    property <length> sky-y: (page-list.content-y >= 0 ? page-list.content-y : -root.page-scroll) - self.y;
+                    property <length> sky-foot: self.home ? self.sky-y + HomeSky.foot : 0px;
+                    if self.home && self.sky-foot > 0: HomeSkyView {
+                        y: page-box.sky-y;
                         width: parent.width;
                     }
                     // The Syncs page: each synced pair as a row, drawn here
@@ -16068,9 +16206,9 @@ export component AppWindow inherits Window {
                     // Stand ins while the page loads. They sit where the list
                     // does, so the room, title and tabs above come from the
                     // layout and the skeletons only mimic the rows.
-                    if root.loading && (root.rows.length == 0 || root.chips-held) && root.header.kind == 0: SkeletonPage {
+                    if root.loading && root.rows.length == 0 && root.header.kind == 0: SkeletonPage {
                         x: 16px;
-                        style: root.chips-held ? (root.chips-home ? 4 : 3) : root.search-tab >= 0 ? 2 : root.nav == 0 ? 0 : 1;
+                        style: root.search-tab >= 0 ? 2 : 1;
                         width: parent.width - 22px;
                         height: parent.height;
                     }
@@ -16102,10 +16240,14 @@ export component AppWindow inherits Window {
                         }
                     }
                     // A page that couldn't load says so in its own place.
-                    if !root.loading && root.rows.length == 0 && root.page-failed.title != "": VerticalLayout {
+                    if !root.loading && root.page-failed.title != "" && (root.rows.length == 0 || (root.rows.length == 1 && root.rows[0].kind == 22)): VerticalLayout {
+                        // Under Home's top, which stays.
+                        property <length> under: root.rows.length == 1 ? root.row-height(22, root.rows[0].style, "") : 0px;
+                        y: self.under;
+                        height: page-box.height - self.under;
                         alignment: center;
                         spacing: 8px;
-                        padding-bottom: 80px;
+                        padding-bottom: root.rows.length == 1 ? 16px : 80px;
                         Text {
                             text: root.page-failed.title;
                             horizontal-alignment: center;
@@ -16327,11 +16469,6 @@ export component AppWindow inherits Window {
                                     open(b) => { root.open-browse(b); }
                                 }
                                 if row.kind == 10: SongGrid {
-                                    // Home's glows, for its edge fades to match.
-                                    glows: root.nav == 0 && root.header.kind == 0;
-                                    glow-x: page-box.absolute-position.x;
-                                    glow-y: page-box.absolute-position.y + (page-list.content-y >= 0 ? page-list.content-y : -root.page-scroll) - page-box.y;
-                                    glow-width: page-box.width;
                                     x: Edge.page - Edge.row;
                                     y: 0;
                                     width: parent.width - 2 * (Edge.page - Edge.row);
@@ -16344,11 +16481,6 @@ export component AppWindow inherits Window {
                                     save(id) => { root.save-item(id); }
                                 }
                                 if row.kind == 11: VideoCarousel {
-                                    // Home's glows, for its edge fades to match.
-                                    glows: root.nav == 0 && root.header.kind == 0;
-                                    glow-x: page-box.absolute-position.x;
-                                    glow-y: page-box.absolute-position.y + (page-list.content-y >= 0 ? page-list.content-y : -root.page-scroll) - page-box.y;
-                                    glow-width: page-box.width;
                                     x: Edge.page - Edge.card;
                                     width: parent.width - 2 * (Edge.page - Edge.card);
                                     cards: row.cards;
@@ -16356,12 +16488,28 @@ export component AppWindow inherits Window {
                                     rested(id) => { root.item-rested(id); }
                                     menu(id) => { root.show-menu(0, id); }
                                 }
+                                if row.kind == 22: HomeTopRow {
+                                    x: Edge.page;
+                                    y: 0;
+                                    width: parent.width - 2 * Edge.page;
+                                    title: root.track-title;
+                                    artist: root.track-artist;
+                                    playing: root.playing;
+                                    left: root.playing ? "" : HomeTop.left(root.position-text, root.duration-text);
+                                    signed-in: root.signed-in;
+                                    rows: row.style;
+                                    toggle-play => { root.toggle-play(); }
+                                    menu(id) => { root.show-menu(12, id); }
+                                }
+                                if row.kind == 23: SkeletonPage {
+                                    x: Edge.page - Edge.row;
+                                    // Its shelves start under chips of its own.
+                                    y: row.style == 0 ? 0px : -52px;
+                                    width: parent.width - Edge.page + 2px;
+                                    height: parent.height - self.y;
+                                    style: row.style;
+                                }
                                 if row.kind == 12: ChipRow {
-                                    // Home's glows, for its edge fades to match.
-                                    glows: root.nav == 0 && root.header.kind == 0;
-                                    glow-x: page-box.absolute-position.x;
-                                    glow-y: page-box.absolute-position.y + (page-list.content-y >= 0 ? page-list.content-y : -root.page-scroll) - page-box.y;
-                                    glow-width: page-box.width;
                                     x: Edge.page;
                                     width: parent.width - 2 * Edge.page;
                                     chips: row.cards;
@@ -16407,11 +16555,6 @@ export component AppWindow inherits Window {
                                     init => { self.shown = true; }
                                     opacity: row.style == 9 || !self.shown ? 0 : 1;
                                     animate opacity { duration: 400ms; easing: ease-out; }
-                                    // Home's glows, for its edge fades to match.
-                                    glows: root.nav == 0 && root.header.kind == 0;
-                                    glow-x: page-box.absolute-position.x;
-                                    glow-y: page-box.absolute-position.y + (page-list.content-y >= 0 ? page-list.content-y : -root.page-scroll) - page-box.y;
-                                    glow-width: page-box.width;
                                     x: Edge.page - Edge.card;
                                     width: parent.width - 2 * (Edge.page - Edge.card);
                                     cards: row.cards;
@@ -16719,49 +16862,41 @@ export component AppWindow inherits Window {
                     // below, and at the top under the title band once
                     // scrolled, rather than being cut off. Only under a
                     // title band: a hero's art runs to the top edge, with
-                    // its bar darkening over it, and Home has neither, its
-                    // shelves going up to the island's own edge, where the
-                    // fade, the plain page colour, darkened its glows.
-                    // Home's top: its shelves fade out into the page colour
-                    // with the glows over it, as the background there is,
-                    // in thin bands from solid down to clear (Slint fades
-                    // no picture, so a gradient of the plain colour showed
-                    // as a dark band across the glows).
-                    property <float> home-fade-t: root.nav == 0 && root.header.kind == 0 && page-list.content-y < -1px ? 1 : 0;
+                    // its bar darkening over it. Home has neither: its rows
+                    // fade into the sky while that is there, then into the
+                    // plain page.
+                    property <float> home-fade-t: self.home && page-list.content-y < -1px ? 1 : 0;
                     animate home-fade-t { duration: 150ms; }
-                    // While the picture still shows at the top, no fade
-                    // (see EdgeFades); once it has scrolled away, the plain
-                    // one.
-                    property <bool> picture-up: (page-list.content-y >= 0 ? page-list.content-y : -root.page-scroll) - page-box.y + min(self.width * 844 / 1500 * 0.8, 440px) > 0;
-                    if self.home-fade-t > 0 && !self.picture-up: Rectangle {
+                    property <bool> sky-up: self.sky-foot > 0;
+                    if self.home-fade-t > 0 && !self.sky-up: Rectangle {
                         y: 0;
                         height: 32px;
                         opacity: parent.home-fade-t;
                         background: @linear-gradient(180deg, Theme.island 0%, Theme.island.with-alpha(0) 100%);
                     }
-                    // Over the picture: the fade Rust draws of it.
-                    property <length> fade-row: page-box.y - (page-list.content-y >= 0 ? page-list.content-y : -root.page-scroll);
-                    property <bool> fade-wanted: self.home-fade-t > 0 && self.picture-up;
+                    // Over the sky: the fade Rust draws of it.
+                    property <length> fade-row: -self.sky-y;
+                    property <bool> fade-wanted: self.home-fade-t > 0 && self.sky-up;
                     changed fade-row => {
                         if self.fade-wanted {
-                            HomeBackdrop.fade-at(self.fade-row, self.width);
+                            HomeSky.fade-at(self.fade-row, self.width);
                         }
                     }
                     changed fade-wanted => {
                         if self.fade-wanted {
-                            HomeBackdrop.fade-at(self.fade-row, self.width);
+                            HomeSky.fade-at(self.fade-row, self.width);
                         }
                     }
                     changed width => {
                         if self.fade-wanted {
-                            HomeBackdrop.fade-at(self.fade-row, self.width);
+                            HomeSky.fade-at(self.fade-row, self.width);
                         }
                     }
                     if self.fade-wanted: Image {
                         y: 0;
                         width: parent.width;
                         height: 32px;
-                        source: HomeBackdrop.fade;
+                        source: HomeSky.fade;
                         image-fit: fill;
                         opacity: parent.home-fade-t;
                     }
@@ -16769,13 +16904,9 @@ export component AppWindow inherits Window {
                         down: true;
                         size: 32px;
                         before: root.header.kind == 0 && root.page-title != "" && page-list.content-y < -1px;
-                        after: page-list.content-y > page-list.visible-height - page-list.content-height + 1px;
-                        // Home's picture behind, so a short window's bottom
-                        // fade doesn't lay a dark band across it.
-                        glows: root.nav == 0 && root.header.kind == 0;
-                        glow-x: page-box.absolute-position.x;
-                        glow-y: page-box.absolute-position.y + (page-list.content-y >= 0 ? page-list.content-y : -root.page-scroll) - page-box.y;
-                        glow-width: page-box.width;
+                        after: page-list.content-y > page-list.visible-height - page-list.content-height + 1px
+                            // Not across Home's sky, in a very short window.
+                            && !(parent.sky-foot > parent.height);
                     }
                     ScrollThumb {
                         x: parent.width - self.width;

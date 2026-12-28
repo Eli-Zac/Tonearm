@@ -72,26 +72,20 @@ impl Tonearm {
                 }
             }
         }
-        // Then YouTube Music's own picks, in its order, as its app's Speed
-        // dial has them: its home's "Listen again".
+        // Then YouTube Music's own picks, as its app's Speed dial has them,
+        // and songs played and pages opened here: all of it when signed out
+        // or before home was first read, otherwise only enough to fill the
+        // last page of nine, which YouTube Music's picks alone left part
+        // empty (issue #9).
         let suggested = quick_access::suggested();
-        for pick in &suggested {
-            add(pick, false, &mut out);
-        }
-        // Then songs played and pages opened here, newest first, mixed: all
-        // of it when signed out or before home was first read, otherwise
-        // only enough to fill the last page of nine, which YouTube Music's
-        // picks alone left part empty (issue #9).
-        let pages = out.len().div_ceil(PAGE).max(1);
-        let want = if suggested.is_empty() { MOST } else { (pages * PAGE).min(MOST) };
-        let taste = self.taste.lock().unwrap();
-        for recent in taste.recent_all(MOST * 3) {
-            if out.len() >= want {
-                break;
-            }
-            if quick_access::can_pin(&recent) {
-                add(&recent, false, &mut out);
-            }
+        let pinned = out.len();
+        let fill = |picked: usize| {
+            let pages = (pinned + picked).div_ceil(PAGE).max(1);
+            if suggested.is_empty() { MOST } else { pages * PAGE - pinned }
+        };
+        let recent = self.taste.lock().unwrap().recent_all(MOST * 3);
+        for pick in quick_access::picks(&pins, &suggested, recent, MOST.saturating_sub(pinned), fill) {
+            out.push(QuickTile { item: pages::item(&pick), pinned: false, folder: None });
         }
         out
     }
@@ -101,7 +95,7 @@ impl Tonearm {
     /// app's Speed dial does.
     pub fn home_page(&self) -> Result<pages::Page, crate::TonearmError> {
         let mut page = self.home()?;
-        page.shelves.retain(|s| !s.title.eq_ignore_ascii_case("Listen again"));
+        page.shelves.retain(|s| !tonearm_core::home::in_quick_access(&s.title));
         Ok(page)
     }
 

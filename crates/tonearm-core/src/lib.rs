@@ -23,6 +23,7 @@ pub mod chapters;
 pub mod collab;
 pub mod connect;
 pub mod connect_link;
+pub mod daytime;
 pub mod decode;
 pub mod dj;
 pub mod dj_cover;

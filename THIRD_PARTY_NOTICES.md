@@ -103,3 +103,12 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## Poly Haven
+
+The skies behind Home (`assets/sky`) are made from photographed skies by Poly
+Haven's artists: Kloppenheim 02, Qwantani Dusk 2, Rustig Koppie, Kloofendal
+48d Partly Cloudy, Industrial Sunset 02 and Belfast Sunset. They are in the
+public domain (CC0 1.0). The hills, trees and moon are Tonearm's own.
+
+- <https://polyhaven.com/license>

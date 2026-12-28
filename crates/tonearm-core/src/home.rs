@@ -256,6 +256,12 @@ fn shelf(title: &str, items: Vec<Item>) -> Option<Shelf> {
     })
 }
 
+/// Whether this shelf fills Quick access at Home's top (`quick_access::picks`)
+/// and so has no row of its own there, as YouTube Music's app has it.
+pub fn in_quick_access(shelf: &str) -> bool {
+    shelf.eq_ignore_ascii_case("Listen again")
+}
+
 /// Puts the Home page together from what `fetch` got and the listening
 /// history kept on this computer, which learns the artists found for it (and
 /// is saved with the next song played or page opened).

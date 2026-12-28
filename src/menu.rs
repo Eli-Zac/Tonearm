@@ -188,6 +188,8 @@ const LISTENING: i32 = 9;
 const PLAYED: i32 = 10;
 /// A song in Tonearm Lab's lists.
 const LAB: i32 = 11;
+/// A shortcut at Home's top.
+const HOME_TILE: i32 = 12;
 
 /// The menu as it is filled: big buttons, lines, and the lists some lines
 /// open. Every entry holds the place of its action.
@@ -299,6 +301,7 @@ impl App {
             LISTENING => self.listening_item(id),
             PLAYED => self.profile.borrow().played.get(id).cloned(),
             LAB => self.lab_item(id),
+            HOME_TILE => self.home_tile(id),
             _ => None,
         }
     }
@@ -399,7 +402,7 @@ impl App {
                 lines.glyph("Edit transition", edit, Action::EditNextMix);
             }
             // Typed and recent searches are only text, and offer nothing.
-            SUGGESTION | LISTENING | PLAYED => {
+            SUGGESTION | LISTENING | PLAYED | HOME_TILE => {
                 if let Some(item) = self.item_at(source, id) {
                     self.item_lines(&mut lines, &item, false, None);
                 }
@@ -1078,6 +1081,15 @@ impl App {
         }
     }
 
+    /// Shuffles Liked Music, from Home's top. Its button waits meanwhile.
+    pub(crate) fn shuffle_likes(self: &Rc<Self>) {
+        self.set_starting("VLLM");
+        self.collection(
+            Item { kind: Kind::Playlist, title: "Liked Music".into(), browse_id: Some("VLLM".into()), ..Item::default() },
+            Then::Shuffle,
+        );
+    }
+
     /// Fetches an album or playlist, then plays or shuffles it.
     fn collection(self: &Rc<Self>, item: Item, then: Then) {
         let from = PlayingFrom::item(&item);
@@ -1089,8 +1101,14 @@ impl App {
                     Then::Play => app.set_queue_from(songs, 0, from),
                     Then::Shuffle => app.set_queue_from(shuffled(songs), 0, from),
                 },
-                Ok(_) => app.toast("There are no songs in it"),
-                Err(message) => app.toast_problem(message),
+                Ok(_) => {
+                    app.set_starting("");
+                    app.toast("There are no songs in it");
+                }
+                Err(message) => {
+                    app.set_starting("");
+                    app.toast_problem(message);
+                }
             });
         });
     }

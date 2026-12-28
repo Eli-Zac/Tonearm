@@ -20,7 +20,8 @@ mod ui_timing;
 mod cover_fade;
 #[cfg(windows)]
 mod covered;
-mod home_fade;
+mod home_sky;
+mod home_top;
 mod equaliser_page;
 mod friends;
 mod images;
@@ -205,19 +206,6 @@ enum Route {
     Cover(i32),
 }
 
-/// Home's picture: the link last asked for, with its ticket, and the link
-/// showing.
-#[derive(Default)]
-struct HomeBackdropState {
-    ticket: u64,
-    wanted: String,
-    shown: String,
-}
-
-thread_local! {
-    static HOME_BACKDROP: RefCell<HomeBackdropState> = RefCell::new(HomeBackdropState::default());
-}
-
 /// Tonearm Mixes' card on Home while it makes today's mixes.
 /// After `after`, places the pointer again where it already is. Windows
 /// sends nothing when what is under a pointer that has not moved changes (a
@@ -363,18 +351,6 @@ fn keep_home_page(key: String, page: &Page) {
     HOME_PAGES.with(|pages| pages.borrow_mut().insert(key, (page.clone(), Instant::now())));
 }
 
-/// Asks for Home's picture to be `url`, giving the ticket it shows with.
-fn want_home_backdrop(url: &str) -> u64 {
-    HOME_BACKDROP.with(|b| {
-        let mut b = b.borrow_mut();
-        if b.wanted != url {
-            b.ticket += 1;
-            b.wanted = url.to_string();
-        }
-        b.ticket
-    })
-}
-
 /// Where a thumbnail goes once it has loaded.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Target {
@@ -428,9 +404,8 @@ enum Target {
     Credit { generation: u64, index: usize },
     /// A picture or song cover in Friends: the panel is drawn again.
     Friends { generation: u64 },
-    /// Home's picture from YouTube Music, asked for that time (see
-    /// `want_home_backdrop`).
-    HomeBackdrop { ticket: u64 },
+    /// A shortcut at Home's top.
+    HomeTile { generation: u64, index: usize },
     /// A song cover on Report last mix: false the song mixed out of, true
     /// the song mixed into.
     ReportCover { to: bool },
@@ -919,6 +894,9 @@ struct App {
     artist_mix: RefCell<artist_mix::MixUi>,
     taste: RefCell<history::History>,
     quick_access: RefCell<quick_access::QuickAccess>,
+    home_top: RefCell<home_top::State>,
+    /// A mood chip was just picked: the page it opens keeps the scroll.
+    chip_picked: Cell<bool>,
     pinned_rows: RefCell<PinnedRows>,
     profile: RefCell<Profile>,
     listening: RefCell<listening_page::ListeningPage>,
@@ -1539,10 +1517,8 @@ impl App {
             return None;
         }
         // The playing song's cover goes ahead of every thumbnail queued
-        // for the page, which on a long playlist can be hundreds, and so
-        // does Home's picture, which otherwise came after every card on
-        // the page, often once the page had been left.
-        let urgent = matches!(target, Target::Track { .. } | Target::HomeBackdrop { .. });
+        // for the page, which on a long playlist can be hundreds.
+        let urgent = matches!(target, Target::Track { .. });
         // The page showing goes before those left behind, whose covers can be
         // hundreds; what is only loaded ahead goes last.
         let group = match &target {
@@ -1590,48 +1566,6 @@ impl App {
             self.art.run_in(group, job);
         }
         None
-    }
-
-    /// Home's picture, faded in over the one before (or over nothing), and
-    /// only once loaded, so it never cuts in. Two layers take turns: the new
-    /// picture goes in the one behind, which then fades to the front.
-    /// A picture that loads after another was asked for is dropped, and the
-    /// one already showing isn't faded in again.
-    fn show_home_backdrop(&self, ticket: u64, image: Image) {
-        let fresh = HOME_BACKDROP.with(|b| {
-            let mut b = b.borrow_mut();
-            if b.ticket != ticket || b.shown == b.wanted {
-                return false;
-            }
-            b.shown = b.wanted.clone();
-            true
-        });
-        if !fresh {
-            return;
-        }
-        // Smoothed first, off the UI thread (see `home_fade::smooth`), then
-        // in, unless another was asked for meanwhile.
-        let Some(pixels) = image.to_rgba8() else { return };
-        let _ = std::thread::Builder::new().name("home-picture".into()).spawn(move || {
-            let pixels = home_fade::smooth(pixels);
-            on_ui(move |app| {
-                if HOME_BACKDROP.with(|b| b.borrow().ticket) == ticket {
-                    app.place_home_backdrop(Image::from_rgba8(pixels));
-                }
-            });
-        });
-    }
-
-    fn place_home_backdrop(&self, image: Image) {
-        let backdrop = self.ui.global::<HomeBackdrop>();
-        if backdrop.get_b_front() {
-            backdrop.set_a(image);
-            backdrop.set_b_front(false);
-        } else {
-            backdrop.set_b(image);
-            backdrop.set_b_front(true);
-        }
-        home_fade::redraw(&self.ui);
     }
 
     fn place_thumb(&self, target: Target, image: Image) {
@@ -1714,7 +1648,7 @@ impl App {
                     self.set_hero_art(image);
                 }
             }
-            Target::HomeBackdrop { ticket } => self.show_home_backdrop(ticket, image),
+            Target::HomeTile { generation, index } => self.home_tile_art(generation, index, image),
             Target::ReportCover { to } => {
                 if to { self.ui.set_report_to_art(image) } else { self.ui.set_report_from_art(image) }
             }
@@ -1987,9 +1921,9 @@ impl App {
             Route::Browse { id, .. } => self.prune_spotify_jobs(id),
             _ => self.prune_spotify_jobs(""),
         }
-        // From Home or a chip's page to another of them: the chips stay up
-        // while it loads, the one picked lit, and only the shelves under
-        // them load (see `chips_held`).
+        // From Home or a chip's page to another of them: Home's top and the
+        // chips stay up while it loads, the one picked lit, and only the
+        // shelves under them load.
         let going_home = match &route {
             Route::Home => Some(None),
             Route::Browse { id, params } if id == "FEmusic_home" => Some(params.clone()),
@@ -2007,10 +1941,40 @@ impl App {
                     .collect()
             })
         });
+        // A chip picked leaves even the scroll where it is: the rows it is
+        // among are the same ones, not new ones like them.
+        let stays = self.chip_picked.take() && held_chips.is_some();
+        if going_home.is_some() && !stays {
+            self.fill_home_tiles();
+        }
         let generation = {
             let mut page = self.page.borrow_mut();
+            let rows = if stays { page.rows.clone() } else { Rc::default() };
+            if going_home.is_some() {
+                if !stays {
+                    rows.push(self.home_top_row());
+                }
+                while rows.row_count() > 1 + usize::from(stays) {
+                    rows.remove(rows.row_count() - 1);
+                }
+                match &held_chips {
+                    Some(chips) if stays => rows.set_row_data(1, chip_row(chips)),
+                    Some(chips) => rows.push(chip_row(chips)),
+                    None => {}
+                }
+                // What stands in for the rest: chips and all, or the
+                // shelves of Home or of a mood under the chips held.
+                let style = match (&held_chips, &route) {
+                    (None, _) => 0,
+                    (_, Route::Home) => 4,
+                    _ => 3,
+                };
+                rows.push(RowData { kind: home_top::BONES, style, ..RowData::default() });
+            }
             *page = PageState {
                 generation: page.generation + 1,
+                rows,
+                chips: held_chips.unwrap_or_default(),
                 // Downloads queue the page, so they keep playing offline.
                 radio_on_click: match &route {
                     Route::Browse { id, .. } => id == "FEmusic_home",
@@ -2027,11 +1991,15 @@ impl App {
             // set after, the list first laid them out at the last page's
             // scroll, and either kept it or worked its way back up by its
             // guess of their heights, leaving a gap over the first row.
-            self.ui.set_ro_scroll(0.0);
+            if !stays {
+                self.ui.set_ro_scroll(0.0);
+            }
             // Without the songs the search in the page leaves out: the list
             // makes rows until they fill the window, so rows of no height
             // would all be made, hundreds at a time.
-            self.ui.set_rows(ModelRc::new(FilterModel::new(page.rows.clone(), |row: &RowData| !row.hidden)));
+            if !stays {
+                self.ui.set_rows(ModelRc::new(FilterModel::new(page.rows.clone(), |row: &RowData| !row.hidden)));
+            }
             self.ui.set_sort_column(0);
             self.ui.set_sort_descending(false);
             self.ui.set_sorting(false);
@@ -2068,7 +2036,7 @@ impl App {
         });
         self.ui.set_page_tint(slint::Color::from_rgb_u8(0x2b, 0x24, 0x40));
         self.ui.set_loading(true);
-        self.ui.set_chips_held(false);
+        self.tally_rows();
         self.ui.set_ro_can_lift(false);
         self.ui.set_page_empty("".into());
         self.ui.set_page_failed(CannotLoad::default());
@@ -2224,20 +2192,15 @@ impl App {
                 home_behind = true;
             }
         }
-        if let Some(chips) = held_chips.filter(|_| !home_behind) {
-            let mut page = self.page.borrow_mut();
-            page.rows.push(chip_row(&chips));
-            page.chips = chips;
-            drop(page);
-            self.ui.set_chips_home(matches!(route, Route::Home));
-            self.ui.set_chips_held(true);
-        }
         // Home is put together from several pages and the listening history.
         if let Route::Home = route {
             self.api.run(move || {
                 let parts = home::fetch(&client);
                 on_ui(move |app| {
-                    let page = home::compose(parts, &mut app.taste.borrow_mut());
+                    let page = home::compose(parts, &mut app.taste.borrow_mut()).map(|mut page| {
+                        page.shelves.retain(|s| !home::in_quick_access(&s.title));
+                        page
+                    });
                     // While Tonearm Mixes makes today's mixes Home isn't kept:
                     // it is fetched again once they're made.
                     let making = page.as_ref().is_ok_and(|p| p.shelves.iter().any(|s| s.items.iter().any(is_dj_making_now)));
@@ -2247,6 +2210,12 @@ impl App {
                     }
                     if home_behind {
                         return;
+                    }
+                    // The very first picks: later ones wait for the next
+                    // time Home opens, never changing under you.
+                    if !app.has_home_tiles() && app.page.borrow().generation == generation {
+                        app.fill_home_tiles();
+                        app.page.borrow().rows.set_row_data(0, app.home_top_row());
                     }
                     app.show(generation, page);
                     if card {
@@ -3195,9 +3164,14 @@ impl App {
                     return;
                 }
                 self.ui.set_header(PageHeader::default());
-                // The chips held up for it go too: the page says it all.
-                self.ui.set_chips_held(false);
-                self.page.borrow().rows.set_vec(Vec::new());
+                // Home keeps its top; the chips held up go.
+                {
+                    let mut page = self.page.borrow_mut();
+                    page.chips.clear();
+                    let top = page.rows.row_data(0).filter(|r| r.kind == home_top::TOP);
+                    page.rows.set_vec(top.into_iter().collect::<Vec<_>>());
+                }
+                self.tally_rows();
                 if message != tonearm_core::upcoming::GONE {
                     return self.show_cannot_load(&message);
                 }
@@ -3358,6 +3332,8 @@ impl App {
     fn tally_rows(&self) {
         let rows = self.page.borrow().rows.clone();
         let mut t = RowTally::default();
+        // Home's top, and what stands in under it.
+        let home_height = |row: &RowData| self.ui.global::<HomeTop>().invoke_height(row.kind, row.style);
         // The list's own songs are a line each in the Compact view.
         let dense = self.ui.get_list_dense();
         // Where Popular's heading starts, for how tall it is beside an
@@ -3416,6 +3392,7 @@ impl App {
                 4 | 13 | 20 => 0.0,
                 // A row taken off in place, as yesterday's Tonearm Mixes.
                 19 => 0.0,
+                home_top::TOP | home_top::BONES => home_height(&row),
                 _ => 120.0,
             };
             match row.kind {
@@ -3453,6 +3430,7 @@ impl App {
                     self.ui.set_aside_beside(top - aside_top);
                 }
                 19 => {}
+                home_top::TOP | home_top::BONES => t.home += home_height(&row),
                 _ => t.others += 1,
             }
         }
@@ -3480,12 +3458,14 @@ impl App {
                 page.mores.len(),
             )
         };
-        // The page's first chunk: nothing on it yet, or only the chips held
-        // up while a chip's page loaded. Counted as more, a chip's page
-        // loaded fresh never asked for its picture (only kept and shown
-        // again did), and kept the held chips over its own.
-        let held = rows.row_count() == 1 && rows.row_data(0).is_some_and(|r| r.kind == 12) && self.ui.get_chips_held();
-        let first = rows.row_count() == 0 || held;
+        // The page's first chunk: nothing on it yet, or on Home its top and
+        // what stands in for the rest, which this takes the place of.
+        let last = rows.row_count().wrapping_sub(1);
+        let stood_in = rows.row_data(last).is_some_and(|r| r.kind == home_top::BONES);
+        if stood_in {
+            rows.remove(last);
+        }
+        let first = rows.row_count() == 0 || stood_in;
         // A chart's numbers carry up and down marks, in a wider column.
         if first {
             let chart = new.shelves.iter().flat_map(|s| &s.items).any(|i| i.trend != Trend::None);
@@ -3519,20 +3499,12 @@ impl App {
                 self.show_list_view(tonearm_core::settings::list_compact());
             }
         }
-        // Home's picture from YouTube Music, a new one for each chip.
-        if first && !new.background.is_empty() {
-            let ticket = want_home_backdrop(&new.background);
-            if let Some(image) = self.wide_thumb(&new.background, 1600, Target::HomeBackdrop { ticket }) {
-                self.show_home_backdrop(ticket, image);
-            }
-        }
         if first && !new.chips.is_empty() {
             // The chips held up while the page loaded give way to its own.
-            if rows.row_count() > 0 && rows.row_data(0).is_some_and(|r| r.kind == 12) {
-                rows.remove(0);
+            match (0..rows.row_count()).find(|&r| rows.row_data(r).is_some_and(|row| row.kind == 12)) {
+                Some(at) => rows.set_row_data(at, chip_row(&new.chips)),
+                None => rows.push(chip_row(&new.chips)),
             }
-            self.ui.set_chips_held(false);
-            rows.push(chip_row(&new.chips));
             self.page.borrow_mut().chips = new.chips.clone();
         }
         let about = new
@@ -4860,6 +4832,11 @@ impl App {
         let Some(item) = self.quick_access.borrow().items().get(i).cloned() else {
             return;
         };
+        self.play_shortcut(item);
+    }
+
+    /// Plays a shortcut's item, or pauses it when it is what plays now.
+    fn play_shortcut(self: &Rc<Self>, item: Item) {
         if item.video_id.is_some() {
             if !self.toggle_if_current(&item) {
                 let key = history::key_of(&item).unwrap_or_default();
@@ -11118,7 +11095,7 @@ fn main() -> Result<(), slint::PlatformError> {
     fonts::install();
     frames::install(&ui);
     ui_timing::install();
-    home_fade::install(&ui);
+    home_sky::install(&ui);
     cover_fade::install(&ui);
     output_device::watch(&ui);
     // Another font for the whole window, to compare how text draws:
@@ -11291,6 +11268,8 @@ fn main() -> Result<(), slint::PlatformError> {
         taste: RefCell::new(history::History::load()),
         quick_access: RefCell::new(quick_access::QuickAccess::load()),
         pinned_rows: RefCell::default(),
+        home_top: RefCell::default(),
+        chip_picked: Cell::new(false),
         profile: RefCell::default(),
         listening: RefCell::default(),
         lab: RefCell::default(),
@@ -11991,6 +11970,7 @@ translate: Cell::new(load_translate()),
         })
     });
     app.ui.show()?;
+    app.home_top_begin();
     // Where it was left, the moment the window exists.
     #[cfg(windows)]
     {

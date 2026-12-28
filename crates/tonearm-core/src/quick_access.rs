@@ -271,6 +271,33 @@ pub(crate) fn forget_suggested() {
     }
 }
 
+/// What fills Quick access after its pins: YouTube Music's picks, in its
+/// order, then the songs played and pages opened here (`recent`, newest
+/// first) until there are `fill` in all, given how many picks went in. At
+/// most `most`, and nothing pinned, in a folder or not.
+pub fn picks(
+    pins: &QuickAccess,
+    suggested: &[Item],
+    recent: Vec<Item>,
+    most: usize,
+    fill: impl Fn(usize) -> usize,
+) -> Vec<Item> {
+    use crate::history::key_of;
+    let mut seen: std::collections::HashSet<String> = pins.items.iter().filter_map(key_of).collect();
+    let mut fresh = |item: &Item| key_of(item).is_some_and(|key| seen.insert(key));
+    let mut out: Vec<Item> = suggested.iter().filter(|i| fresh(i)).take(most).cloned().collect();
+    let fill = fill(out.len()).min(most);
+    for item in recent {
+        if out.len() >= fill {
+            break;
+        }
+        if can_pin(&item) && fresh(&item) {
+            out.push(item);
+        }
+    }
+    out
+}
+
 /// True once after the picks changed, so Quick access is read again.
 pub fn take_suggested_change() -> bool {
     SUGGESTED_CHANGED.swap(false, std::sync::atomic::Ordering::Relaxed)
@@ -574,6 +601,22 @@ impl QuickAccess {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn picks_fill_up_with_what_was_played_and_leave_pins_out() {
+        let song = |id: &str| Item { title: id.into(), video_id: Some(id.into()), ..Item::default() };
+        let names = |list: Vec<Item>| list.into_iter().map(|i| i.title).collect::<Vec<_>>();
+        let mut pins = QuickAccess::default();
+        pins.toggle(&song("pinned"));
+        pins.place(&song("in a folder"), Some("Gym"));
+        let suggested = [song("a"), song("pinned"), song("b")];
+        let recent = || vec![song("b"), song("in a folder"), song("c"), song("d")];
+        assert_eq!(names(picks(&pins, &suggested, recent(), 8, |_| 3)), ["a", "b", "c"]);
+        assert_eq!(names(picks(&pins, &suggested, recent(), 8, |_| 8)), ["a", "b", "c", "d"]);
+        assert_eq!(names(picks(&pins, &suggested, recent(), 1, |_| 8)), ["a"]);
+        // Enough picks already: nothing played goes in.
+        assert_eq!(names(picks(&pins, &suggested, recent(), 8, |had| had)), ["a", "b"]);
+    }
 
     #[test]
     fn a_kept_card_takes_the_pages_name_and_song_count() {

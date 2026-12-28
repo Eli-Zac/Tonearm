@@ -194,6 +194,7 @@ impl App {
     pub fn chip_clicked(self: &Rc<Self>, index: usize) {
         let chip = self.page.borrow().chips.get(index).cloned();
         let Some(chip) = chip else { return };
+        self.chip_picked.set(true);
         if chip.selected || chip.browse_id.is_empty() {
             self.open(Route::Home, true);
         } else {
