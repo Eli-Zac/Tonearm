@@ -90,3 +90,6 @@ codegen-units = 256
 # (third_party/mp3lame-sys/README.md).
 [patch.crates-io]
 mp3lame-sys = { path = "third_party/mp3lame-sys" }
+# Slint's Skia renderer, with large moving text's letters exactly placed
+# (its README.md).
+i-slint-renderer-skia = { path = "third_party/i-slint-renderer-skia" }

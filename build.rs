@@ -1,6 +1,20 @@
 fn main() {
+    check_renderer();
     set_icon();
     link_clang_runtime();
+}
+
+/// Cargo only warns when it leaves out our copy of Slint's renderer, as after
+/// a Slint update, and lyric letters would quietly space unevenly again.
+fn check_renderer() {
+    println!("cargo:rerun-if-changed=Cargo.lock");
+    let lock = std::fs::read_to_string("Cargo.lock").expect("Cargo.lock").replace("\r\n", "\n");
+    // A package from a folder has no `source`.
+    let ours = lock
+        .split("[[package]]")
+        .filter(|p| p.contains("\nname = \"i-slint-renderer-skia\"\n"))
+        .all(|p| !p.contains("\nsource = "));
+    assert!(ours, "Slint was updated without our copy of its renderer: see third_party/i-slint-renderer-skia/README.md");
 }
 
 /// On a Mac, links Apple clang's own runtime. ONNX Runtime asks it which
