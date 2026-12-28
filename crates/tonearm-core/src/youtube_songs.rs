@@ -13,6 +13,9 @@ use crate::library_search::title_words as words;
 use crate::search_results::{answers, asks_for, bare_copy, is_variant, popularity, TOP};
 use serde_json::Value;
 use std::collections::HashSet;
+use std::sync::mpsc::{channel, Receiver};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 /// What the auto-generated uploads' descriptions start with.
 const PROVIDED: &str = "Provided to YouTube by";
@@ -349,25 +352,35 @@ pub fn songs(client: &Client, query: &str) -> Result<Vec<Item>, String> {
 
 /// One tab of search results, as `Client::search_in` gives it, with the
 /// songs YouTube's own search finds that YouTube Music's leaves out, on
-/// All and Songs. The two searches run at once; YouTube's failing leaves
-/// YouTube Music's results as they are.
+/// All and Songs. The searches run at once. Once YouTube Music's results are
+/// here the rest has `EXTRAS` to add to them, and is done without when late.
 pub fn search_in(client: &Client, query: &str, tab: usize) -> Result<Page, String> {
     if tab > 1 {
         return client.search_in(query, tab);
     }
-    let (page, found, all) = std::thread::scope(|scope| {
-        let found = scope.spawn(|| search(client, query));
-        let public = client.signed_in().then(|| scope.spawn(|| Client::public().search_in(query, tab)));
-        let all = (tab == 1).then(|| scope.spawn(|| client.search_in(query, 0)));
-        let own = client.search_in(query, tab);
-        let page = match public.and_then(|p| p.join().ok()).and_then(Result::ok) {
-            Some(public) => Ok(with_own(public, own.unwrap_or_default())),
-            None => own,
-        };
-        let all = all.and_then(|a| a.join().ok()).and_then(Result::ok);
-        (page, found.join().ok().and_then(Result::ok), all)
+    let ask = |tab| {
+        let (client, query) = (client.clone(), query.to_string());
+        aside(move || client.search_in(&query, tab).ok())
+    };
+    let found = {
+        let (client, query) = (client.clone(), query.to_string());
+        aside(move || search(&client, &query).ok())
+    };
+    let public = (client.signed_in() && !public_refused()).then(|| {
+        let query = query.to_string();
+        aside(move || public_search(&query, tab))
     });
+    let all = (tab == 1).then(|| ask(0));
+    let own = client.search_in(query, tab);
+    let by = Instant::now() + EXTRAS;
+    let public = public.and_then(|p| if own.is_ok() { wait(&p, by) } else { p.recv().ok() }).flatten();
+    let page = match public {
+        Some(public) => Ok(with_own(public, own.unwrap_or_default())),
+        None => own,
+    };
     let mut page = page?;
+    let found = wait(&found, by).flatten();
+    let all = all.and_then(|a| wait(&a, by)).flatten();
     // Each found song's uploader, its artist's link only where YouTube
     // Music's own copy gives none (`own_details`).
     let mut uploaders = std::collections::HashMap::new();
@@ -395,18 +408,69 @@ pub fn search_in(client: &Client, query: &str, tab: usize) -> Result<Page, Strin
     let id = searched_artist(query, [Some(&page), all.as_ref()].into_iter().flatten());
     let song = id.and_then(|id| {
         // Their page has only their best known songs: any other is on Songs.
-        artist_song(client, query, &id).or_else(|| match tab {
-            0 => client.search_in(query, 1).ok().and_then(|songs| song_asked(&songs, query)),
-            _ => song_asked(&page, query),
-        })
+        let theirs = {
+            let (client, query) = (client.clone(), query.to_string());
+            aside(move || {
+                artist_song(&client, &query, &id).or_else(|| match tab {
+                    0 => client.search_in(&query, 1).ok().and_then(|songs| song_asked(&songs, &query)),
+                    _ => None,
+                })
+            })
+        };
+        wait(&theirs, by).flatten().or_else(|| (tab == 1).then(|| song_asked(&page, query)).flatten())
     });
     if let Some(song) = song {
         lead_with(&mut page, song, tab);
     }
     if tab == 0 {
-        full_copies(client, &mut page);
+        let (client, mut full) = (client.clone(), page.clone());
+        let full = aside(move || {
+            full_copies(&client, &mut full);
+            full
+        });
+        page = wait(&full, by).unwrap_or(page);
     }
     Ok(page)
+}
+
+/// How long what only adds to a search's results may keep them waiting.
+const EXTRAS: Duration = Duration::from_millis(1200);
+
+/// Does `work` on a thread of its own, which nobody has to wait for.
+fn aside<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Receiver<T> {
+    let (done, answer) = channel();
+    std::thread::spawn(move || {
+        let _ = done.send(work());
+    });
+    answer
+}
+
+/// Its answer, when it is there by `by`.
+fn wait<T>(answer: &Receiver<T>, by: Instant) -> Option<T> {
+    answer.recv_timeout(by.saturating_duration_since(Instant::now())).ok()
+}
+
+/// When Google last refused a signed out search. It takes a network that
+/// searches a lot for a robot, and holds each search many seconds first.
+static REFUSED: Mutex<Option<Instant>> = Mutex::new(None);
+/// How long signed out searches are left out after that.
+const REFUSED_FOR: Duration = Duration::from_secs(15 * 60);
+
+fn public_refused() -> bool {
+    REFUSED.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|at| at.elapsed() < REFUSED_FOR)
+}
+
+fn is_refusal(error: &str) -> bool {
+    error.ends_with("HTTP 403") || error.ends_with("HTTP 429")
+}
+
+/// The search as everyone gets it, signed out.
+fn public_search(query: &str, tab: usize) -> Option<Page> {
+    let answer = Client::public().search_in(query, tab);
+    if answer.as_ref().is_err_and(|e| is_refusal(e)) {
+        *REFUSED.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+    }
+    answer.ok()
 }
 
 /// The results everyone gets, with what only the account's `own` have after
@@ -620,6 +684,20 @@ mod tests {
 
     /// Live: Jeff Guo's YouTube Music artist page shows his own YouTube
     /// channel's videos. Run with --ignored.
+    #[test]
+    fn what_only_adds_to_a_search_never_holds_it_up() {
+        let from = Instant::now();
+        let late = aside(|| std::thread::sleep(Duration::from_secs(5)));
+        assert_eq!(wait(&late, from + Duration::from_millis(50)), None);
+        assert!(from.elapsed() < Duration::from_secs(2));
+        // One already here counts, however late it is asked for.
+        let here = aside(|| 7);
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(wait(&here, from), Some(7));
+        assert!(is_refusal("YouTube Music answered with HTTP 403"));
+        assert!(!is_refusal("Network error: timed out"));
+    }
+
     #[test]
     #[ignore]
     fn an_artist_page_finds_the_artists_own_channel() {
