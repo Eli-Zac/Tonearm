@@ -7989,14 +7989,36 @@ impl App {
         } else {
             self.clear_lyrics();
         }
+        self.search_lyrics(item, generation, 0);
+    }
+
+    /// Looks the song's lyrics up, for the `tries`th time after the first.
+    fn search_lyrics(&self, item: Item, generation: u64, tries: usize) {
         let client = self.client.clone();
         let video = innertube::wide_art(&item);
         let downloaded = item.video_id.as_deref().is_some_and(offline::is_downloaded);
         let job = move || {
             let found = find_lyrics(&client, &item);
             on_ui(move |app| {
+                if app.lyrics.borrow().generation != generation {
+                    return;
+                }
+                let again = lyrics::SEARCH_AGAIN.get(tries).filter(|_| app.lyrics_unsure() && found.is_none());
+                // What says they couldn't be loaded fades out first.
+                if tries > 0 && found.is_some() {
+                    app.lyrics_leave(generation);
+                }
                 app.show_lyrics(generation, found);
                 app.translate_lyrics();
+                if let Some(wait) = again {
+                    Timer::single_shot(Duration::from_secs(*wait), move || {
+                        on_ui(move |app| {
+                            if app.lyrics.borrow().generation == generation && app.ui.get_lyrics_state() == 5 {
+                                app.search_lyrics(item, generation, tries + 1);
+                            }
+                        })
+                    });
+                }
             });
         };
         // A video's lyrics can mean fetching it and its song whole to line
@@ -8083,6 +8105,13 @@ impl App {
         });
     }
 
+    /// Whether the search for the song's lyrics failed, rather than found
+    /// it has none.
+    fn lyrics_unsure(&self) -> bool {
+        let player = self.player.borrow();
+        player.queue.current().and_then(|item| item.video_id.as_deref()).is_some_and(lyrics::unsure)
+    }
+
     /// The lyrics' rows emptied, waiting for the song's.
     fn clear_lyrics(&self) {
         self.ui.set_lyrics(ModelRc::default());
@@ -8138,20 +8167,19 @@ impl App {
             return;
         }
         let Some(found) = found.filter(|l| !l.lines.is_empty()) else {
-            self.ui.set_lyrics_state(if online::now() { 3 } else { 4 });
+            self.ui.set_lyrics_state(if !online::now() { 4 } else if self.lyrics_unsure() { 5 } else { 3 });
             return;
         };
         state.found = Some(found.clone());
-        // As many characters as fit across the space the lyrics will have,
-        // less the side padding: about 13.5 px each at the synced size, 7 at
-        // the plain one.
+        // The space the lyrics will have, less the side padding.
         let room = (self.ui.get_lyrics_width() - 40.0).max(160.0);
-        let (columns, height) = if found.synced {
-            // Wide enough for the sung line, which is drawn larger.
-            let char_px = self.ui.get_lyrics_char_px() * self.ui.get_lyrics_grow();
-            ((room / char_px) as usize, 36.0)
+        // The sizes the window draws a line, and the smaller one under it, in;
+        // the sung line is drawn larger.
+        let (size, small, height) = if found.synced {
+            let font = self.ui.get_lyrics_font();
+            (font * self.ui.get_lyrics_grow(), font * 0.6, 36.0)
         } else {
-            ((room / 7.0) as usize, 24.0)
+            (16.0, 14.0, 24.0)
         };
         let rows = Rc::new(VecModel::<LyricRow>::default());
         let mut y = 0.0;
@@ -8192,7 +8220,7 @@ impl App {
                 }
             }
             let (start, end) = (line.start as i32, line.end as i32);
-            for (row, (text, syllables)) in wrap(line, columns).into_iter().enumerate() {
+            for (row, (text, syllables)) in wrap(line, room / size).into_iter().enumerate() {
                 state.rows.push((start, end, y, number));
                 y += height;
                 rows.push(LyricRow {
@@ -8219,9 +8247,7 @@ impl App {
                     syllables: line.background.clone(),
                     ..lyrics::Line::default()
                 };
-                // The smaller letters fit more to a row.
-                let wider = columns * 5 / 3;
-                for (text, syllables) in wrap(&backing, wider) {
+                for (text, syllables) in wrap(&backing, room / small) {
                     rows.push(LyricRow {
                         text: text.trim_end().into(),
                         syllables: syllable_data(&syllables),
@@ -8240,9 +8266,7 @@ impl App {
                     text: line.translation.clone(),
                     ..lyrics::Line::default()
                 };
-                // At 0.6 of the size, and never grown.
-                let wider = if found.synced { columns * 2 } else { columns };
-                for text in wrap(&translation, wider).into_iter().map(|(text, _)| text) {
+                for text in wrap(&translation, room / small).into_iter().map(|(text, _)| text) {
                     y += height * 0.6;
                     rows.push(LyricRow {
                         text: text.trim_end().into(),
@@ -9244,7 +9268,7 @@ impl App {
         }
         offline::connection_changed();
         self.friends_refresh();
-        if self.ui.get_lyrics_state() == 4 {
+        if self.ui.get_lyrics_state() >= 4 {
             self.lyrics.borrow_mut().generation = 0;
             self.load_lyrics();
         }
@@ -9647,73 +9671,80 @@ fn shuffled(songs: Vec<Item>) -> Vec<Item> {
     tonearm_core::queue::shuffled(songs)
 }
 
-/// Whether a character is drawn about twice as wide as a Latin letter, as
-/// Hangul, kana and CJK ideographs are.
-fn is_wide(c: char) -> bool {
+/// A mood or genre's cover: it has none of its own, only a colour, here
+/// darker towards the bottom right.
+fn mood_art(color: u32) -> Image {
+    const SIDE: u32 = 32;
+    let [_, r, g, b] = color.to_be_bytes();
+    let mut pixels = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(SIDE, SIDE);
+    for (at, pixel) in pixels.make_mut_slice().iter_mut().enumerate() {
+        let (x, y) = (at as u32 % SIDE, at as u32 / SIDE);
+        let light = 1.0 - 0.6 * (x + y) as f32 / (2 * SIDE - 2) as f32;
+        let [r, g, b] = [r, g, b].map(|part| (f32::from(part) * light) as u8);
+        *pixel = slint::Rgba8Pixel { r, g, b, a: 255 };
+    }
+    Image::from_rgba8(pixels)
+}
+
+/// Whether a character is of a script written without spaces, where a row may
+/// break between any two: kana and Han. Korean spaces its words.
+fn is_spaceless(c: char) -> bool {
     matches!(c as u32,
-        0x1100..=0x115F       // Hangul Jamo
-        | 0x2E80..=0x303E     // CJK radicals, punctuation
-        | 0x3041..=0x33FF     // kana, CJK compatibility
+        0x2E80..=0x33FF       // CJK radicals, punctuation, kana, compatibility
         | 0x3400..=0x4DBF     // CJK extension A
         | 0x4E00..=0x9FFF     // CJK ideographs
-        | 0xA960..=0xA97F     // Hangul Jamo extended A
-        | 0xAC00..=0xD7FF     // Hangul syllables, Jamo extended B
         | 0xF900..=0xFAFF     // CJK compatibility ideographs
         | 0xFE30..=0xFE4F     // CJK compatibility forms
-        | 0xFF00..=0xFF60     // full-width forms
-        | 0xFFE0..=0xFFE6
-        | 0x1F300..=0x1FAFF   // emoji
+        | 0xFF00..=0xFFE6     // full-width forms
         | 0x20000..=0x3FFFD)  // CJK extensions B on
 }
 
-/// How many columns a piece of text takes, counting wide characters twice.
-fn columns_of(text: &str) -> usize {
-    text.chars().map(|c| if is_wide(c) { 2 } else { 1 }).sum()
+/// Whether a row may break between two characters next to each other. Not
+/// before what closes the words it follows.
+fn breaks_between(before: char, after: char) -> bool {
+    is_spaceless(before) && is_spaceless(after) && !"、。，．・：；？！」』）】〉》〕ーぁぃぅぇぉっゃゅょァィゥェォッャュョ".contains(after)
 }
 
-/// Breaks a lyric line into rows of at most `columns` columns, counting
-/// wide characters twice. Breaks fall only between words, so a syllable
-/// sweep never splits a word; in Japanese and Chinese, written without
-/// spaces, a row may break between any two syllables.
-fn wrap(line: &lyrics::Line, columns: usize) -> Vec<(String, Vec<lyrics::Syllable>)> {
+/// Breaks a lyric line into rows no wider than `room`, in sizes of its font
+/// (see `blur::width`). Breaks fall only between words, so a syllable sweep
+/// never splits a word.
+fn wrap(line: &lyrics::Line, room: f32) -> Vec<(String, Vec<lyrics::Syllable>)> {
     let mut rows: Vec<(String, Vec<lyrics::Syllable>)> = vec![Default::default()];
+    let mut add = |text: &str, syllables: &mut Vec<lyrics::Syllable>| {
+        let row = rows.last().unwrap();
+        // The space after a row's last word isn't drawn.
+        if !row.0.is_empty() && blur::width(format!("{}{text}", row.0).trim_end()) > room {
+            rows.push(Default::default());
+        }
+        let row = rows.last_mut().unwrap();
+        row.0.push_str(text);
+        row.1.append(syllables);
+    };
     if line.syllables.is_empty() {
-        for word in line.text.split_whitespace() {
-            let row = rows.last_mut().unwrap();
-            if !row.0.is_empty() && columns_of(&row.0) + columns_of(word) + 1 > columns {
-                rows.push((word.to_string(), Vec::new()));
-            } else {
-                if !row.0.is_empty() {
-                    row.0.push(' ');
-                }
-                row.0.push_str(word);
+        let text = line.text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut start = 0;
+        let mut chars = text.char_indices().peekable();
+        while let Some((_, c)) = chars.next() {
+            let ends = match chars.peek() {
+                Some(&(_, next)) => c == ' ' || breaks_between(c, next),
+                None => true,
+            };
+            if ends {
+                let end = chars.peek().map_or(text.len(), |&(at, _)| at);
+                add(&text[start..end], &mut Vec::new());
+                start = end;
             }
         }
         return rows;
     }
     let mut word: Vec<lyrics::Syllable> = Vec::new();
-    let count = line.syllables.len();
     for (index, syllable) in line.syllables.iter().enumerate() {
         word.push(syllable.clone());
-        // Korean spaces its words, so only kana and Han break anywhere.
-        let spaceless = |c: char| is_wide(c) && !matches!(c as u32, 0x1100..=0x11FF | 0xA960..=0xA97F | 0xAC00..=0xD7FF);
-        let ends_wide = syllable.text.chars().last().is_some_and(spaceless)
-            && line.syllables.get(index + 1).is_some_and(|next| {
-                next.text.chars().next().is_some_and(spaceless)
-            });
-        if !syllable.text.ends_with(' ') && !ends_wide && index + 1 < count {
-            continue;
-        }
-        let length: usize = word.iter().map(|s| columns_of(&s.text)).sum();
-        if !rows.last().unwrap().0.is_empty()
-            && columns_of(&rows.last().unwrap().0) + length > columns
-        {
-            rows.push(Default::default());
-        }
-        let row = rows.last_mut().unwrap();
-        for s in word.drain(..) {
-            row.0.push_str(&s.text);
-            row.1.push(s);
+        let next = line.syllables.get(index + 1).map(|next| next.text.chars().next());
+        let between = |next: Option<char>| syllable.text.chars().last().zip(next).is_some_and(|(a, b)| breaks_between(a, b));
+        if syllable.text.ends_with(' ') || next.is_none_or(between) {
+            let text: String = word.iter().map(|s| s.text.as_str()).collect();
+            add(&text, &mut word);
         }
     }
     rows
@@ -11892,6 +11923,22 @@ mod tests {
     /// (`self.height / 4`), as on the phone, never a pill's. A clickable shape whose corners are half
     /// its height and that holds words fails here; an icon-only one (a
     /// round play button, a picture) says so with `// round` on its line.
+    #[test]
+    fn a_lyric_row_never_runs_past_its_room() {
+        let lyrics = |text: &str| tonearm_core::lyrics::Line { text: text.into(), ..Default::default() };
+        for (text, room) in [
+            ("My love is growing stronger, as you become a habit to me", 18.75),
+            ("I'm down on my knees, just please, don't make me stop now", 20.0),
+            ("あなたをあまりにも長く愛してきたので、今さらやめることなんてできない", 12.0),
+        ] {
+            let rows: Vec<String> = super::wrap(&lyrics(text), room).into_iter().map(|(row, _)| row).collect();
+            assert!(rows.len() > 1 && rows.iter().all(|row| crate::blur::width(row.trim_end()) <= room), "{rows:?}");
+            assert_eq!(rows.concat(), text);
+            assert!(!rows.iter().any(|row| row.starts_with('、')));
+        }
+        assert_eq!(super::wrap(&lyrics("Unbreakable"), 1.0).len(), 1);
+    }
+
     #[test]
     fn worded_buttons_are_not_pills() {
         let ui = include_str!("../ui/app.slint");

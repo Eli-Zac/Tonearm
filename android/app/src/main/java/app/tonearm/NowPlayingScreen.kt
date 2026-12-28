@@ -1,5 +1,7 @@
 package app.tonearm
 
+import uniffi.tonearm_android.lyricsSearchAgain
+import uniffi.tonearm_android.lyricsUnsure
 import uniffi.tonearm_android.playStatusBusy
 import uniffi.tonearm_android.playStatusParts
 import uniffi.tonearm_android.playStatusSame
@@ -131,8 +133,20 @@ fun NowPlayingScreen(
         val found = if (id == null) null else withContext(Dispatchers.IO) {
             runCatching { core.lyrics(id, title, artist, 0f) }.getOrNull()
         }
+        var found = search()
+        // A source that couldn't be reached may have them: asked again.
+        for (wait in lyricsSearchAgain()) {
+            if (found != null || id == null || !Connection.online || !lyricsUnsure(id)) break
+            value = LyricsState.Failed
+            delay(wait.toLong() * 1000)
+            found = search()
+        }
         shownLyricsFor = id
-        value = found?.let { LyricsState.Found(it) } ?: if (Connection.online) LyricsState.None else LyricsState.Offline
+        value = found?.let { LyricsState.Found(it) } ?: when {
+            !Connection.online -> LyricsState.Offline
+            id != null && lyricsUnsure(id) -> LyricsState.Failed
+            else -> LyricsState.None
+        }
         if (found != null && id != null) {
             withContext(Dispatchers.IO) { runCatching { core.translatedLyrics(id) }.getOrNull() }
                 ?.let { value = LyricsState.Found(it) }
@@ -518,6 +532,9 @@ private fun PlayerPage(
         val buttons = WindowInsets.tappableElement.only(WindowInsetsSides.Bottom)
         val buttonsHeight = buttons.asPaddingValues().calculateBottomPadding()
         val page = maxHeight - maxOf(bars.asPaddingValues().calculateBottomPadding(), buttonsHeight + PEEK)
+        // Sideways there is no room for it all: the page scrolls, lyrics too.
+        val low = page < 440.dp
+        val tall = maxOf(page, if (low) 520.dp else 0.dp)
         val end = if (buttonsHeight > 0.dp) {
             Modifier.windowInsetsPadding(buttons).fadeEdges(top = 0f, bottom = 1f - PEEK / 2 / (maxHeight - buttonsHeight))
         } else {

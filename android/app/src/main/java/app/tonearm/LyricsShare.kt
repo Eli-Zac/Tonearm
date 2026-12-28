@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
@@ -72,6 +73,8 @@ fun LyricsShareSheet(song: LyricsToShare, onToast: (String) -> Unit, onClose: ()
     val picture = rememberGraphicsLayer()
     var picked by remember(song) { mutableStateOf(LinesPicked(song.first.toUInt(), song.first.toUInt() + 1u)) }
     var sharing by remember(song) { mutableStateOf(false) }
+    // On its side the phone has room for less of each.
+    val low = LocalConfiguration.current.screenHeightDp < 480
     Column(
         Modifier.fillMaxWidth().clip(Tonearm.sheetShape).background(Tonearm.raised).navigationBarsPadding()
             .padding(top = 10.dp, bottom = 16.dp),
@@ -79,12 +82,12 @@ fun LyricsShareSheet(song: LyricsToShare, onToast: (String) -> Unit, onClose: ()
         GrabBar(Modifier.align(Alignment.CenterHorizontally))
         Title("Share lyrics", size = 20.sp, weight = FontWeight.Bold, modifier = Modifier.padding(start = 20.dp, top = 14.dp, bottom = 14.dp))
         Box(Modifier.align(Alignment.CenterHorizontally).clip(Tonearm.panelShape)) {
-            Picture(picture, shownHeight = 340.dp) {
+            Picture(picture, shownHeight = if (low) 120.dp else 340.dp) {
                 LyricsCard(song, song.lines.subList(picked.start.toInt(), picked.end.toInt()))
             }
         }
         val list = rememberLazyListState(initialFirstVisibleItemIndex = (song.first - 1).coerceAtLeast(0))
-        LazyColumn(Modifier.fillMaxWidth().padding(vertical = 14.dp).height(200.dp), state = list) {
+        LazyColumn(Modifier.fillMaxWidth().padding(vertical = 14.dp).height(if (low) 96.dp else 200.dp), state = list) {
             itemsIndexed(song.lines) { i, line ->
                 val on = i.toUInt() in picked.start until picked.end
                 Row(
@@ -118,7 +121,8 @@ fun LyricsShareSheet(song: LyricsToShare, onToast: (String) -> Unit, onClose: ()
 private fun save(context: Context, bitmap: Bitmap): File {
     val file = File(context.cacheDir, "share/lyrics.png")
     file.parentFile?.mkdirs()
-    file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    // False when it couldn't be written whole, as with a full storage.
+    check(file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) })
     return file
 }
 

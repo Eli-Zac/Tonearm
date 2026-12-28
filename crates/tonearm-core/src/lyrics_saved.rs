@@ -231,7 +231,7 @@ fn due(songs: &[(String, Note)], tried: &HashMap<String, u64>, target: &str, now
 /// A download's lyrics: those kept with it at once, else the sources', which
 /// are kept then. `seconds` is its length where the download doesn't know
 /// it. Blocks.
-pub(crate) fn fetch(client: &Client, video_id: &str, mut song: Song, seconds: f32) -> Option<Lyrics> {
+pub(crate) fn fetch(client: &Client, video_id: &str, mut song: Song, seconds: f32) -> Result<Option<Lyrics>, Failed> {
     let kept = read(video_id);
     match &kept {
         Some(Kept::Found { lyrics, translated }) => {
@@ -242,22 +242,21 @@ pub(crate) fn fetch(client: &Client, video_id: &str, mut song: Song, seconds: f3
             if lyrics::could_be_better(lyrics, song.video) {
                 want(video_id, true);
             }
-            return Some(lyrics.clone());
+            return Ok(Some(lyrics.clone()));
         }
-        Some(Kept::Nobody { at }) if !week_over(*at, now()) => return None,
+        Some(Kept::Nobody { at }) if !week_over(*at, now()) => return Ok(None),
         _ => {}
     }
     if song.seconds <= 0.0 {
         song.seconds = seconds;
     }
     let looked = lyrics::look_up(client, &song.query(video_id));
-    let found = looked.clone().ok().flatten();
-    if let Some(new) = settle(kept.as_ref(), looked, song.video, now()) {
+    if let Some(new) = settle(kept.as_ref(), looked.clone(), song.video, now()) {
         write(video_id, &new);
         // Its translation is kept too.
         want(video_id, false);
     }
-    found
+    looked
 }
 
 /// Whether better lyrics than those last read were kept for a song. True

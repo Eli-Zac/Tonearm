@@ -78,6 +78,7 @@ sealed interface LyricsState {
     data object Loading : LyricsState
     data object None : LyricsState
     data object Offline : LyricsState
+    data object Failed : LyricsState
     data class Found(val lyrics: Lyrics) : LyricsState
 }
 

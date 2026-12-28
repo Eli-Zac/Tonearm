@@ -16,12 +16,8 @@ impl Pool {
             std::thread::Builder::new()
                 .name(format!("{name}{i}"))
                 .stack_size(1024 * 1024)
-                .spawn(move || loop {
-                    let job = rx.lock().unwrap().recv();
-                    match job {
-                        Ok(job) => job(),
-                        Err(_) => return,
-                    }
+                .spawn(move || while let Some(job) = next(&shared) {
+                    job();
                 })
                 .expect("cannot start a worker thread");
         }
@@ -29,6 +25,61 @@ impl Pool {
     }
 
     pub fn run(&self, job: impl FnOnce() + Send + 'static) {
-        let _ = self.0.send(Box::new(job));
+        self.run_in(0, job);
+    }
+
+    /// Runs `job` before any of a lower group, and after its own group's.
+    pub fn run_in(&self, group: u64, job: impl FnOnce() + Send + 'static) {
+        self.0 .0.lock().unwrap().groups.entry(group).or_default().push_back(Box::new(job));
+        self.0 .1.notify_one();
+    }
+}
+
+impl Drop for Pool {
+    fn drop(&mut self) {
+        self.0 .0.lock().unwrap().closed = true;
+        self.0 .1.notify_all();
+    }
+}
+
+/// The next job, waiting for one. None once the pool is gone and all are done.
+fn next((waiting, came): &(Mutex<Waiting>, Condvar)) -> Option<Job> {
+    let mut waiting = waiting.lock().unwrap();
+    loop {
+        if let Some(mut group) = waiting.groups.last_entry() {
+            let job = group.get_mut().pop_front();
+            if group.get().is_empty() {
+                group.remove();
+            }
+            return job;
+        }
+        if waiting.closed {
+            return None;
+        }
+        waiting = came.wait(waiting).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Pool;
+    use std::sync::mpsc::channel;
+
+    #[test]
+    fn the_newest_group_goes_first_and_each_in_its_order() {
+        let pool = Pool::new("test", 1);
+        let ((started, starts), (go, waits), (done, order)) = (channel(), channel::<()>(), channel());
+        pool.run(move || {
+            started.send(()).unwrap();
+            waits.recv().unwrap();
+        });
+        starts.recv().unwrap();
+        for (group, n) in [(1, 10), (1, 11), (2, 20), (2, 21)] {
+            let done = done.clone();
+            pool.run_in(group, move || done.send(n).unwrap());
+        }
+        go.send(()).unwrap();
+        drop((pool, done));
+        assert_eq!(order.iter().collect::<Vec<_>>(), [20, 21, 10, 11]);
     }
 }

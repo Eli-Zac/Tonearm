@@ -14380,7 +14380,7 @@ export component AppWindow inherits Window {
         member-drag.cancel();
     }
 
-    // lyrics: state 0 none, 1 loading, 2 ready, 3 not found
+    // lyrics: state 0 none, 1 loading, 2 ready, 3 not found, 4 offline, 5 failed
     in property <[LyricRow]> lyrics;
     in property <int> lyrics-state;
     // The last song's lyrics fading out, before the next song's fade in
@@ -15520,9 +15520,6 @@ export component AppWindow inherits Window {
         font-family: "Figtree";
         font-weight: 700;
     }
-    // About how wide a character of synced lyrics is, for Rust to break
-    // lines to fit `lyrics-width`.
-    out property <float> lyrics-char-px: lyrics-wide ? 18 : 13.5;
     // How far the lyrics have scrolled to keep the sung line in view. Each
     // row follows it on its own, a little later the further down it is, so
     // the lines ripple up.
@@ -22677,7 +22674,7 @@ export component AppWindow inherits Window {
                 padding-right: 20px;
                 Text {
                     min-height: root.lyrics-row;
-                    text: root.lyrics-state == 4 ? "You're offline. Lyrics show once you're back." : root.lyrics-state == 3 ? "No lyrics for this track" : "Play a song to see its lyrics";
+                    text: root.lyrics-state == 5 ? "Couldn't load the lyrics" : root.lyrics-state == 4 ? "You're offline. Lyrics show once you're back." : root.lyrics-state == 3 ? "No lyrics for this track" : "Play a song to see its lyrics";
                     color: Theme.dim;
                     opacity: LyricsIn.come(root.lyrics-in, 0);
                     font-size: root.lyrics-font * 0.9;
@@ -26808,8 +26805,8 @@ export component MiniWindow inherits Window {
     // How far through a long wait between lines, below 0 outside one.
     in property <float> lyrics-gap: -1;
     property <length> lyrics-font: 13px;
-    // Characters to a row, as wide as the main window's lyrics take them.
-    out property <int> lyrics-columns: floor(root.side-width / (root.lyrics-font * 0.5625));
+    // The width of a row, in sizes of the font.
+    out property <float> lyrics-room: root.side-width / root.lyrics-font;
     // The song's colours, as behind the player bar.
     in property <image> backdrop;
     in property <bool> dj-picking;

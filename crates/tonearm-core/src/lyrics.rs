@@ -20,6 +20,7 @@ use crate::kept::Kept;
 use serde_json::Value;
 use std::cell::Cell;
 use std::cmp::Reverse;
+use std::collections::BTreeSet;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
@@ -143,11 +144,37 @@ fn find(client: &Client, q: &Query, on_show: bool) -> Option<Lyrics> {
     if !on_show && crate::lyrics_saved::take_better(q.video_id) {
         FOUND.forget(q.video_id);
     }
-    FOUND.get_or(q.video_id, || match crate::offline::lyrics_song(q.video_id) {
-        Some(song) => crate::lyrics_saved::fetch(client, q.video_id, song, q.seconds),
-        None => look_up(client, q).ok().flatten(),
+    FOUND.get_or(q.video_id, || {
+        let looked = match crate::offline::lyrics_song(q.video_id) {
+            Some(song) => crate::lyrics_saved::fetch(client, q.video_id, song, q.seconds),
+            None => look_up(client, q),
+        };
+        note(q.video_id, &looked);
+        looked.ok().flatten()
     })
 }
+
+/// Songs whose lyrics weren't found because a source couldn't be reached.
+static UNSURE: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+fn note(video_id: &str, looked: &Result<Option<Lyrics>, Failed>) {
+    let mut unsure = UNSURE.lock().unwrap_or_else(PoisonError::into_inner);
+    if looked.is_err() {
+        unsure.insert(video_id.to_string());
+    } else {
+        unsure.remove(video_id);
+    }
+}
+
+/// Whether the last search for a song's lyrics couldn't ask every source, so
+/// finding none doesn't mean it has none.
+pub fn unsure(video_id: &str) -> bool {
+    UNSURE.lock().unwrap_or_else(PoisonError::into_inner).contains(video_id)
+}
+
+/// The seconds to wait before each new search for the lyrics of an `unsure`
+/// song on show.
+pub const SEARCH_AGAIN: [u64; 3] = [5, 20, 60];
 
 /// Gets the song up next's lyrics, and their translation where Settings ask
 /// for one, so both are there when it starts. Blocks.
@@ -1012,6 +1039,14 @@ fn lengthen_clipped_ends(lines: &mut [Line]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_search_is_not_a_song_without_lyrics() {
+        note("unsure-test", &Err(Failed));
+        assert!(unsure("unsure-test"));
+        note("unsure-test", &Ok(None));
+        assert!(!unsure("unsure-test"));
+    }
 
     #[test]
     fn a_long_wait_gets_the_interlude_dots() {

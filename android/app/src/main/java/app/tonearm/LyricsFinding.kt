@@ -182,7 +182,11 @@ fun LyricsSwap(
                     LyricsFinding(arrival, state is LyricsState.Found, cover, seen, place)
                 }
                 else -> Text(
-                    if (shown == LyricsState.Offline) "You're offline. Lyrics show once you're back online." else "No lyrics for this track",
+                    when (shown) {
+                        LyricsState.Offline -> "You're offline. Lyrics show once you're back online."
+                        LyricsState.Failed -> "Couldn't load the lyrics"
+                        else -> "No lyrics for this track"
+                    },
                     style = lyricStyle(font * 0.9f, 0, Tonearm.dim),
                     modifier = place.arriving { arrival.come { 0.dp } },
                 )

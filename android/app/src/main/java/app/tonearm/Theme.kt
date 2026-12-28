@@ -113,6 +113,26 @@ fun ArtGlyph(glyph: String, box: Dp, modifier: Modifier = Modifier, tone: IconTo
     Glyph(glyph, box * 0.4f, modifier, tone.color, filled, null)
 }
 
+/** What a screen reader says for the icons that stand alone as buttons.
+ *  Null for the rest, which have words beside them. */
+private fun spoken(glyph: String): String? = when (glyph) {
+    Icons.back, Icons.left -> "Back"
+    Icons.close -> "Close"
+    Icons.dots -> "More"
+    Icons.play -> "Play"
+    Icons.pause -> "Pause"
+    Icons.rewind -> "Previous"
+    Icons.fastForward -> "Next"
+    Icons.shuffle -> "Shuffle"
+    Icons.sparkle -> "Smart shuffle"
+    Icons.repeat -> "Repeat"
+    Icons.repeatOne -> "Repeat one"
+    Icons.moon -> "Sleep timer"
+    Icons.lyrics -> "Lyrics"
+    Icons.queue -> "Queue"
+    else -> null
+}
+
 @Composable
 private fun Glyph(glyph: String, size: Dp, modifier: Modifier, color: Color, filled: Boolean, shadow: Shadow?) {
     val sp = with(LocalDensity.current) { size.toSp() }

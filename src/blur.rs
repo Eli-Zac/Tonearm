@@ -3,7 +3,8 @@
 //! where its own text would be.
 
 use slint::{Rgba8Pixel, SharedPixelBuffer};
-use std::sync::OnceLock;
+use std::collections::BTreeMap;
+use std::sync::{Mutex, OnceLock};
 use swash::scale::{Render, ScaleContext, Source};
 use swash::shape::ShapeContext;
 use swash::zeno::Format;
@@ -61,6 +62,23 @@ fn runs<'a>(text: &'a str, fonts: &[FontRef]) -> Vec<(usize, &'a str)> {
     runs.push((current.unwrap_or(0), &text[start..]));
     runs.retain(|(_, run)| !run.is_empty());
     runs
+}
+
+/// How wide `text` is drawn in bold, in sizes of its font: each letter's own
+/// width, without the hair's breadth kerning takes off some pairs.
+pub fn width(text: &str) -> f32 {
+    static LETTERS: Mutex<BTreeMap<char, f32>> = Mutex::new(BTreeMap::new());
+    let mut letters = LETTERS.lock().unwrap_or_else(|e| e.into_inner());
+    text.chars().map(|c| *letters.entry(c).or_insert_with(|| letter_width(c))).sum()
+}
+
+fn letter_width(c: char) -> f32 {
+    let found = fonts().iter().filter_map(|data| FontRef::from_index(data, 0)).find_map(|font| {
+        let id = font.charmap().map(c);
+        let bold = font.variations().normalized_coords([("wght", 700.0f32)]).collect::<Vec<_>>();
+        (id != 0).then(|| font.glyph_metrics(&bold).scale(1.0).advance_width(id))
+    });
+    found.unwrap_or(1.0)
 }
 
 /// Draws `text` white on clear at `px` physical pixels in bold, blurred by
