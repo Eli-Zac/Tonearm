@@ -105,6 +105,14 @@ pub fn freshen(item: &Item, header: &Header) -> Option<Item> {
             fresh.subtitle = item.subtitle.replacen(old, new, 1);
         }
     }
+    // An artist's page lists their albums by the year alone.
+    if matches!(header.kind, PageKind::Album | PageKind::Single)
+        && !header.label.is_empty()
+        && !header.byline.is_empty()
+        && !item.subtitle.contains(&header.byline)
+    {
+        fresh.subtitle = format!("{} • {}", header.label, header.byline);
+    }
     (fresh.title != item.title || fresh.thumb != item.thumb || fresh.subtitle != item.subtitle).then_some(fresh)
 }
 

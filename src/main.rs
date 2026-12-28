@@ -4432,9 +4432,14 @@ impl App {
     /// An album, artist or playlist page came in: what the history and Quick
     /// access kept of it takes its name, cover and song count as they are now.
     fn freshen_kept(&self, header: &innertube::model::Header) {
-        let Some(Route::Browse { id, params: None }) = self.history.borrow().last().cloned() else {
+        let Some(Route::Browse { id, params }) = self.history.borrow().last().cloned() else {
             return;
         };
+        // An artist's page links to their albums with params, and it is the
+        // same page.
+        if params.is_some() && !id.starts_with("MPREb") {
+            return;
+        }
         let text = {
             let mut taste = self.taste.borrow_mut();
             taste.freshen(&id, header).then(|| taste.serialize())

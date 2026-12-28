@@ -672,7 +672,7 @@ impl Tonearm {
         // What Quick access and the history kept of this page takes its
         // name, cover and song count as they are now. Home reads Quick
         // access again when it is shown.
-        if let Some(header) = page.header.as_ref().filter(|_| params.is_none()) {
+        if let Some(header) = page.header.as_ref().filter(|_| params.is_none() || id.starts_with("MPREb")) {
             tonearm_core::quick_access::note_page(header, &id);
             let text = {
                 let mut taste = self.taste.lock().unwrap();

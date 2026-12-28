@@ -64,6 +64,9 @@ fn with_cover(mut item: Item) -> Item {
             };
         }
     }
+    if item.kind == Kind::Album {
+        item.subtitle = crate::innertube::labelled_subtitle(&item);
+    }
     item
 }
 
@@ -82,6 +85,8 @@ pub fn artist_of(item: &Item) -> String {
         .map(str::trim)
         .find(|p| {
             !p.is_empty()
+                // An artist's page lists their albums by the year alone.
+                && !(item.kind == Kind::Album && p.len() == 4 && p.chars().all(|c| c.is_ascii_digit()))
                 && !LABELS.contains(p)
                 && !COUNTS.iter().any(|c| p.ends_with(c))
                 && !(p.contains(':') && p.chars().all(|c| c.is_ascii_digit() || c == ':'))
@@ -729,6 +734,18 @@ mod tests {
     #[test]
     fn artist_skips_labels_and_counts() {
         assert_eq!(artist_of(&song("a", "One", "Daft Punk")), "Daft Punk");
+    }
+
+    #[test]
+    fn an_album_listed_by_its_year_takes_its_artist_from_its_page() {
+        use crate::innertube::model::{Header, PageKind};
+        let mut history = History::default();
+        history.record(&Item { subtitle: "2025".into(), ..album("MPREa") }, 0.5);
+        assert!(history.top_artists(5).is_empty());
+        assert_eq!(history.recent(false, 5)[0].subtitle, "Album • 2025");
+        let header = Header { kind: PageKind::Album, label: "Album".into(), byline: "Wisp".into(), ..Header::default() };
+        assert!(history.freshen("MPREa", &header));
+        assert_eq!(history.recent(false, 5)[0].subtitle, "Album • Wisp");
     }
 
     #[test]
