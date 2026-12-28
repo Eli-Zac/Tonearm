@@ -85,6 +85,8 @@ pub struct Status {
     /// Not looked up yet.
     pub waiting: usize,
     pub scanning: bool,
+    /// The folder couldn't be read, its drive unplugged say.
+    pub missing: bool,
     /// While the folder is read: files looked at so far, of how many.
     pub reading: Option<(usize, usize)>,
     /// While matching: about how long is left, in seconds, once known.
@@ -108,11 +110,12 @@ impl Status {
 /// How the scan under way is going, for `status`.
 #[derive(Default)]
 struct Progress {
+    missing: bool,
     reading: Option<(usize, usize)>,
     seconds_left: Option<u64>,
 }
 
-static PROGRESS: Mutex<Progress> = Mutex::new(Progress { reading: None, seconds_left: None });
+static PROGRESS: Mutex<Progress> = Mutex::new(Progress { missing: false, reading: None, seconds_left: None });
 
 /// How the matcher judges files. Raised when it changes, so files it
 /// missed before are looked up again once.
@@ -260,7 +263,18 @@ pub fn file_for(video_id: &str) -> Option<PathBuf> {
     if video_id.is_empty() {
         return None;
     }
-    with(|l| l.by_song.get(video_id).map(|&i| l.files[i].path.clone())).filter(|p| p.is_file())
+    with(|l| l.by_song.get(video_id).map(|&i| l.files[i].path.clone())).filter(|p| !BROKEN.lock().unwrap().contains(p) && p.is_file())
+}
+
+/// Files that wouldn't play, streamed instead until Tonearm restarts.
+static BROKEN: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// The song's file wouldn't play: it streams from now on. False when no
+/// file was playing for it.
+pub fn pass_over(video_id: &str) -> bool {
+    let Some(path) = file_for(video_id) else { return false };
+    BROKEN.lock().unwrap().push(path);
+    true
 }
 
 /// Every matched song and its file's format, for the home network share.
@@ -274,9 +288,9 @@ pub fn format_for(video_id: &str) -> Option<String> {
 }
 
 pub fn status() -> Status {
-    let (reading, seconds_left) = {
+    let (missing, reading, seconds_left) = {
         let progress = PROGRESS.lock().unwrap();
-        (progress.reading, progress.seconds_left)
+        (progress.missing, progress.reading, progress.seconds_left)
     };
     let scanning = SCANNING.load(Ordering::SeqCst);
     with(|l| {
@@ -289,6 +303,7 @@ pub fn status() -> Status {
             unmatched: l.files.len() - matched - waiting,
             waiting,
             scanning,
+            missing,
             reading: reading.filter(|_| scanning),
             seconds_left: seconds_left.filter(|_| scanning),
         }
@@ -332,7 +347,10 @@ pub fn scan(client: &Client, retry: bool, progress: impl Fn(&Status)) {
 
     // What's in the folder now.
     let mut paths = Vec::new();
-    walk(&folder, &mut paths);
+    let mut unread = Vec::new();
+    walk(&folder, &mut paths, &mut unread);
+    let missing = unread.contains(&folder);
+    PROGRESS.lock().unwrap().missing = missing;
     let total = paths.len();
     PROGRESS.lock().unwrap().reading = Some((0, total));
     progress(&status());
@@ -344,7 +362,8 @@ pub fn scan(client: &Client, retry: bool, progress: impl Fn(&Status)) {
         if STOP.load(Ordering::SeqCst) {
             break;
         }
-        let (size, modified) = stamp(path);
+        // Gone since the folder was listed: what's known of it stays.
+        let Some((size, modified)) = stamp(path) else { continue };
         let known = with(|l| l.files.iter().position(|f| &f.path == path).map(|at| (at, l.files[at].size == size && l.files[at].modified == modified)));
         match known {
             Some((at, true)) => with(|l| {
@@ -387,12 +406,13 @@ pub fn scan(client: &Client, retry: bool, progress: impl Fn(&Status)) {
             progress(&status());
         }
     }
-    // Files gone from the folder go from the library.
+    // Files gone from the folder go from the library, but not those in a
+    // folder that couldn't be read: its drive may be back next time.
     if !STOP.load(Ordering::SeqCst) {
         let seen: std::collections::HashSet<&PathBuf> = paths.iter().collect();
         with(|l| {
             if same_folder(l) {
-                l.files.retain(|f| seen.contains(&f.path));
+                l.files.retain(|f| seen.contains(&f.path) || unread.iter().any(|dir| f.path.starts_with(dir)));
                 l.index();
                 save(l);
             }
@@ -446,21 +466,25 @@ pub fn scan(client: &Client, retry: bool, progress: impl Fn(&Status)) {
         progress(&status());
     }
     with(|l| save(l));
-    *PROGRESS.lock().unwrap() = Progress::default();
+    *PROGRESS.lock().unwrap() = Progress { missing, ..Progress::default() };
     SCANNING.store(false, Ordering::SeqCst);
     progress(&status());
 }
 
 /// Every audio file under `dir`, by extension, deepest folders included.
-fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
+/// The folders that couldn't be read go in `unread`.
+fn walk(dir: &Path, out: &mut Vec<PathBuf>, unread: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        unread.push(dir.to_path_buf());
+        return;
+    };
     let mut entries: Vec<_> = entries.flatten().collect();
     entries.sort_by_key(|e| e.file_name());
     for entry in entries {
         let path = entry.path();
         let Ok(kind) = entry.file_type() else { continue };
         if kind.is_dir() {
-            walk(&path, out);
+            walk(&path, out, unread);
         } else if path.extension().and_then(|e| e.to_str()).is_some_and(|e| EXTENSIONS.contains(&e.to_ascii_lowercase().as_str())) {
             out.push(path);
         }
@@ -468,10 +492,10 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 /// A file's size and last change, in Unix seconds, to tell when it changed.
-fn stamp(path: &Path) -> (u64, u64) {
-    let Ok(meta) = std::fs::metadata(path) else { return (0, 0) };
+fn stamp(path: &Path) -> Option<(u64, u64)> {
+    let meta = std::fs::metadata(path).ok()?;
     let modified = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
-    (meta.len(), modified)
+    Some((meta.len(), modified))
 }
 
 /// A file's tags and format. None when it isn't lossless audio symphonia
@@ -573,6 +597,19 @@ mod tests {
         assert_eq!(f.format_text(), "ALAC 16-bit 44.1 kHz");
         let f = File { codec: "WAV".into(), bits: 0, rate: 48_000, ..File::default() };
         assert_eq!(f.format_text(), "WAV 48 kHz");
+    }
+
+    #[test]
+    fn a_folder_that_cant_be_read_is_told_from_an_empty_one() {
+        let dir = std::env::temp_dir().join(format!("tonearm-lossless-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("empty")).unwrap();
+        std::fs::write(dir.join("a.flac"), "x").unwrap();
+        let (mut files, mut unread) = (Vec::new(), Vec::new());
+        walk(&dir, &mut files, &mut unread);
+        assert_eq!((files.len(), unread.len()), (1, 0));
+        std::fs::remove_dir_all(&dir).unwrap();
+        walk(&dir, &mut files, &mut unread);
+        assert_eq!(unread, [dir]);
     }
 
     #[test]

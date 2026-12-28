@@ -182,7 +182,7 @@ pub fn file_here(video_id: &str) -> Option<PathBuf> {
         return Some(path);
     }
     if is_downloaded(video_id) {
-        if let Some(path) = download_file(video_id).filter(|p| p.is_file()) {
+        if let Some(path) = download_file(video_id).filter(|p| p.is_file() && !broken().contains(p)) {
             return Some(path);
         }
     }
@@ -202,7 +202,7 @@ fn touch(path: &PathBuf) {
 /// a play.
 pub fn saved_file(video_id: &str) -> Option<PathBuf> {
     download_file(video_id)
-        .filter(|p| is_downloaded(video_id) && p.is_file())
+        .filter(|p| is_downloaded(video_id) && p.is_file() && !broken().contains(p))
         .or_else(|| cache_file(video_id).filter(|p| p.is_file()))
 }
 
@@ -443,11 +443,20 @@ pub fn has_local(video_id: &str) -> bool {
 }
 
 /// Throws away a cached file that would not play, so the next play
-/// streams it again instead of failing the same way. Downloads are kept.
+/// streams it again instead of failing the same way. A download is kept,
+/// but passed over until the app starts again.
 pub fn discard_broken(path: &std::path::Path) {
     if cache_dir().is_some_and(|dir| path.starts_with(dir)) {
         let _ = std::fs::remove_file(path);
+    } else if downloads_dir().is_some_and(|dir| path.starts_with(dir)) {
+        broken().insert(path.to_path_buf());
     }
+}
+
+/// The downloads found not to play.
+fn broken() -> std::sync::MutexGuard<'static, HashSet<PathBuf>> {
+    static BROKEN: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+    BROKEN.get_or_init(Mutex::default).lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Files in a folder with their size and last play, oldest first.
@@ -569,12 +578,8 @@ fn kind_from(name: &str) -> Kind {
 }
 
 fn load_index(state: &mut State) {
-    let Some(text) = index_file().and_then(|p| std::fs::read_to_string(p).ok()) else {
-        return;
-    };
-    let Ok(v) = serde_json::from_str::<Value>(&text) else {
-        return;
-    };
+    let Some(file) = index_file() else { return };
+    let Some((v, damaged)) = read_index(&file) else { return };
     let s = |e: &Value, k: &str| e.get(k).and_then(Value::as_str).map(str::to_string);
     for e in v["songs"].as_array().into_iter().flatten() {
         let Some(id) = s(e, "video") else { continue };
@@ -608,6 +613,47 @@ fn load_index(state: &mut State) {
             },
         );
     }
+    if damaged {
+        return;
+    }
+    let before = file.with_extension("last.json");
+    let listed = listed_in(&before);
+    if listed.is_none() {
+        // From a version that kept no copy.
+        let _ = std::fs::copy(&file, &before);
+    }
+    if let Some(folder) = file.parent() {
+        sweep(folder, |id| listed.as_ref().is_some_and(|l| l.contains(id)) && !state.downloads.contains_key(id));
+    }
+}
+
+/// The songs an index lists; None when it can't be read.
+fn listed_in(index: &std::path::Path) -> Option<HashSet<String>> {
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(index).ok()?).ok()?;
+    Some(v["songs"].as_array()?.iter().filter_map(|e| e["video"].as_str().map(str::to_string)).collect())
+}
+
+/// The index, or if it is damaged the one before it (then true).
+fn read_index(file: &std::path::Path) -> Option<(Value, bool)> {
+    let read = |file: &std::path::Path| serde_json::from_str::<Value>(&std::fs::read_to_string(file).ok()?).ok();
+    match read(file) {
+        Some(v) => Some((v, false)),
+        None => read(&file.with_extension("last.json")).map(|v| (v, true)),
+    }
+}
+
+/// Deletes the songs in `folder` no longer downloaded: the app closed while
+/// Undo could still bring them back. `removed` says which: only those the
+/// index before listed, as one lost and begun anew names none of the songs
+/// still here. Not a file just written, which may be on its way into it.
+fn sweep(folder: &std::path::Path, removed: impl Fn(&str) -> bool) {
+    for (path, _, written) in listing(Some(folder.to_path_buf()), AUDIO) {
+        let id = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+        let old = written.elapsed().is_ok_and(|age| age > std::time::Duration::from_secs(600));
+        if old && safe(id) && removed(id) {
+            delete_files(folder, id);
+        }
+    }
 }
 
 fn save_index(state: &State) {
@@ -637,6 +683,10 @@ fn save_index(state: &State) {
         })
         .collect();
     if let Some(path) = index_file() {
+        // The one before is kept, whole, in case this one gets damaged.
+        if read_index(&path).is_some_and(|(_, damaged)| !damaged) {
+            let _ = std::fs::copy(&path, path.with_extension("last.json"));
+        }
         let _ = write_atomic(&path, json!({ "songs": songs }).to_string().as_bytes());
     }
 }
@@ -1036,6 +1086,48 @@ mod tests {
         let left: Vec<_> = std::fs::read_dir(&folder).unwrap().flatten().map(|e| e.file_name()).collect();
         std::fs::remove_dir_all(&folder).unwrap();
         assert_eq!(left, ["stays.lyrics"], "and no .part of a file written whole");
+    }
+
+    #[test]
+    fn a_damaged_index_falls_back_to_the_one_before() {
+        let folder = std::env::temp_dir().join(format!("tonearm-index-{}", std::process::id()));
+        let file = folder.join("index.json");
+        write_atomic(&file, br#"{"songs":[2]}"#).unwrap();
+        write_atomic(&folder.join("index.last.json"), br#"{"songs":[1]}"#).unwrap();
+        assert_eq!(read_index(&file), Some((json!({ "songs": [2] }), false)));
+        std::fs::write(&file, [0; 90]).unwrap();
+        assert_eq!(read_index(&file), Some((json!({ "songs": [1] }), true)));
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(read_index(&file), None);
+    }
+
+    #[test]
+    fn a_removed_downloads_cover_comes_from_the_web() {
+        let web = |thumb: &str| gone_cover(thumb);
+        assert_eq!(web("file:/gone/downloads/dQw4w9WgXcQ.jpg").as_deref(), Some("https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg"));
+        assert_eq!(web("file:/gone/covers/mix-1.jpg"), None);
+        assert_eq!(web("https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg"), None);
+    }
+
+    #[test]
+    fn songs_removed_as_the_app_closed_go_at_the_next_start() {
+        let folder = std::env::temp_dir().join(format!("tonearm-sweep-{}", std::process::id()));
+        let old = SystemTime::now() - std::time::Duration::from_secs(3600);
+        for name in ["kept.m4a", "gone.m4a", "gone.jpg", "new.m4a", "unlisted.m4a", "index.json"] {
+            write_atomic(&folder.join(name), b"x").unwrap();
+            if name != "new.m4a" {
+                std::fs::File::options().write(true).open(folder.join(name)).unwrap().set_modified(old).unwrap();
+            }
+        }
+        // Both files listed once; "unlisted" only in an index that was lost.
+        write_atomic(&folder.join("index.last.json"), br#"{"songs":[{"video":"gone"},{"video":"kept"},{"video":"new"}]}"#).unwrap();
+        let listed = listed_in(&folder.join("index.last.json")).unwrap();
+        sweep(&folder, |id| listed.contains(id) && id != "kept");
+        std::fs::remove_file(folder.join("index.last.json")).unwrap();
+        let mut left: Vec<_> = std::fs::read_dir(&folder).unwrap().flatten().map(|e| e.file_name()).collect();
+        left.sort();
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(left, ["index.json", "kept.m4a", "new.m4a", "unlisted.m4a"]);
     }
 
     #[test]

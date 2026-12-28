@@ -4886,7 +4886,9 @@ impl App {
     /// it stopped. Links can go stale or be refused once. Returns whether
     /// it is trying again.
     fn retry_stream(self: &Rc<Self>, message: &str) -> bool {
-        if !message.starts_with(audio::STREAM_FAILED) {
+        // A file that won't play is streamed instead.
+        let from_file = || self.player.borrow().queue.current().and_then(|i| i.video_id.clone()).is_some_and(|id| offline::file_here(&id).is_some());
+        if !message.starts_with(audio::STREAM_FAILED) && !from_file() {
             return false;
         }
         self.pick_up(self.audio.status.position_ms.load(Ordering::SeqCst))
@@ -4912,8 +4914,10 @@ impl App {
         if let Some(resolver) = &self.resolver {
             resolver.forget(&id);
         }
-        // A cached copy that ran out is cut short: the next play streams.
-        if let Some(path) = tonearm_core::offline::saved_file(&id) {
+        // A file that ran out is cut short: the next play streams.
+        if tonearm_core::local_library::pass_over(&id) {
+            // Yours, so it stays.
+        } else if let Some(path) = tonearm_core::offline::saved_file(&id) {
             tonearm_core::offline::discard_broken(&path);
         }
         self.player.borrow_mut().resume_at = Some((id, position));

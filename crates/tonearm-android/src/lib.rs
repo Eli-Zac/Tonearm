@@ -377,6 +377,24 @@ pub(crate) struct PreviewMix {
 const LIKED_WAIT: Duration = Duration::from_millis(1500);
 const OWN_SESSION: &str = "session-own";
 
+/// The web's copy of a cover that went with its removed download.
+#[uniffi::export]
+pub fn gone_cover(thumb: String) -> Option<String> {
+    tonearm_core::offline::gone_cover(&thumb)
+}
+
+/// Whether the last search for a song's lyrics couldn't ask every source.
+#[uniffi::export]
+pub fn lyrics_unsure(video_id: String) -> bool {
+    tonearm_core::lyrics::unsure(&video_id)
+}
+
+/// The seconds to wait before each new search for such a song's lyrics.
+#[uniffi::export]
+pub fn lyrics_search_again() -> Vec<u32> {
+    tonearm_core::lyrics::SEARCH_AGAIN.iter().map(|s| *s as u32).collect()
+}
+
 #[uniffi::export]
 impl Tonearm {
     /// Starts the core, keeping its settings and data under `home`: the
@@ -2174,6 +2192,11 @@ fn watch(tonearm: Weak<Tonearm>) {
                             std::thread::spawn(move || {
                                 let _ = worker.play_current();
                             });
+                        } else if offline::is_downloaded(&song.video_id) {
+                            // A download that won't play is streamed instead.
+                            let worker = tonearm.clone();
+                            let at = status.position_ms.load(Ordering::SeqCst);
+                            std::thread::spawn(move || worker.pick_up(at));
                         }
                     }
                     _ => {}

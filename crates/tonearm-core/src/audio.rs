@@ -1251,10 +1251,11 @@ fn open_track_with(input: Input, rate: u32, rescues: u32) -> Result<crate::decod
                 track.sing_along(VoiceDown::new(crate::offline::song_of(&path), Box::new(move || open_saved(&again, 0))));
                 track
             });
-            if opened.is_err() {
+            // As a failed stream, so the song is picked up again, from YouTube.
+            opened.map_err(|e| {
                 crate::offline::discard_broken(&path);
-            }
-            opened
+                format!("{STREAM_FAILED}: {e}")
+            })
         }
     }
 }

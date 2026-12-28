@@ -122,6 +122,10 @@ fn status_text(s: &Status) -> String {
         Some((done, of)) => return format!("Reading your files: {} of {}", n(done), n(of)),
         None => {}
     }
+    if s.missing && !s.scanning {
+        let kept = if s.matched > 0 { ". Its matches are kept" } else { "" };
+        return format!("This folder can't be found{kept}. Connect its drive, then scan again");
+    }
     if s.files == 0 {
         return if s.scanning { "Looking for files…".into() } else { "No FLAC, ALAC, WAV or AIFF files in this folder".into() };
     }
