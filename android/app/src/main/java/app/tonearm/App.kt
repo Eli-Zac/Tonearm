@@ -1124,7 +1124,12 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
             saveShown?.let { item ->
                 SaveToSheet(
                     item, core,
-                    onNew = {
+                    onNew = new@{
+                        // Said before the name is typed, not after.
+                        if (!core.signedIn()) {
+                            toast = "Sign in to YouTube Music in Settings to make a playlist"
+                            return@new
+                        }
                         SaveTo.open = null
                         saveIntoNew = item
                         namingCollab = false
@@ -1378,7 +1383,7 @@ fun TabHeading(title: String, leading: (@Composable () -> Unit)? = null, trailin
         // Smaller where a button beside it, or a large text size, leaves less room.
         BasicText(
             title,
-            Modifier.weight(1f),
+            Modifier.weight(1f).padding(end = if (trailing != null) 8.dp else 0.dp),
             style = TextStyle(color = Tonearm.text, fontFamily = Tonearm.font, fontWeight = FontWeight.ExtraBold),
             maxLines = 1, overflow = TextOverflow.Ellipsis,
             autoSize = TextAutoSize.StepBased(minFontSize = 14.sp, maxFontSize = 28.sp, stepSize = 1.sp),

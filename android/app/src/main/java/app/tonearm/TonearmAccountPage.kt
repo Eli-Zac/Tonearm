@@ -203,11 +203,18 @@ private fun SignedIn(core: Core, account: TonearmAccount, onToast: (String) -> U
     LaunchedEffect(pairing) {
         val p = pairing ?: return@LaunchedEffect
         left = p.expiresIn.toInt()
+        val had = devices?.map { it.id }
         while (left > 0) {
             delay(1000)
             left--
+            // The device it was for has joined.
+            if (had != null && left % 5 == 0) {
+                val now = withContext(Dispatchers.IO) { runCatching { core.accountDevices() }.getOrNull() }
+                if (now != null && now.any { it.id !in had }) break
+            }
         }
         pairing = null
+        refresh++
     }
 
     Card {
