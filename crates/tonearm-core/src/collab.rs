@@ -143,11 +143,16 @@ pub fn link_parts(link: &str) -> Option<(String, Option<String>)> {
     Some((list?, token))
 }
 
+/// Whether text is a YouTube Music (or YouTube) link.
+fn is_youtube_link(text: &str) -> bool {
+    ["https://music.youtube.com/", "https://www.youtube.com/", "https://youtube.com/", "https://youtu.be/"]
+        .iter()
+        .any(|start| text.trim().starts_with(start))
+}
+
 /// Whether text is a YouTube Music (or YouTube) invite link to a playlist.
 pub fn is_invite_link(text: &str) -> bool {
-    let t = text.trim();
-    (t.starts_with("https://music.youtube.com/") || t.starts_with("https://www.youtube.com/") || t.starts_with("https://youtube.com/"))
-        && link_parts(t).is_some_and(|(_, token)| token.is_some())
+    is_youtube_link(text) && link_parts(text.trim()).is_some_and(|(_, token)| token.is_some())
 }
 
 /// The Collaborate panel's params: `{138: {1: playlist id}}`, base64.
@@ -378,9 +383,17 @@ impl Client {
 
     /// What an invite link opens: the invite, or None when the playlist
     /// simply opens (the user's own, or one they are in), with its page.
+    /// An album's or an artist's link opens its page the same way.
     pub fn open_invite(&self, link: &str) -> Result<(Option<Invite>, String, Option<String>), String> {
-        let (list, _) = link_parts(link).ok_or("That isn't a playlist link")?;
+        if !is_youtube_link(link) {
+            return Err("Tonearm opens links from YouTube Music".into());
+        }
+        let list = link_parts(link).map(|(list, _)| list).unwrap_or_default();
         let resolved = self.post("navigation/resolve_url", json!({"url": link.trim()}))?;
+        // A youtu.be link only leads to its long form.
+        if link.trim().starts_with("https://youtu.be/") || find(&resolved, "watchEndpoint").is_some() {
+            return Err("Tonearm can't open a song's link. Search for the song instead.".into());
+        }
         let browse = find(&resolved, "browseEndpoint").ok_or("YouTube Music couldn't open that link")?;
         let browse_id = browse.get("browseId").and_then(Value::as_str).unwrap_or("").to_string();
         // One deleted or private leads to Home.
@@ -444,6 +457,19 @@ mod tests {
         let open = |list: &str| Client::new().open_invite(&format!("https://music.youtube.com/playlist?list={list}")).map(|opened| opened.1);
         assert_eq!(open("PLnotarealplaylist000").err().as_deref(), Some(crate::upcoming::GONE));
         assert!(open("RDCLAK5uy_kmPRjHDECIcuVwnKsx2Ng7fyNgFKWNJFs").unwrap().starts_with("VL"));
+    }
+
+    /// Run by hand: it goes to YouTube Music.
+    #[test]
+    #[ignore]
+    fn album_and_artist_links_open_and_a_songs_says_why_not() {
+        let open = |link: &str| Client::new().open_invite(link).map(|opened| opened.1);
+        assert!(open("https://music.youtube.com/channel/UCr_iyUANcn9OX_yy9piYoLw?si=x").unwrap().starts_with("UC"));
+        assert!(open("https://music.youtube.com/browse/MPREb_1Oxd5mFoEZJ").unwrap().starts_with("MPREb"));
+        for song in ["https://music.youtube.com/watch?v=dQw4w9WgXcQ&si=x", "https://youtu.be/dQw4w9WgXcQ"] {
+            assert_eq!(open(song).err().as_deref(), Some("Tonearm can't open a song's link. Search for the song instead."));
+        }
+        assert_eq!(open("https://example.com/a").err().as_deref(), Some("Tonearm opens links from YouTube Music"));
     }
 
     #[test]

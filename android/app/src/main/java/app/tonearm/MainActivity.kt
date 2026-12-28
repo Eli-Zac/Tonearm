@@ -151,10 +151,10 @@ class MainActivity : ComponentActivity() {
             android.widget.Toast.makeText(this, "Forgot $gone song analyses", android.widget.Toast.LENGTH_LONG).show()
             return
         }
-        // An invite to a collaborative playlist, opened as a link or shared
-        // to Tonearm as text (YouTube Music's own share puts words first).
+        // A link shared to Tonearm as text (YouTube Music's own share puts
+        // words first): what it leads to opens, or a message says why not.
         val shared = intent.getStringExtra(android.content.Intent.EXTRA_TEXT)
-            ?.let { Regex("https://\\S+").findAll(it).map { m -> m.value }.firstOrNull { uniffi.tonearm_android.isInviteLink(it) } }
+            ?.let { Regex("https://\\S+").findAll(it).map { m -> m.value }.toList().let { links -> links.firstOrNull { l -> uniffi.tonearm_android.isInviteLink(l) } ?: links.firstOrNull() ?: it } }
         // A plain playlist link opens the playlist, through the same way.
         val opened = intent.data?.takeIf { it.path == "/playlist" && it.getQueryParameter("list") != null }?.toString()
         (opened ?: shared)?.let {
