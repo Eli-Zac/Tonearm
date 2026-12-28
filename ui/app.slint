@@ -11,6 +11,7 @@ import "Figtree-Regular.ttf";
 import "Figtree-Medium.ttf";
 import "Figtree-SemiBold.ttf";
 import "Figtree-Bold.ttf";
+import "Figtree-Lyrics.ttf";
 import "Figtree-ExtraBold.ttf";
 
 // A line of a release's notes in the new-version dialog: kind 0 the
@@ -842,6 +843,7 @@ export struct LyricRow {
     // on every side, and is `soft-height` tall in all.
     soft: image,
     softer: image,
+    softest: image,
     soft-pad: length,
     soft-height: length,
 }
@@ -12680,6 +12682,13 @@ component SyllableRoom inherits Rectangle {
     }
 }
 
+// The renderer draws large moving text a little heavier than other text
+// (third_party/i-slint-renderer-skia), so lyrics that size take Bold with
+// thinner strokes and the same widths (assets/make_lyrics_font.py).
+global LyricFont {
+    public pure function of(size: length, small: string) -> string { return size >= 20px ? "Figtree Lyrics" : small; }
+}
+
 component SyllableView inherits SyllableRoom {
     in property <int> time;
     in property <bool> active;
@@ -12701,7 +12710,7 @@ component SyllableView inherits SyllableRoom {
             : root.progress <= 0 ? root.waiting
             : @linear-gradient(90deg, #ffffff clamp(root.reach - root.feather, 0, 1) * 100%, root.waiting clamp(root.reach, 0, 1) * 100%);
         font-size: root.font-size;
-        font-family: "Figtree";
+        font-family: LyricFont.of(root.font-size, "Figtree");
         font-weight: 700;
         vertical-alignment: center;
     }
@@ -12718,10 +12727,9 @@ component SyllableHit inherits SyllableRoom {
 }
 
 // A line of text that can be drawn out of focus. Slint cannot blur, so Rust
-// draws the line blurred, a little (`soft`) and a lot (`softer`), and the
-// images are faded over the text by `level`: 0 sharp, 1 soft, 2 softer.
-// Each step's coming picture is whole by halfway and the going one fades
-// after, so the line never dims between them.
+// draws the line blurred at three strengths, and `level` moves through them:
+// 0 sharp, 1 `soft`, 2 `softer`, 3 `softest`. A line at rest is at a whole
+// level, so it is one picture alone: two over each other thicken its letters.
 // Until the images arrive the line stays sharp.
 component BlurText inherits Rectangle {
     in property <string> text;
@@ -12733,10 +12741,13 @@ component BlurText inherits Rectangle {
     in property <float> level;
     in property <image> soft;
     in property <image> softer;
+    in property <image> softest;
     // The clear room around the letters in each image, and its full height.
     in property <length> soft-pad;
     in property <length> soft-height;
-    property <bool> drawn: root.soft.width > 0 && root.softer.width > 0;
+    property <bool> drawn: root.soft.width > 0 && root.softer.width > 0 && root.softest.width > 0;
+    // How much a step shows, `away` levels from its own.
+    pure function shown(away: float) -> float { return clamp(1 - away * away, 0, 1); }
     // Where the letters really are, so the images land on them. Stretching
     // the image to this width hides small differences between how Rust and
     // Slint lay the line out.
@@ -12755,33 +12766,43 @@ component BlurText inherits Rectangle {
         height: 100%;
         text: root.text;
         color: root.text-color;
-        opacity: root.drawn ? clamp(2 * (1 - root.level), 0, 1) : 1;
-        font-family: root.font-family;
+        opacity: root.drawn ? root.shown(root.level) : 1;
+        font-family: LyricFont.of(root.font-size, root.font-family);
         font-size: root.font-size;
         font-weight: root.font-weight;
         horizontal-alignment: root.align;
         vertical-alignment: center;
         overflow: elide;
     }
-    if root.drawn && root.level > 0 && root.level < 2: Image {
+    if root.drawn && root.level > 0: Rectangle {
         x: root.text-x - root.soft-pad;
         y: (root.height - root.soft-height) / 2;
         width: root.text-width + root.soft-pad * 2;
         height: root.soft-height;
-        source: root.soft;
-        image-fit: fill;
-        colorize: root.text-color;
-        opacity: clamp(2 * (root.level <= 1 ? root.level : 2 - root.level), 0, 1);
-    }
-    if root.drawn && root.level > 1: Image {
-        x: root.text-x - root.soft-pad;
-        y: (root.height - root.soft-height) / 2;
-        width: root.text-width + root.soft-pad * 2;
-        height: root.soft-height;
-        source: root.softer;
-        image-fit: fill;
-        colorize: root.text-color;
-        opacity: clamp(2 * (root.level - 1), 0, 1);
+        if root.level < 2: Image {
+            width: 100%;
+            height: 100%;
+            source: root.soft;
+            image-fit: fill;
+            colorize: root.text-color;
+            opacity: root.shown(root.level - 1);
+        }
+        if root.level > 1 && root.level < 3: Image {
+            width: 100%;
+            height: 100%;
+            source: root.softer;
+            image-fit: fill;
+            colorize: root.text-color;
+            opacity: root.shown(root.level - 2);
+        }
+        if root.level > 2: Image {
+            width: 100%;
+            height: 100%;
+            source: root.softest;
+            image-fit: fill;
+            colorize: root.text-color;
+            opacity: root.shown(root.level - 3);
+        }
     }
 }
 
@@ -22820,11 +22841,11 @@ export component AppWindow inherits Window {
                 // How far in the line is, by its place in the view.
                 property <float> come: root.lyrics-in >= LyricsIn.whole ? 1 : LyricsIn.come(root.lyrics-in, (self.top - lines.padding-top) / root.lyrics-pitch);
                 // Synced lines go out of focus with distance from the one
-                // being sung: 0 sharp, 1 a little, 2 a lot.
-                property <float> blur: root.lyrics-synced && !root.lyrics-free && (row.kind == 0 || row.kind == 4) && distance > 1 ? min(2, 0.6 * (distance - 1)) : 0;
+                // being sung: 0 sharp to 3, as BlurText's `level`.
+                property <float> blur: root.lyrics-synced && !root.lyrics-free && (row.kind == 0 || row.kind == 4) && distance > 1 ? min(3, distance - 1) : 0;
                 animate blur { duration: 400ms; easing: ease-out; }
                 // And they sharpen as they come in.
-                property <float> level: max(self.blur, 2 * (1 - self.come));
+                property <float> level: max(self.blur, 3 * (1 - self.come));
                 // Drawn word by word: the sung line, and a line next to it
                 // once its blur has eased away (words can't blur). The rest
                 // draw whole, so they can blur.
@@ -22968,6 +22989,7 @@ export component AppWindow inherits Window {
                         level: lyric-row.level;
                         soft: row.soft;
                         softer: row.softer;
+                        softest: row.softest;
                         soft-pad: row.soft-pad;
                         soft-height: row.soft-height;
                     }
@@ -22989,6 +23011,7 @@ export component AppWindow inherits Window {
                     level: lyric-row.level;
                     soft: row.soft;
                     softer: row.softer;
+                    softest: row.softest;
                     soft-pad: row.soft-pad;
                     soft-height: row.soft-height;
                 }
@@ -23114,9 +23137,10 @@ export component AppWindow inherits Window {
                     font-weight: 700;
                     font-family: "Figtree";
                     align: row.align == 1 ? TextHorizontalAlignment.right : row.align == 2 ? TextHorizontalAlignment.center : TextHorizontalAlignment.left;
-                    level: 2;
+                    level: 3;
                     soft: row.soft;
                     softer: row.softer;
+                    softest: row.softest;
                     soft-pad: row.soft-pad;
                     soft-height: row.soft-height;
                 }

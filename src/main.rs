@@ -8403,16 +8403,15 @@ impl App {
             .map(|(index, row)| (index, row.text.to_string(), if row.kind == 4 { px * 0.6 } else { px }))
             .collect();
         std::thread::spawn(move || {
-            // Light and heavy blur, as standard deviations in pixels.
-            let (light, heavy) = (1.2 * scale, 3.2 * scale);
-            let margin = (heavy * 3.0).ceil() as u32 + 1;
+            // The blurs, as standard deviations in pixels.
+            let blurs = [0.9, 1.7, 3.2].map(|blur| blur * scale);
+            let margin = (blurs[2] * 3.0).ceil() as u32 + 1;
             for chunk in lines.chunks(6) {
                 let drawn: Vec<_> = chunk
                     .iter()
                     .filter_map(|(index, text, px)| {
-                        let soft = blur::render(text, *px, light, margin)?;
-                        let softer = blur::render(text, *px, heavy, margin)?;
-                        Some((*index, soft, softer))
+                        let [soft, softer, softest] = blurs.map(|blur| blur::render(text, *px, blur, margin));
+                        Some((*index, soft?, softer?, softest?))
                     })
                     .collect();
                 let keep_going = Arc::new(std::sync::atomic::AtomicBool::new(true));
@@ -8425,12 +8424,13 @@ impl App {
                         flag.store(false, Ordering::SeqCst);
                         return;
                     };
-                    for (index, soft, softer) in drawn {
+                    for (index, soft, softer, softest) in drawn {
                         let Some(mut row) = model.row_data(index) else { continue };
                         row.soft_pad = margin as f32 / scale;
                         row.soft_height = soft.height() as f32 / scale;
                         row.soft = Image::from_rgba8(soft);
                         row.softer = Image::from_rgba8(softer);
+                        row.softest = Image::from_rgba8(softest);
                         model.set_row_data(index, row);
                     }
                 });

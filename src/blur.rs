@@ -152,6 +152,11 @@ pub fn render(text: &str, px: f32, radius: f32, margin: u32) -> Option<SharedPix
         }
     }
 
+    // Windows draws light text with its edges raised by the screen's gamma.
+    // Left out here, a line would thin as it goes out of focus.
+    for a in &mut alpha {
+        *a = a.powf(1.0 / 2.2);
+    }
     gaussian(&mut alpha, width as usize, height as usize, radius);
 
     let mut pixels = SharedPixelBuffer::<Rgba8Pixel>::new(width, height);
