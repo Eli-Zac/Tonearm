@@ -74,7 +74,8 @@ struct Terms {
 
 impl Terms {
     fn now(means: &Means) -> Terms {
-        let free = downloads_dir().and_then(|dir| super::space::free(&dir)).unwrap_or(u64::MAX);
+        // Before the first download the folder itself isn't there yet.
+        let free = downloads_dir().and_then(|dir| dir.ancestors().find_map(super::space::free)).unwrap_or(u64::MAX);
         Terms { metered: (means.metered)(), wifi_only: wifi_only(), free }
     }
 

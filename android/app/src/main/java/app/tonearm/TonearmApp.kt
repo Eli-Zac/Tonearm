@@ -14,7 +14,7 @@ import uniffi.tonearm_android.Tonearm
 class TonearmApp : Application(), SingletonImageLoader.Factory {
     /** The one image loader every cover on screen comes through. */
     override fun newImageLoader(context: PlatformContext): ImageLoader =
-        ImageLoader.Builder(context).components { add(TrimFrames()) }.build()
+        ImageLoader.Builder(context).components { add(FullStorage(context)); add(GoneCovers()); add(TrimFrames()) }.build()
 
     val core: Tonearm by lazy {
         TonearmNative.init(this)

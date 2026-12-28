@@ -6,6 +6,7 @@
 use crate::{save_file, App};
 use slint::ComponentHandle;
 use std::fs;
+use std::io::Write;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -30,11 +31,15 @@ pub fn install() {
         let _ = fs::rename(&path, path.with_file_name("tonearm.previous.log"));
     }
     let Ok(file) = fs::OpenOptions::new().create(true).append(true).open(&path) else { return };
+    let Ok(panics) = file.try_clone().map(std::sync::Mutex::new) else { return };
     redirect_stderr(file);
     eprintln!("---- Tonearm {} started {}", crate::update::VERSION, chrono::Local::now().format("%Y-%m-%d %H:%M:%S"));
-    std::panic::set_hook(Box::new(|info| {
+    std::panic::set_hook(Box::new(move |info| {
         let thread = std::thread::current();
-        eprintln!(
+        // Straight into the file: the pipe may not be read again.
+        let Ok(mut file) = panics.lock() else { return };
+        let _ = writeln!(
+            file,
             "PANIC on thread {}: {} at {}",
             thread.name().unwrap_or("unnamed"),
             info.payload()
@@ -47,13 +52,14 @@ pub fn install() {
     }));
 }
 
-/// Standard error into `file`, which stays open for the whole run.
+/// Standard error into `file`, through a pipe that is there for the whole run.
 #[cfg(windows)]
 fn redirect_stderr(file: fs::File) {
     use std::os::windows::io::IntoRawHandle;
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::System::Console::{SetStdHandle, STD_ERROR_HANDLE};
-    let handle = HANDLE(file.into_raw_handle());
+    let Ok(pipe) = tonearm_core::log_pipe::into(file) else { return };
+    let handle = HANDLE(pipe.into_raw_handle());
     // Never closed: the process owns it until it ends.
     let _ = unsafe { SetStdHandle(STD_ERROR_HANDLE, handle) };
 }

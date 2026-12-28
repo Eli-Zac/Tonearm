@@ -223,7 +223,7 @@ fun SmartDownloadsRow(core: Core, onOpenSettings: (String) -> Unit) {
     Box(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
         SubpageRow(
             if (off) "Smart downloads" else "Download settings",
-            coming ?: picks,
+            if (off) picks else coming ?: picks,
             icon = if (off) Icons.sparkle else Icons.download,
         ) { onOpenSettings(SettingsPages.downloads) }
     }

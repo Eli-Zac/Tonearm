@@ -1,5 +1,6 @@
 package app.tonearm
 
+import uniffi.tonearm_android.goneCover
 import android.graphics.Bitmap
 import coil3.intercept.Interceptor
 import coil3.request.ImageResult
@@ -13,6 +14,15 @@ import uniffi.tonearm_android.frameBars
 fun trimFrame(source: String, picture: Bitmap): Bitmap {
     val bars = frameBars(source, picture.width.toUInt(), picture.height.toUInt()).toInt()
     return if (bars == 0) picture else Bitmap.createBitmap(picture, 0, bars, picture.width, picture.height - 2 * bars)
+}
+
+/** A cover that went with its removed download comes from the web. */
+class GoneCovers : Interceptor {
+    override suspend fun intercept(chain: Interceptor.Chain): ImageResult {
+        val source = chain.request.data as? String
+        val web = source?.takeIf { it.startsWith("file:") }?.let(::goneCover) ?: return chain.proceed()
+        return chain.withRequest(chain.request.newBuilder().data(web).build()).proceed()
+    }
 }
 
 /** `trimFrame` on everything Coil loads from a video frame's link. */

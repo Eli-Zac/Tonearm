@@ -143,6 +143,15 @@ fn cover_file(video_id: &str) -> Option<PathBuf> {
     safe(video_id).then(|| Some(downloads_dir()?.join(format!("{video_id}.{COVER}"))))?
 }
 
+/// Where a cover kept with a download is on the web, once the download, and
+/// the cover with it, is gone: what was played before still links to it.
+pub fn gone_cover(thumb: &str) -> Option<String> {
+    let path = std::path::Path::new(thumb.strip_prefix("file:")?);
+    let id = path.file_stem()?.to_str()?;
+    let ours = path.extension().is_some_and(|e| e == COVER) && id.len() == 11 && safe(id);
+    (ours && !path.exists()).then(|| format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg"))
+}
+
 fn lyrics_file(video_id: &str) -> Option<PathBuf> {
     safe(video_id).then(|| Some(downloads_dir()?.join(format!("{video_id}.{LYRICS}"))))?
 }
@@ -1030,15 +1039,11 @@ pub fn keep_ahead(keep: &[&str]) {
 /// The storage line in Settings.
 pub fn storage_note() -> String {
     let (cache, saved) = usage();
-    format!(
-        "Cache {} of {} • Downloads {}",
-        size_text(cache),
-        match cache_limit_mb() {
-            0 => "off".to_string(),
-            mb => size_text(mb * 1024 * 1024),
-        },
-        size_text(saved),
-    )
+    let cache = match cache_limit_mb() {
+        0 => "off".to_string(),
+        mb => format!("{} of {}", size_text(cache), size_text(mb * 1024 * 1024)),
+    };
+    format!("Cache {cache} • Downloads {}", size_text(saved))
 }
 
 /// Which of `CACHE_CHOICES` is in use.

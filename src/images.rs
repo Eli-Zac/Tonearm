@@ -226,6 +226,8 @@ fn larger_frames(url: &str, px: u32) -> Vec<String> {
 }
 
 pub fn fetch(http: &ureq::Agent, url: &str, px: u32) -> Option<Pixels> {
+    let gone = tonearm_core::offline::gone_cover(url);
+    let url = gone.as_deref().unwrap_or(url);
     // Covers of downloaded songs live on disk, so they show offline.
     let bytes = if let Some(path) = url.strip_prefix("file:") {
         std::fs::read(path).ok()?

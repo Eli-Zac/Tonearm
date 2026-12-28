@@ -6,7 +6,7 @@ mod seal;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
@@ -91,7 +91,7 @@ pub fn load(name: &str) -> Option<String> {
         return value;
     }
     let path = path(name)?;
-    let value = timed("reading", name, || match std::fs::read(path) {
+    let value = timed("reading", name, || match read_shared(&path) {
         Ok(bytes) => Some(unprotect(&bytes).and_then(|b| String::from_utf8(b).ok())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(None),
         // In use, say: it may be there next time.
@@ -102,6 +102,22 @@ pub fn load(name: &str) -> Option<String> {
         held().entry(name.into()).or_insert_with(|| Held { value: value.clone(), waiting: false });
     }
     value
+}
+
+/// Reads a file, waiting a little for one another program holds, a virus
+/// scan or a backup say: what isn't read is taken as never saved. Two
+/// seconds in all, so one that is never let go doesn't stall the app.
+fn read_shared(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
+    const STEP: u32 = 50;
+    static WAITED: AtomicU32 = AtomicU32::new(0);
+    // Windows' sharing and lock violations.
+    let in_use = |e: &std::io::Error| cfg!(windows) && matches!(e.raw_os_error(), Some(32 | 33));
+    loop {
+        match std::fs::read(path) {
+            Err(e) if in_use(&e) && WAITED.fetch_add(STEP, Ordering::Relaxed) < 2000 => std::thread::sleep(Duration::from_millis(STEP.into())),
+            read => return read,
+        }
+    }
 }
 
 /// How reading something from disk went, for what must tell "nothing there"
@@ -363,6 +379,22 @@ mod tests {
         clear(name);
         finish_saves();
         assert!(load(name).is_none() && !file.exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_value_another_program_holds_for_a_moment_is_still_read() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let name = "store-test-held";
+        let text = "a".repeat(KEEP_UP_TO + 1);
+        save(name, &text).unwrap();
+        let holding = std::fs::OpenOptions::new().read(true).share_mode(0).open(path(name).unwrap()).unwrap();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(holding);
+        });
+        assert_eq!(load(name), Some(text));
+        clear(name);
     }
 
     #[test]

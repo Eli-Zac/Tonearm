@@ -28,10 +28,10 @@ pub(crate) fn install(home: &Path) {
     }
     let Ok(file) = fs::OpenOptions::new().create(true).append(true).open(&path) else { return };
     #[cfg(target_os = "android")]
-    {
+    if let Some(pipe) = file.try_clone().ok().and_then(|file| tonearm_core::log_pipe::into(file).ok()) {
         use std::os::fd::AsRawFd;
-        // SAFETY: both are open descriptors; standard error now is the file.
-        unsafe { libc::dup2(file.as_raw_fd(), 2) };
+        // SAFETY: both are open descriptors; standard error now is the pipe.
+        unsafe { libc::dup2(pipe.as_raw_fd(), 2) };
     }
     let _ = FOLDER.set(folder);
     let _ = FILE.set(Mutex::new(file));

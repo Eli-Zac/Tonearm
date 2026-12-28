@@ -94,6 +94,16 @@ pub fn plain(message: &str) -> String {
 fn put_plainly(message: &str) -> String {
     // Only ASCII changes case, so places in one are places in the other.
     let low = message.to_ascii_lowercase();
+    // Android's words for it, then Windows'.
+    if ["no space left on device", "not enough space on the disk"].iter().any(|full| low.contains(full)) {
+        return "Your storage is full. Free up some space, then try again.".into();
+    }
+    if low.contains("(os error 5)") || low.contains("(os error 13)") {
+        return "Tonearm can't save to its folder. Check that it's allowed to change files there, then try again.".into();
+    }
+    if low.contains("invalid peer certificate") && ["expired", "not valid yet", "notvalidyet"].iter().any(|why| low.contains(why)) {
+        return "Couldn't connect securely. Check that this device's date and time are right.".into();
+    }
     if let Some((at, end, who)) = first(&low, &UNREACHED) {
         let said = match status(&low[end..]) {
             Some(_) if low[at..].starts_with("spotify refused") => "Spotify refused the sign in. Connect it again in Settings.".into(),
@@ -194,6 +204,13 @@ mod tests {
     use super::*;
 
     const DNS: &str = "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false: Dns Failed: resolve dns name 'music.youtube.com:443': failed to lookup address information: No address associated with hostname";
+
+    #[test]
+    fn a_full_disk_is_named() {
+        for says in ["No space left on device (os error 28)", "There is not enough space on the disk. (os error 112)"] {
+            assert_eq!(put_plainly(says), "Your storage is full. Free up some space, then try again.");
+        }
+    }
 
     #[test]
     fn no_connection_says_who_and_what_to_do() {
