@@ -6,6 +6,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -73,7 +74,7 @@ private suspend fun <T> attempt(onToast: (String) -> Unit, work: () -> T): T? =
     withContext(Dispatchers.IO) { runCatching(work) }.fold(
         onSuccess = { it },
         onFailure = {
-            onToast(it.message?.takeIf { m -> m.isNotBlank() } ?: "Something went wrong")
+            onToast(it.message?.takeIf { m -> m.isNotBlank() }?.replaceFirstChar(Char::uppercase) ?: "Something went wrong")
             null
         },
     )
@@ -81,9 +82,10 @@ private suspend fun <T> attempt(onToast: (String) -> Unit, work: () -> T): T? =
 @Composable
 internal fun TonearmSignInCards(core: Core, onToast: (String) -> Unit, onSignedIn: (TonearmAccount) -> Unit) {
     val scope = rememberCoroutineScope()
-    var email by remember { mutableStateOf("") }
+    // Kept while the app is closed, or the page left, to fetch the code.
+    var email by rememberSaveable { mutableStateOf(core.accountCodeWaiting().orEmpty()) }
     var code by remember { mutableStateOf("") }
-    var sent by remember { mutableStateOf(false) }
+    var sent by rememberSaveable { mutableStateOf(email.isNotEmpty()) }
     var pairCode by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
 
@@ -101,8 +103,8 @@ internal fun TonearmSignInCards(core: Core, onToast: (String) -> Unit, onSignedI
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (!sent) {
-                    PillButton(if (busy) "Sending…" else "Email me a code", primary = true) {
-                        if (busy || email.isBlank()) return@PillButton
+                    PillButton(if (busy) "Sending…" else "Email me a code", primary = true, enabled = email.isNotBlank()) {
+                        if (busy) return@PillButton
                         busy = true
                         scope.launch {
                             val ok = attempt(onToast) { core.accountRequestCode(email.trim()) }
@@ -110,12 +112,12 @@ internal fun TonearmSignInCards(core: Core, onToast: (String) -> Unit, onSignedI
                             if (ok != null) {
                                 sent = true
                                 onToast("Code sent. It works for 10 minutes.")
-                            }
+                            } else if (core.accountCodeWaiting() == email.trim()) sent = true
                         }
                     }
                 } else {
-                    PillButton(if (busy) "Signing in…" else "Sign in", primary = true) {
-                        if (busy || code.length != 6) return@PillButton
+                    PillButton(if (busy) "Signing in…" else "Sign in", primary = true, enabled = code.length == 6) {
+                        if (busy) return@PillButton
                         busy = true
                         scope.launch {
                             val signed = attempt(onToast) { core.accountSignIn(email.trim(), code) }
@@ -146,8 +148,8 @@ internal fun TonearmSignInCards(core: Core, onToast: (String) -> Unit, onSignedI
             Field(pairCode, { pairCode = it.uppercase().filter { c -> c.isLetterOrDigit() || c == '-' }.take(9) }, "XXXX-XXXX")
             val context = LocalContext.current
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                PillButton(if (busy) "Joining…" else "Join", primary = true) {
-                    if (busy || pairCode.replace("-", "").length != 8) return@PillButton
+                PillButton(if (busy) "Joining…" else "Join", primary = true, enabled = pairCode.replace("-", "").length == 8) {
+                    if (busy) return@PillButton
                     busy = true
                     scope.launch {
                         val signed = attempt(onToast) { core.accountPairClaim(pairCode) }
@@ -256,7 +258,7 @@ private fun SignedIn(core: Core, account: TonearmAccount, onToast: (String) -> U
                 if (qr != null) QrView(qr, Modifier.size(200.dp))
                 Title(p.code, size = 32.sp, weight = FontWeight.ExtraBold)
                 Dim("Enter it on the other device within ${left / 60}:${(left % 60).toString().padStart(2, '0')}. It works once.", 14.sp, lines = 3)
-                PillButton("Done") { pairing = null }
+                PillButton("Done") { pairing = null; refresh++ }
             }
         }
     }
@@ -278,7 +280,7 @@ private fun SignedIn(core: Core, account: TonearmAccount, onToast: (String) -> U
                         }
                         Column(Modifier.weight(1f).padding(horizontal = 14.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Title(if (d.current) "${d.name} (this phone)" else d.name, size = 16.sp, lines = 2)
-                            Dim(listOf(d.model, "Last used ${ago(d.lastSeen)}").filter { it.isNotEmpty() }.joinToString(" • "), 14.sp, lines = 2)
+                            Dim(listOf(d.model, "Last used ${ago(d.lastSeen)}").filter { it.isNotEmpty() }.joinToString(" • "), 14.sp, lines = 3)
                         }
                         if (!d.current) {
                             PillButton("Remove", danger = true) {

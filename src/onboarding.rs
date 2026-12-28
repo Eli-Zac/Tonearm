@@ -7,7 +7,7 @@ use crate::App;
 use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tonearm_core::account;
 use tonearm_core::onboarding::{self, State, Step};
 
@@ -17,6 +17,19 @@ const ORDER: [Step; 6] = [Step::Welcome, Step::Account, Step::YouTube, Step::Spo
 thread_local! {
     /// The step on screen, None when the app is ready.
     static SHOWN: Cell<Option<Step>> = const { Cell::new(None) };
+    /// When a page was last left by its button.
+    static LEFT: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+/// The page showing, for a button that leaves it. None for the second click
+/// of a double click: it would answer the next page, which has its button in
+/// the same place.
+fn leaving() -> Option<Step> {
+    if LEFT.get().is_some_and(|at| at.elapsed() < Duration::from_millis(500)) {
+        return None;
+    }
+    LEFT.set(Some(Instant::now()));
+    SHOWN.get()
 }
 
 fn number(step: Step) -> usize {
@@ -38,13 +51,16 @@ impl App {
         std::mem::forget(timer);
     }
 
-    fn onboarding_steps(&self) -> Vec<Step> {
-        let state = State {
+    fn onboarding_state(&self) -> State {
+        State {
             account: account::current().is_some(),
             youtube: self.client.signed_in(),
             spotify: !self.settings.borrow().spotify_cookie.is_empty(),
-        };
-        let mut steps = onboarding::steps(state);
+        }
+    }
+
+    fn onboarding_steps(&self) -> Vec<Step> {
+        let mut steps = onboarding::steps(self.onboarding_state());
         // The last page stays until Start listening, after the rest are done.
         if steps.is_empty() && SHOWN.get() == Some(Step::Finished) {
             steps.push(Step::Finished);
@@ -89,7 +105,7 @@ impl App {
         if old.row_count() != done.len() || (0..done.len()).any(|i| old.row_data(i) != Some(done[i])) {
             self.ui.set_onboarding_done(ModelRc::new(VecModel::from(done)));
         }
-        let can_back = shown.and_then(|now| onboarding::before(now, &steps)).is_some();
+        let can_back = shown.and_then(|now| onboarding::before(now, self.onboarding_state())).is_some();
         if self.ui.get_onboarding_can_back() != can_back {
             self.ui.set_onboarding_can_back(can_back);
         }
@@ -105,7 +121,7 @@ impl App {
     /// Continue, Skip, Get started or Start listening.
     pub(crate) fn onboarding_next(&self) {
         let steps = self.onboarding_steps();
-        let Some(now) = SHOWN.get() else { return };
+        let Some(now) = leaving() else { return };
         if matches!(now, Step::Spotify | Step::Setup) {
             onboarding::finish(now);
             self.sync_settings_soon();
@@ -118,14 +134,13 @@ impl App {
     /// Continue without the sign in this page asks for: the steps after it
     /// are next.
     pub(crate) fn onboarding_without(&self) {
-        let Some(now) = SHOWN.get() else { return };
+        let Some(now) = leaving() else { return };
         onboarding::go_without(now);
         self.onboarding_refresh();
     }
 
     pub(crate) fn onboarding_back(&self) {
-        let steps = self.onboarding_steps();
-        let Some(before) = SHOWN.get().and_then(|now| onboarding::before(now, &steps)) else { return };
+        let Some(before) = SHOWN.get().and_then(|now| onboarding::before(now, self.onboarding_state())) else { return };
         onboarding::ask_again(before);
         SHOWN.set(Some(before));
         self.onboarding_refresh();

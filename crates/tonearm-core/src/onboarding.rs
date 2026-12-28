@@ -82,12 +82,22 @@ pub fn ask_again(step: Step) {
     match step {
         Step::Account => keep(WITHOUT_ACCOUNT, false),
         Step::YouTube => keep(WITHOUT_YOUTUBE, false),
+        Step::Spotify => {
+            let mut done = done();
+            done.retain(|d| d != step.key());
+            store::save_soon(KEY, &done.join(","));
+        }
         _ => {}
     }
 }
 
 /// The pages gone past without signing in.
-fn passed() -> Vec<Step> {
+fn passed(state: State) -> Vec<Step> {
+    let spotify = !state.spotify && done().iter().any(|d| d == Step::Spotify.key());
+    passed_sign_ins().into_iter().chain(spotify.then_some(Step::Spotify)).collect()
+}
+
+fn passed_sign_ins() -> Vec<Step> {
     [(Step::Account, WITHOUT_ACCOUNT), (Step::YouTube, WITHOUT_YOUTUBE)]
         .into_iter()
         .filter(|(_, key)| store::load(key).is_some())
@@ -99,7 +109,7 @@ fn passed() -> Vec<Step> {
 /// out, the whole screen from Welcome; signed in or going without, only
 /// what is missing.
 pub fn steps(state: State) -> Vec<Step> {
-    let passed = passed();
+    let passed = passed_sign_ins();
     let state = State {
         account: state.account || passed.contains(&Step::Account),
         youtube: state.youtube || passed.contains(&Step::YouTube),
@@ -108,10 +118,9 @@ pub fn steps(state: State) -> Vec<Step> {
     steps_from(state, &done())
 }
 
-/// The page Back goes to from `now`, of the `steps` due: none on the first
-/// and the last.
-pub fn before(now: Step, steps: &[Step]) -> Option<Step> {
-    before_in(now, steps, &passed())
+/// The page Back goes to from `now`: none on the first and the last.
+pub fn before(now: Step, state: State) -> Option<Step> {
+    before_in(now, &steps(state), &passed(state))
 }
 
 /// Going without a sign in takes its page out of the steps, and Back still
@@ -217,6 +226,18 @@ mod tests {
         assert_eq!(steps, [Step::Spotify, Step::Setup, Step::Finished]);
         assert_eq!(before_in(Step::Spotify, &steps, &[Step::Account, Step::YouTube]), Some(Step::YouTube));
         assert_eq!(before_in(Step::Setup, &steps, &[Step::Account, Step::YouTube]), Some(Step::Spotify));
+    }
+
+    #[test]
+    fn back_leads_to_spotify_passed_with_not_now() {
+        let state = State { account: true, youtube: true, spotify: false };
+        store::save(KEY, "").unwrap();
+        finish(Step::Spotify);
+        assert_eq!(steps(state)[0], Step::Setup);
+        assert_eq!(before(Step::Setup, state), Some(Step::Spotify));
+        assert_eq!(before(Step::Setup, State { spotify: true, ..state }), None);
+        ask_again(Step::Spotify);
+        assert_eq!(steps(state)[0], Step::Spotify);
     }
 
     #[test]

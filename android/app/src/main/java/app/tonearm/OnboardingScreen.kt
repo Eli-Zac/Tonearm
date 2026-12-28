@@ -21,6 +21,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -49,7 +50,9 @@ import uniffi.tonearm_android.Tonearm as Core
 @Composable
 fun OnboardingScreen(core: Core, onReady: () -> Unit) {
     var steps by remember { mutableStateOf(core.onboardingSteps().map { it.toInt() }) }
-    var shown by remember { mutableIntStateOf(steps.firstOrNull() ?: FINISHED) }
+    var shown by rememberSaveable { mutableIntStateOf(steps.firstOrNull() ?: FINISHED) }
+    // All of them, as those done or gone without leave `steps`.
+    var count by rememberSaveable { mutableIntStateOf(steps.size) }
     // A sign-in web page over the screen, from its step's button.
     var signingIn by remember { mutableStateOf<Int?>(null) }
     var note by remember { mutableStateOf("") }
@@ -59,6 +62,7 @@ fun OnboardingScreen(core: Core, onReady: () -> Unit) {
         val due = core.onboardingSteps().map { it.toInt() }
         // The last page stays until Start listening.
         steps = if (due.isEmpty() && shown == FINISHED) listOf(FINISHED) else due
+        count = maxOf(count, steps.size)
         if (shown !in steps) shown = steps.firstOrNull { it >= shown } ?: steps.firstOrNull() ?: run { onReady(); return }
     }
     LaunchedEffect(Unit) {
@@ -68,6 +72,7 @@ fun OnboardingScreen(core: Core, onReady: () -> Unit) {
         }
     }
 
+    BackHandler(enabled = signingIn != null) { signingIn = null; refresh() }
     when (signingIn) {
         YOUTUBE -> { YouTubeSignIn(core, { signingIn = null; refresh() }) { note = it }; return }
         SPOTIFY -> { SpotifySignIn(core, { signingIn = null; refresh() }) { note = it }; return }
@@ -75,24 +80,33 @@ fun OnboardingScreen(core: Core, onReady: () -> Unit) {
 
     val place = steps.indexOf(shown).coerceAtLeast(0)
     val canGoBack = remember(steps, shown) { core.onboardingBefore(shown.toUInt()) != null }
+    // What a page said stays with it, however it was left.
+    val scroll = rememberScrollState()
+    LaunchedEffect(shown) { note = ""; scroll.scrollTo(0) }
     fun back() {
         shown = core.onboardingBack(shown.toUInt())?.toInt() ?: return
-        note = ""
         refresh()
     }
+    // The second tap of a double tap would answer the next page, which has
+    // its button in the same place.
+    var left by remember { mutableLongStateOf(0L) }
+    fun leaving(): Boolean {
+        val now = android.os.SystemClock.uptimeMillis()
+        return (now - left > 500).also { if (it) left = now }
+    }
     fun next() {
+        if (!leaving()) return
         if (shown == SPOTIFY || shown == SETUP) {
             core.onboardingFinish(shown.toUInt())
             Prefs.syncSoon(core, wait = 0)
         }
         if (shown == FINISHED) { onReady(); return }
         shown = steps.getOrNull(place + 1) ?: FINISHED
-        note = ""
     }
     // Back goes a page back; on the first it does nothing, as there is no app under it.
     BackHandler(enabled = true) { back() }
 
-    Column(Modifier.fillMaxSize().background(Tonearm.bg).systemBarsPadding()) {
+    Column(Modifier.fillMaxSize().background(Tonearm.bg).systemBarsPadding().imePadding()) {
         Row(
             Modifier.fillMaxWidth().height(52.dp).padding(start = 8.dp, end = 20.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -107,12 +121,12 @@ fun OnboardingScreen(core: Core, onReady: () -> Unit) {
             }
             Spacer(Modifier.weight(1f))
             Text(
-                "${place + 1} of ${steps.size}" + if (shown == SPOTIFY) " • optional" else "",
+                "${count - steps.size + place + 1} of $count" + if (shown == SPOTIFY) " • optional" else "",
                 color = Tonearm.faint, fontFamily = Tonearm.font, fontWeight = FontWeight.Bold, fontSize = 13.sp,
             )
         }
         Column(
-            Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
+            Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll)
                 .padding(horizontal = 20.dp).padding(top = 24.dp, bottom = 16.dp),
         ) {
             SetupWave(shown, Modifier.fillMaxWidth().height(56.dp))
@@ -134,7 +148,6 @@ fun OnboardingScreen(core: Core, onReady: () -> Unit) {
                     val here = step == FINISHED && core.tonearmAccount() == null
                     Dim(if (here) FINISHED_HERE else ABOUT[step], 15.sp, lines = 6)
                     if (step <= YOUTUBE) Dim(if (step == YOUTUBE) WITHOUT_YOUTUBE else WITHOUT_ACCOUNT, 13.sp, lines = 6)
-                    if (note.isNotEmpty()) Dim(note, 14.sp, lines = 4)
                     when (step) {
                         ACCOUNT -> TonearmSignInCards(core, { note = it }) { refresh() }
                         YOUTUBE -> {
@@ -152,6 +165,12 @@ fun OnboardingScreen(core: Core, onReady: () -> Unit) {
                 }
             }
         }
+        // Outside what scrolls, so it is seen wherever the page is.
+        if (note.isNotEmpty()) {
+            Dim(note, 14.sp, lines = 4, modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp))
+        }
+        // The keyboard needs their room, and has the page's own buttons.
+        if (WindowInsets.ime.getBottom(LocalDensity.current) > 0) return@Column
         // Always here and in the same place; greyed until a sign in is done,
         // which moves on by itself.
         val waiting = shown == ACCOUNT || shown == YOUTUBE
@@ -162,7 +181,7 @@ fun OnboardingScreen(core: Core, onReady: () -> Unit) {
                 if (shown == YOUTUBE) "Continue without signing in" else "Continue without an account",
                 tall = true,
                 modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 12.dp),
-            ) { core.onboardingWithout(shown.toUInt()); note = ""; refresh() }
+            ) { if (leaving()) { core.onboardingWithout(shown.toUInt()); refresh() } }
         }
         PillButton(
             when (shown) { WELCOME -> "Get started"; FINISHED -> "Start listening"; else -> if (skip) "Not now" else "Continue" },
@@ -246,18 +265,19 @@ private fun SetupChoices(core: Core) {
             ) {
                 ChoicePicture(i, Modifier.size(64.dp, 36.dp))
                 Column(Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FlowRow(itemVerticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Title(title, size = 15.sp, weight = FontWeight.Bold)
                         if (i == 2) Text("Recommended", color = Tonearm.accent, fontFamily = Tonearm.font, fontWeight = FontWeight.Bold, fontSize = 11.sp)
                     }
-                    Dim(about, 13.sp, lines = 3)
+                    Dim(about, 13.sp, lines = 6)
                 }
                 Box(
                     Modifier.size(22.dp).clip(Tonearm.barShape)
                         .then(if (on) Modifier.background(Tonearm.text) else Modifier.border(1.5.dp, Color(0x40FFFFFF), Tonearm.barShape)),
                     contentAlignment = Alignment.Center,
                 ) {
-                    if (on) Text("✓", color = Color(0xFF08080A), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    // The size of its circle, whatever the text size.
+                    if (on) Text("✓", color = Color(0xFF08080A), fontWeight = FontWeight.Bold, fontSize = with(LocalDensity.current) { 12.dp.toSp() })
                 }
             }
         }

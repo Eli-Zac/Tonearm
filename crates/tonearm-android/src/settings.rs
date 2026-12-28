@@ -645,13 +645,7 @@ impl Tonearm {
     /// 0 Welcome, 1 the Tonearm account, 2 YouTube Music, 3 Spotify, 4 the
     /// mix choices, 5 done. Empty when the phone is ready.
     pub fn onboarding_steps(&self) -> Vec<u32> {
-        use tonearm_core::onboarding::{steps, State};
-        let state = State {
-            account: tonearm_core::account::current().is_some(),
-            youtube: self.signed_in(),
-            spotify: !self.service_settings.lock().unwrap().spotify_cookie.is_empty(),
-        };
-        steps(state).into_iter().map(|step| ONBOARDING.iter().position(|s| *s == step).unwrap_or(0) as u32).collect()
+        tonearm_core::onboarding::steps(self.onboarding_state()).into_iter().map(|step| ONBOARDING.iter().position(|s| *s == step).unwrap_or(0) as u32).collect()
     }
 
     /// The page Back goes to from `now`, if any. Going back to a sign
@@ -664,8 +658,7 @@ impl Tonearm {
 
     /// The page Back would go to from `now`, going nowhere.
     pub fn onboarding_before(&self, now: u32) -> Option<u32> {
-        let steps: Vec<_> = self.onboarding_steps().into_iter().map(|s| ONBOARDING[s as usize]).collect();
-        let before = tonearm_core::onboarding::before(*ONBOARDING.get(now as usize)?, &steps)?;
+        let before = tonearm_core::onboarding::before(*ONBOARDING.get(now as usize)?, self.onboarding_state())?;
         ONBOARDING.iter().position(|s| *s == before).map(|at| at as u32)
     }
 
@@ -685,6 +678,16 @@ impl Tonearm {
 
     pub fn spotify_linked(&self) -> bool {
         !self.service_settings.lock().unwrap().spotify_cookie.is_empty()
+    }
+}
+
+impl Tonearm {
+    fn onboarding_state(&self) -> tonearm_core::onboarding::State {
+        tonearm_core::onboarding::State {
+            account: tonearm_core::account::current().is_some(),
+            youtube: self.signed_in(),
+            spotify: self.spotify_linked(),
+        }
     }
 }
 

@@ -10,6 +10,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -111,7 +112,11 @@ private fun SignInWeb(
     var web by remember { mutableStateOf<WebView?>(null) }
     // The page itself couldn't be reached.
     var failed by remember { mutableStateOf(false) }
-    val retry = { failed = false; web?.loadUrl(url.ifEmpty { start }); Unit }
+    // Refused for its date: the phone's clock is wrong.
+    var clockWrong by remember { mutableStateOf(false) }
+    // Something of a page has been drawn.
+    var drawn by remember { mutableStateOf(false) }
+    val retry = { failed = false; clockWrong = false; web?.loadUrl(url.ifEmpty { start }); Unit }
     RetryOnline(failed) { retry() }
     // The page is watched as it goes, and every second, since sign ins
     // finish through scripts as much as through page loads.
@@ -160,7 +165,9 @@ private fun SignInWeb(
                 if (checking) Dim("Checking", 13.sp)
             }
         }
-        Box(Modifier.fillMaxWidth().weight(1f)) {
+        // Clipped: until its page draws, a web view paints its background
+        // over the header too.
+        Box(Modifier.fillMaxWidth().weight(1f).clipToBounds()) {
         AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = { context ->
@@ -191,6 +198,17 @@ private fun SignInWeb(
                         override fun onReceivedError(view: WebView, request: android.webkit.WebResourceRequest, error: android.webkit.WebResourceError) {
                             if (request.isForMainFrame) failed = true
                         }
+                        // Certificate errors come here alone.
+                        override fun onReceivedSslError(view: WebView, handler: android.webkit.SslErrorHandler, error: android.net.http.SslError) {
+                            handler.cancel()
+                            // One of a picture or a script: the page goes on.
+                            if (drawn) return
+                            clockWrong = error.primaryError in listOf(android.net.http.SslError.SSL_DATE_INVALID, android.net.http.SslError.SSL_EXPIRED, android.net.http.SslError.SSL_NOTYETVALID)
+                            failed = true
+                        }
+                        override fun onPageCommitVisible(view: WebView, address: String) {
+                            drawn = true
+                        }
                         override fun onPageFinished(view: WebView, address: String) {
                             url = address
                         }
@@ -208,9 +226,11 @@ private fun SignInWeb(
             },
             onRelease = { web = null; it.destroy() },
         )
+        if (!drawn && !failed) Loading()
         // Over the browser's own error page.
         if (failed) FailedNote(
-            failureText(null, "Couldn't open the sign in page. Check your internet connection."),
+            if (clockWrong) "Couldn't open the sign in page. Check that your phone's date and time are right."
+            else failureText(null, "Couldn't open the sign in page. Check your internet connection."),
             Modifier.fillMaxSize().background(Tonearm.bg), retry,
         )
         }

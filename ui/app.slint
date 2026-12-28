@@ -6069,7 +6069,7 @@ component SetupChoice inherits Rectangle {
                 Text { text: root.title; color: Theme.text; font-size: 15px; font-weight: 700; }
                 if root.recommended: Text { text: "Recommended"; color: Theme.accent; font-size: 11px; font-weight: 700; vertical-alignment: center; }
             }
-            Text { text: root.about; color: Theme.dim; font-size: 13px; wrap: word-wrap; }
+            Text { height: self.preferred-height; text: root.about; color: Theme.dim; font-size: 13px; wrap: word-wrap; }
         }
         Rectangle {
             width: 22px;
@@ -14518,6 +14518,8 @@ export component AppWindow inherits Window {
     // many there are, for the dots along its top.
     in property <int> onboarding-step: -1;
     in property <bool> onboarding-can-back;
+    // The address typed on the account's page, kept while another shows.
+    in-out property <string> setup-mail-text;
     in property <int> onboarding-count;
     in property <bool> onboarding-spotify;
     // Which of the six steps show a tick in the list down the side.
@@ -18731,6 +18733,7 @@ export component AppWindow inherits Window {
                         brand: #ec343a;
                         about: "Sign in with your email. Your settings and pins follow you to every device you sign in on. Tonearm emails you a six digit code; there is no password.";
                         tonearm-mail := Field {
+                            text <=> root.setup-mail-text;
                             placeholder: "Email address";
                             accepted(text) => { root.tonearm-request-code(text); }
                         }
@@ -25953,6 +25956,7 @@ export component AppWindow inherits Window {
                                         if root.onboarding-step == 1: VerticalLayout {
                                             spacing: 10px;
                                             setup-mail := Field {
+                                                text <=> root.setup-mail-text;
                                                 placeholder: "Email address";
                                                 accepted(text) => { root.tonearm-request-code(text); }
                                             }

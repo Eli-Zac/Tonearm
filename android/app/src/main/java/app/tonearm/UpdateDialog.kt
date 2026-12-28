@@ -21,6 +21,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -163,10 +164,10 @@ fun UpdateDialog(core: Core) {
                     PillButton(
                         if (state is Updater.State.Failed) "Try again" else "Download now$size",
                         primary = true,
-                        modifier = Modifier.fillMaxWidth().height(44.dp),
+                        modifier = Modifier.fillMaxWidth(),
                     ) { Updater.start(core, context) }
                     Spacer(Modifier.height(8.dp))
-                    PillButton("Remind me later", modifier = Modifier.fillMaxWidth().height(44.dp), onClick = close)
+                    PillButton("Remind me later", modifier = Modifier.fillMaxWidth(), onClick = close)
                 }
             }
         }
@@ -177,8 +178,10 @@ fun UpdateDialog(core: Core) {
  *  "New version" and the version's name. */
 @Composable
 private fun UpdateHero(version: String) {
+    // Sideways, the notes need the room more.
+    val low = LocalConfiguration.current.screenHeightDp < 480
     Box(
-        Modifier.fillMaxWidth().height(156.dp)
+        Modifier.fillMaxWidth().heightIn(min = if (low) 84.dp else 156.dp)
             .background(Brush.linearGradient(listOf(Color(0xFFEC343A), Color(0xFF8E1B3A), Tonearm.raised),
                 start = androidx.compose.ui.geometry.Offset(0f, 0f),
                 end = androidx.compose.ui.geometry.Offset(900f, 700f))),
@@ -228,7 +231,7 @@ private fun UpdateHero(version: String) {
                 .background(Brush.verticalGradient(listOf(Color.Transparent, Tonearm.raised))),
         )
         Row(
-            Modifier.align(Alignment.BottomStart).padding(start = 24.dp, end = 24.dp, bottom = 14.dp),
+            Modifier.align(Alignment.BottomStart).padding(start = 24.dp, end = 24.dp, top = 14.dp, bottom = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
@@ -244,7 +247,7 @@ private fun UpdateHero(version: String) {
                     "NEW VERSION", color = Color(0xD9FFFFFF), fontFamily = Tonearm.font, fontWeight = FontWeight.Bold,
                     fontSize = 12.sp, letterSpacing = 1.4.sp,
                 )
-                Title("Tonearm $version", size = 26.sp, weight = FontWeight.ExtraBold, color = Color.White)
+                Title("Tonearm $version", size = 26.sp, lines = 2, weight = FontWeight.ExtraBold, color = Color.White)
             }
         }
     }
