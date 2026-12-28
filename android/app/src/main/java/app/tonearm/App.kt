@@ -1679,7 +1679,7 @@ fun HomeScreen(core: Core, actions: Actions, buttons: @Composable RowScope.() ->
                 PinnedSpace()
                 // Quick access, on Home itself rather than a mood's page:
                 // pins, then what you opened and played.
-                if (chip == null) QuickAccessShelf(core, actions)
+                if (chip == null) Stayed(QuickAccess.shownAt != null) { QuickAccessShelf(core, actions) }
             }
         },
     )

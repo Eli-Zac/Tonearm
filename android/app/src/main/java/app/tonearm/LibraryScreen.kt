@@ -309,7 +309,11 @@ fun LibraryScreen(
                     onRetry = retry,
                 )
             }
-            loaded == null -> items(8) { BlankRow(it + 2) }
+            // As many as fill the tallest screen, laid out as the library is.
+            loaded == null && grid -> items(7) { line ->
+                Bones { GridLine(List(3) { blankPage(line * 3 + it) }) { item, tile -> GridTile(item, tile, {}, null) } }
+            }
+            loaded == null -> items(16) { Bones { ItemRow(remember(it) { blankPage(it + 2) }, playing = false, onClick = {}) } }
             rows.isEmpty() -> item {
                 Dim(
                     if (shown == Shown.All) "Nothing in your library yet." else "No ${shown.label.lowercase()} in your library.",
@@ -317,24 +321,18 @@ fun LibraryScreen(
                 )
             }
             grid -> items(rows.chunked(3), key = { line -> line.first().let { it.browseId ?: it.videoId ?: it.title } }, contentType = { "grid" }) { line ->
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    line.forEach { item ->
-                        GridTile(
-                            item, Modifier.weight(1f),
-                            onClick = {
-                                when {
-                                    onDownloads -> openDownload(rows, item)
-                                    onSpotify -> actions.open(item.browseId!!, null, item.title)
-                                    else -> actions.tap(item)
-                                }
-                            },
-                            onLongClick = if (onSpotify) null else ({ actions.menu(item) }),
-                        )
-                    }
-                    repeat(3 - line.size) { Spacer(Modifier.weight(1f)) }
+                GridLine(line) { item, tile ->
+                    GridTile(
+                        item, tile,
+                        onClick = {
+                            when {
+                                onDownloads -> openDownload(rows, item)
+                                onSpotify -> actions.open(item.browseId!!, null, item.title)
+                                else -> actions.tap(item)
+                            }
+                        },
+                        onLongClick = if (onSpotify) null else ({ actions.menu(item) }),
+                    )
                 }
             }
             else -> items(rows, key = { it.browseId ?: it.videoId ?: it.title }, contentType = { "row" }) { item ->
@@ -419,6 +417,21 @@ private fun SignInBanner(brand: Color, logo: Int, title: String, line: String, b
 /** Episodes for later, or a saved show. */
 private fun Item.isPodcast() =
     browseId == EPISODES || browseId?.startsWith("MPSP") == true || subtitle.startsWith("Podcast")
+
+/** A made up playlist or album, which unlike a song has no length. */
+private fun blankPage(seed: Int) = uniffi.tonearm_android.blankItem(seed.toUInt()).copy(duration = "")
+
+/** Three of the grid's tiles side by side. */
+@Composable
+private fun GridLine(line: List<Item>, tile: @Composable (Item, Modifier) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        line.forEach { tile(it, Modifier.weight(1f)) }
+        repeat(3 - line.size) { Spacer(Modifier.weight(1f)) }
+    }
+}
 
 /** One of the grid's covers, with its title and line under it. Artists
  *  are round, as in the list. */

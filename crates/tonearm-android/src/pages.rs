@@ -498,6 +498,10 @@ pub fn blank_page(kind: Blank, signed_in: bool) -> Page {
         // A chart's numbers leave room for its marks.
         for item in shelf.items.iter_mut().filter(|_| shelf.ranked && kind == Blank::Explore) {
             item.trend = Trend::Same;
+            // Signed in, Explore sends it without the songs' lengths.
+            if signed_in {
+                item.duration.clear();
+            }
         }
     }
     if let Some(header) = &mut page.header {

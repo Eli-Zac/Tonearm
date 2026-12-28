@@ -12,6 +12,7 @@ pub mod player;
 use model::*;
 use serde_json::{json, Value};
 use sha1::{Digest, Sha1};
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -39,6 +40,32 @@ pub fn more_retry_after(failures: u32) -> Option<Duration> {
     (failures < MORE_RETRIES).then(|| Duration::from_millis(1500 * failures as u64))
 }
 
+/// Has Google's image hosts cut a picture square around who is in it.
+const SQUARED: &str = "-p";
+
+/// An artist's wide picture as a square cover, at any size (`sized`).
+fn squared(url: &str) -> String {
+    match url.rfind('=') {
+        Some(i) if url.contains("googleusercontent.com") => format!("{}=w544-h544-l90-rj{SQUARED}", &url[..i]),
+        _ => url.to_string(),
+    }
+}
+
+/// The pictures of the artists whose top songs these lists are, by the
+/// list's browse id, from the artists' pages opened so far.
+static TOP_SONGS_OF: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+
+/// Whose songs a list mostly has, by their page's browse id.
+fn mostly_by(page: &Page) -> Option<String> {
+    let mut songs: BTreeMap<&str, usize> = BTreeMap::new();
+    for item in page.shelves.iter().flat_map(|s| &s.items) {
+        if let Some(id) = item.artists.first().and_then(|(_, id)| id.as_deref()).filter(|id| id.starts_with("UC")) {
+            *songs.entry(id).or_default() += 1;
+        }
+    }
+    songs.into_iter().max_by_key(|&(_, count)| count).map(|(id, _)| id.to_string())
+}
+
 /// Google's image hosts resize on request. Asking for the size we draw
 /// saves both download and decode work.
 pub fn sized(url: &str, px: u32) -> String {
@@ -52,7 +79,9 @@ pub fn sized(url: &str, px: u32) -> String {
     match url.rfind('=') {
         Some(i) if resizable => {
             let px = ready_size(px);
-            format!("{}=w{px}-h{px}-l90-rj", &url[..i])
+            // `squared` pictures stay so.
+            let crop = if url.ends_with(SQUARED) { SQUARED } else { "" };
+            format!("{}=w{px}-h{px}-l90-rj{crop}", &url[..i])
         }
         _ => url.to_string(),
     }
@@ -148,7 +177,7 @@ fn sized_mixart(url: &str, px: u32) -> Option<String> {
 
 #[cfg(test)]
 mod sized_tests {
-    use super::sized;
+    use super::*;
 
     #[test]
     fn mixart_takes_the_size_asked_for() {
@@ -181,6 +210,9 @@ mod sized_tests {
         assert_eq!(sized(cover, 1125), "https://yt3.googleusercontent.com/abc=w1200-h1200-l90-rj");
         assert_eq!(sized(cover, 1500), "https://yt3.googleusercontent.com/abc=w1200-h1200-l90-rj");
         assert_eq!(sized(cover, 1600), "https://yt3.googleusercontent.com/abc=w1200-h1200-l90-rj");
+        let square = squared("https://yt3.googleusercontent.com/abc=w2880-h1200-p-l90-rj");
+        assert_eq!(sized(&square, 440), "https://yt3.googleusercontent.com/abc=w440-h440-l90-rj-p");
+        assert_eq!(sized(&sized(&square, 440), 720), "https://yt3.googleusercontent.com/abc=w720-h720-l90-rj-p");
     }
 }
 
@@ -998,7 +1030,36 @@ impl Client {
                 }
             }
         }
+        self.picture_top_songs(id, &mut page);
         Ok(page)
+    }
+
+    /// The list of all an artist's top songs has the artist's picture, where
+    /// YouTube Music gives it its first song's cover.
+    fn picture_top_songs(&self, id: &str, page: &mut Page) {
+        let known = || TOP_SONGS_OF.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(header) = &page.header else { return };
+        if header.kind == PageKind::Artist {
+            let popular = page.shelves.iter().find(|s| s.title == POPULAR).and_then(|s| s.more.as_ref());
+            if let Some((list, _)) = popular.filter(|_| !header.thumb.is_empty()) {
+                known().insert(list.clone(), squared(&header.thumb));
+            }
+            return;
+        }
+        if !id.starts_with("VLOLAK5uy_") || header.title != "Top songs" {
+            return;
+        }
+        let kept = known().get(id).cloned();
+        // Opened from elsewhere, as a pin: from the artist's page.
+        let picture = kept.or_else(|| {
+            let artist = self.browse(&mostly_by(page)?, None).ok()?.header.filter(|h| h.kind == PageKind::Artist && !h.thumb.is_empty())?;
+            let picture = squared(&artist.thumb);
+            known().insert(id.to_string(), picture.clone());
+            Some(picture)
+        });
+        if let (Some(picture), Some(header)) = (picture, page.header.as_mut()) {
+            header.thumb = picture;
+        }
     }
 
     /// Your Liked Music, the newest likes first, a hundred songs a page.
@@ -1941,6 +2002,21 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "asks YouTube Music"]
+    fn an_artists_top_songs_have_their_picture() {
+        let client = Client::new();
+        let artist = client.browse("UChC2OO1dG5Vge1Kuc-1QZRg", None).unwrap();
+        let picture = squared(&artist.header.unwrap().thumb);
+        let popular = artist.shelves.into_iter().find(|s| s.title == POPULAR).unwrap();
+        let (list, params) = popular.more.unwrap();
+        let shown = || client.browse(&list, params.as_deref()).unwrap().header.unwrap().thumb;
+        assert_eq!(shown(), picture);
+        // As a pin opened before the artist's page.
+        TOP_SONGS_OF.lock().unwrap().clear();
+        assert_eq!(shown(), picture);
+    }
 
     #[test]
     fn plays_come_out_of_the_line() {

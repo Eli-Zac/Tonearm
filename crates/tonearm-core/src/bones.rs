@@ -50,6 +50,11 @@ pub fn shelf(title: &str, layout: Option<Layout>, count: usize) -> Shelf {
     }
 }
 
+/// With a way to all of it, by its title.
+fn whole(shelf: Shelf) -> Shelf {
+    Shelf { more: Some((String::new(), None)), ..shelf }
+}
+
 /// A made up list of songs: `plays` and `albums`, those columns filled.
 fn songs(title: &str, count: usize, plays: bool, albums: bool) -> Shelf {
     let mut list = shelf(title, None, count);
@@ -72,7 +77,8 @@ pub fn page(of: Of) -> Page {
             for (tile, name) in tiles.items.iter_mut().zip(["New releases", "Charts", "Moods & genres"]) {
                 *tile = Item { title: name.into(), ..Item::default() };
             }
-            vec![tiles, shelf(explore::CHART_TITLE, None, explore::CHART_ROWS), shelf(TITLE, CARDS, 12)]
+            let chart = shelf(explore::CHART_TITLE, None, explore::CHART_ROWS);
+            vec![tiles, whole(shelf("New albums & singles", CARDS, 12)), whole(chart), shelf(TITLE, CARDS, 12)]
         }
         Of::Search { all } => {
             let mut found = shelf(if all { "Songs" } else { "" }, None, 14);
@@ -83,7 +89,7 @@ pub fn page(of: Of) -> Page {
             top.into_iter().chain([found]).collect()
         }
         Of::Artist => {
-            vec![songs(innertube::POPULAR, 5, true, true), shelf("Albums", CARDS, 12), shelf("Singles & EPs", CARDS, 12)]
+            vec![whole(songs(innertube::POPULAR, 5, true, true)), shelf("Albums", CARDS, 12), shelf("Singles & EPs", CARDS, 12)]
         }
         Of::Album => vec![songs("", 14, true, false)],
         Of::Playlist => vec![songs("", 14, false, true)],

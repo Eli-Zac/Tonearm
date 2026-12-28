@@ -163,6 +163,16 @@ object Arriving {
     fun begin() { until = SystemClock.uptimeMillis() + 300 }
 }
 
+private val LocalStayed = androidx.compose.runtime.staticCompositionLocalOf { false }
+
+/** [content] made again where it was already on the screen, if it [was]: it
+ *  is just drawn, however new what is around it. */
+@Composable
+fun Stayed(was: Boolean, content: @Composable () -> Unit) {
+    val stayed = remember { was }
+    CompositionLocalProvider(LocalStayed provides stayed, content)
+}
+
 /** What is drawn after this fades in once [waiting] is over. */
 @Composable
 fun ArrivesAfter(waiting: Boolean) {
@@ -180,9 +190,8 @@ private const val ARRIVE_MS = 260f
 private const val AT_ONCE_MS = 60L
 
 /** Something waited for: when it began to be, and when it came. */
-private class Coming {
+private class Coming(private val late: Boolean) {
     private val born = SystemClock.uptimeMillis()
-    private val late = Arriving.now
     private var at = -1L
     var left = 0f
     var done by mutableStateOf(false)
@@ -206,11 +215,12 @@ private class Coming {
 @Composable
 fun Modifier.coming(laid: Laid? = null, corner: Dp = 0.dp, here: (() -> Boolean)? = null): Modifier {
     val blank = LocalBones.current
-    val slot = remember { mutableStateOf(if (Arriving.now) Coming() else null) }
+    val late = Arriving.now && !LocalStayed.current
+    val slot = remember { mutableStateOf(if (late) Coming(true) else null) }
     // `here` can only be asked while drawing, so it is waited for a moment.
     val first = remember(here) { booleanArrayOf(here != null) }
     val waits = blank || first[0]
-    if (waits && slot.value?.done != false) slot.value = Coming()
+    if (waits && slot.value?.done != false) slot.value = Coming(late)
     first[0] = false
     val coming = slot.value?.takeUnless { it.done } ?: return this
     val frame = remember { mutableLongStateOf(0L) }
@@ -246,7 +256,8 @@ fun Modifier.coming(laid: Laid? = null, corner: Dp = 0.dp, here: (() -> Boolean)
             clipPath(outline) { sweep(place, coming.left, screen, 1f - shown) }
         }
         if (shown > 0f) {
-            drawIntoCanvas { it.saveLayer(Rect(Offset.Zero, size), Paint().apply { alpha = shown }) }
+            // Room for a glow around it, which the layer would cut square.
+            drawIntoCanvas { it.saveLayer(Rect(Offset.Zero, size).inflate(24.dp.toPx()), Paint().apply { alpha = shown }) }
             drawContent()
             drawIntoCanvas { it.restore() }
         }

@@ -25,6 +25,7 @@ pub(crate) fn header(route: &Route, guess: i32, signed_in: bool) -> PageHeader {
         can_play: true,
         can_shuffle: made_up.kind != PageKind::Podcast,
         has_list: made_up.liked.is_some(),
+        can_follow: signed_in && made_up.kind == PageKind::Artist,
         slim: matches!(route, Route::Browse { id, .. } if id.starts_with(liked_by::PREFIX)),
         ..detail::header_data(&made_up, signed_in)
     }
@@ -153,6 +154,10 @@ impl App {
         // The chart's songs are videos.
         for row in made.iter_mut().filter(|r| matches!(route, Route::Explore) && r.kind == 1) {
             row.item.wide = true;
+            // Signed in, Explore sends it without the songs' lengths.
+            if self.client.signed_in() {
+                row.item.duration = SharedString::default();
+            }
         }
         // Numbered down the page, as its songs will be.
         for (number, row) in made.iter_mut().filter(|r| r.kind == 1 && r.number > 0).enumerate() {

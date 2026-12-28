@@ -279,9 +279,11 @@ private fun linesFor(lines: Int): Int =
 
 /** A picture that fills its box: a bone until it is here, then it fades in.
  *  One that couldn't come is a note on a tile, and loads again once the phone
- *  is back online. [steady]: without the bone and the fade, over another. */
+ *  is back online. [steady]: without the bone and the fade, over another.
+ *  [within]: what comes with the picture, as the ground behind it, so its bone
+ *  is the same shade as every other. */
 @Composable
-fun Picture(model: Any?, modifier: Modifier = Modifier.fillMaxSize(), steady: Boolean = false, onState: (coil3.compose.AsyncImagePainter.State) -> Unit = {}) {
+fun Picture(model: Any?, modifier: Modifier = Modifier.fillMaxSize(), steady: Boolean = false, within: Modifier = Modifier, onState: (coil3.compose.AsyncImagePainter.State) -> Unit = {}) {
     var failed by remember(model) { mutableStateOf(false) }
     var attempt by remember(model) { mutableIntStateOf(0) }
     val here = remember(model) { booleanArrayOf(model == null) }
@@ -304,15 +306,15 @@ fun Picture(model: Any?, modifier: Modifier = Modifier.fillMaxSize(), steady: Bo
             contentScale = ContentScale.Crop,
             onSuccess = { failed = false; here[0] = true; onState(it) },
             onError = { failed = model != null; here[0] = !failed || !retries; onState(it) },
-            modifier = if (steady) modifier else modifier.coming(here = come),
+            modifier = (if (steady) modifier else modifier.coming(here = come)).then(within),
         )
     }
 }
 
 @Composable
 fun Art(url: String?, size: Dp, shape: Shape = Tonearm.artShape(size), modifier: Modifier = Modifier, width: Dp = size) {
-    Box(modifier.size(width, size).clip(shape).background(Tonearm.raised)) {
-        Picture(url?.ifEmpty { null }, Modifier.matchParentSize())
+    Box(modifier.size(width, size).clip(shape)) {
+        Picture(url?.ifEmpty { null }, Modifier.matchParentSize(), within = Modifier.background(Tonearm.raised))
     }
 }
 
@@ -814,10 +816,10 @@ fun GridRow(item: Item, playing: Boolean, onClick: () -> Unit, onMenu: () -> Uni
 fun FeatureCard(item: Item, size: Dp, actions: Actions) {
     val song = item.videoId != null
     Box(
-        Modifier.size(size).clip(Tonearm.panelShape).background(Tonearm.raised)
+        Modifier.size(size).clip(Tonearm.panelShape)
             .combinedClickable(onClick = { actions.tap(item) }, onLongClick = { actions.menu(item) }),
     ) {
-        Picture(item.thumb.ifEmpty { null })
+        Picture(item.thumb.ifEmpty { null }, within = Modifier.background(Tonearm.raised))
         // The words stay readable over any art.
         Box(
             Modifier.fillMaxWidth().fillMaxHeight(0.5f)
@@ -875,7 +877,7 @@ fun ItemCard(item: Item, width: Dp, wide: Boolean, actions: Actions) {
         ),
     ) {
         Box {
-            Picture(item.thumb.ifEmpty { null }, Modifier.width(width).height(artHeight).clip(shape).background(Tonearm.raised))
+            Picture(item.thumb.ifEmpty { null }, Modifier.width(width).height(artHeight).clip(shape), within = Modifier.background(Tonearm.raised))
             // Albums, playlists and mixes play from the card, as on desktop.
             if (item.videoId == null && !item.round() && item.browseId != DJ_MAKING) {
                 Box(
@@ -1988,7 +1990,7 @@ fun SaveButton(saved: Boolean, onClick: () -> Unit) {
         contentAlignment = Alignment.Center,
     ) {
         Box(Modifier.graphicsLayer { scaleX = scale.value; scaleY = scale.value }) {
-            SaveCircle(saved, IconRole.Page, tone = IconTone.Idle)
+            SaveCircle(saved, IconRole.Page, tone = IconTone.Idle, bone = BUTTON)
         }
     }
 }
@@ -1999,9 +2001,12 @@ fun HeroIcon(glyph: String, filled: Boolean = false, tone: IconTone = IconTone.I
         Modifier.size(48.dp).clip(Tonearm.iconShape).clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(glyph, role = IconRole.Page, filled = filled, tone = tone)
+        Icon(glyph, role = IconRole.Page, filled = filled, tone = tone, bone = BUTTON)
     }
 }
+
+/** A [PillButton]'s height, so an icon's bone beside one is as tall. */
+private val BUTTON = 36.dp
 
 @Composable
 private fun MixButton(mixing: Boolean, onClick: () -> Unit) {
@@ -2013,7 +2018,9 @@ private fun MixButton(mixing: Boolean, onClick: () -> Unit) {
         ),
         contentAlignment = Alignment.Center,
     ) {
-        MixedMark(Modifier.coming(corner = 6.dp).semantics { contentDescription = if (mixing) "Mix mode on" else "Mix mode off" }, IconRole.Page, tone = if (mixing) IconTone.On else IconTone.Idle, sliders = true)
+        Box(Modifier.size(BUTTON).clip(Tonearm.iconShape).coming(), contentAlignment = Alignment.Center) {
+            MixedMark(Modifier.semantics { contentDescription = if (mixing) "Mix mode on" else "Mix mode off" }, IconRole.Page, tone = if (mixing) IconTone.On else IconTone.Idle, sliders = true)
+        }
     }
 }
 
@@ -2645,7 +2652,8 @@ fun PinnedHeaderPage(
             ) { behind() }
         }
         Box(
-            Modifier.fillMaxSize().fadeUnder(edge = { with(density) { height.toPx() } }, amount = shut, fade = fade),
+            // Not until the header is measured: it would start up under it.
+            Modifier.fillMaxSize().alpha(if (height > 0.dp) 1f else 0f).fadeUnder(edge = { with(density) { height.toPx() } }, amount = shut, fade = fade),
         ) {
             CompositionLocalProvider(LocalPinnedHeight provides height) { body() }
         }
@@ -2744,7 +2752,7 @@ fun PillButton(
             fontSize = if (small || stacked) 13.sp else if (tall) 16.sp else 14.sp, maxLines = lines, textAlign = TextAlign.Center,
         )
     }
-    val box = modifier.then(if (stacked) Modifier.height(STACKED) else Modifier.heightIn(min = if (small) 30.dp else if (tall) 48.dp else 36.dp))
+    val box = modifier.then(if (stacked) Modifier.height(STACKED) else Modifier.heightIn(min = if (small) 30.dp else if (tall) 48.dp else BUTTON))
         .clip(Tonearm.iconShape).coming().background(background)
         .clickable(enabled = enabled, interactionSource = press, indication = null, onClick = onClick)
         .padding(horizontal = if (stacked) 4.dp else if (small) 12.dp else 18.dp)
@@ -3068,11 +3076,13 @@ private fun PageViewBody(
         shown == null -> Box(Modifier.fillMaxSize()) {
             val standIn = remember(key, blank) { blankPage?.invoke() ?: uniffi.tonearm_android.blankPage(blank, actions.signedIn) }
             val mixes = remember(key) { pageId != null && actions.playlistMixes(pageId) }
+            val own = pageId != null && OwnPlaylists.has(pageId)
             // A list like the page's own, so it can be scrolled through
             // while the page loads.
             LazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(bottom = 24.dp + LocalUnderPlayer.current)) {
                 if (topWhileLoading) item(key = "top") { top?.invoke(null) }
-                standIn.header?.let { h ->
+                // There is no saving one of the user's own.
+                standIn.header?.let { if (own) it.copy(saved = null) else it }?.let { h ->
                     item(key = "header") {
                         Bones {
                             PageHeader(h, standIn.songs(), actions, canMix = h.canMix, mixing = mixes,
@@ -3087,7 +3097,6 @@ private fun PageViewBody(
             // The buttons' place at the top right (search, Sort by and the
             // menu, and on one of the user's own playlists the pen before
             // the menu), so they come in where something already was.
-            val own = pageId != null && OwnPlaylists.has(pageId)
             if (own || blank == Blank.ALBUM || blank == Blank.PLAYLIST) {
                 Bone(
                     Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(8.dp)

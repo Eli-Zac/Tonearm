@@ -36,7 +36,7 @@ pub fn fetch(client: &Client) -> Result<Page, String> {
     let has_chart = page.shelves.iter().any(|s| s.title == CHART_TITLE);
     if let (false, Some(chart)) = (has_chart, chart) {
         // Where YouTube Music puts it: after the new releases.
-        let at = page.shelves.len().min(1);
+        let at = page.shelves.iter().position(|s| !s.title.is_empty()).map_or(page.shelves.len(), |releases| releases + 1);
         page.shelves.insert(at, chart);
     }
     for shelf in &mut page.shelves {

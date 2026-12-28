@@ -2327,12 +2327,14 @@ component Countdown inherits Rectangle {
 // fading out (`band`), and on the user's own playlist its chips (`chips`).
 // Everything in them starts on Edge.page, as the list under them does.
 export global Hero {
+    // The window's height, which an artist's banner takes its share of.
+    in-out property <length> window: 1000px;
     public pure function art(compact: bool) -> length { return compact ? 152px : 232px; }
     public pure function disc(compact: bool) -> length { return compact ? 48px : 56px; }
     // A release not out yet has a countdown card, which on a narrow page
     // stands under the words (on a wide one, at the header's right).
     public pure function top(data: PageHeader, compact: bool) -> length {
-        return data.banner ? (compact ? 280px : 400px)
+        return data.banner ? max(compact ? 280px : 340px, root.window * 0.4)
             // No art: the label, the title at its largest and the meta line.
             : data.kind == 7 ? (compact ? 152px : 224px)
             : art(compact) + Edge.page * 2 + (data.countdown-day != "" && compact ? 106px : 0px);
@@ -2344,6 +2346,22 @@ export global Hero {
     public pure function slim(compact: bool) -> length { return Edge.page + disc(compact) + 12px; }
     public pure function height(data: PageHeader, compact: bool) -> length {
         return data.slim ? slim(compact) : top(data, compact) + band(compact) + chips(data);
+    }
+}
+
+// An artist's banner filling its box. What doesn't fit is cut more from the
+// foot than the top, where heads are.
+component BannerArt inherits Rectangle {
+    in property <image> source;
+    property <float> shape: max(1, root.source.width) / max(1, root.source.height);
+    clip: true;
+    Image {
+        width: max(root.width, root.height * root.shape);
+        height: self.width / root.shape;
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) * 0.15;
+        source: root.source;
+        image-fit: fill;
     }
 }
 
@@ -6321,6 +6339,8 @@ component Art inherits Rectangle {
         : tile == 3 ? @linear-gradient(135deg, #8b4dff 0%, #e84fd0 100%)
         : tile == 4 ? #1db954
         : tile == 5 ? #ff0000
+        // Its Bone alone, the same shade as every other.
+        : root.coming ? transparent
         : #232329;
     border-radius: round ? self.width / 2 : corner;
     clip: true;
@@ -11432,7 +11452,7 @@ component TrackColumns inherits Rectangle {
             x: root.length-x;
             width: 40px;
             height: parent.height;
-            icon: Icons.recent;
+            icon: Icons.clock;
             tip: "Length";
             right: true;
             sorts: !root.editing;
@@ -11660,7 +11680,8 @@ component ListTools inherits Rectangle {
 component HeroIconRoom inherits Coming {
     width: max(40px, IconSize.page + 13px);
     height: self.width;
-    across: IconSize.page;
+    // As tall as a PillButton beside it.
+    across: 36px;
 }
 
 // The top of an artist, album or playlist page. It is the first row of the
@@ -11768,17 +11789,11 @@ component DetailHeader inherits Rectangle {
         height: root.top;
         corner: 0;
     }
-    if root.banner && root.data.has-art && !root.lifted: Rectangle {
+    if root.banner && root.data.has-art && !root.lifted: BannerArt {
         y: 0;
         opacity: root.come;
         height: root.top;
-        clip: true;
-        Image {
-            width: 100%;
-            height: 100%;
-            source: root.data.art;
-            image-fit: cover;
-        }
+        source: root.data.art;
     }
     // Darkens the bottom of the banner so the name on it reads.
     if root.banner: Rectangle {
@@ -12142,9 +12157,16 @@ component DetailHeader inherits Rectangle {
             alignment: center;
             padding-left: 8px;
             padding-right: 8px;
-            PillButton {
-                text: root.data.followed ? "Following" : "Follow";
-                clicked => { root.follow(); }
+            follow-room := Coming {
+                bones: root.data.bones;
+                tall: self.height;
+                HorizontalLayout {
+                    PillButton {
+                        opacity: follow-room.shown;
+                        text: root.data.followed ? "Following" : "Follow";
+                        clicked => { root.follow(); }
+                    }
+                }
             }
         }
         if root.data.can-like && root.show4: VerticalLayout {
@@ -13579,6 +13601,9 @@ component EdgeHandle inherits Rectangle {
 
 export component AppWindow inherits Window {
     title: "Tonearm";
+    property <length> tall: self.height;
+    changed tall => { Hero.window = self.tall; }
+    init => { Hero.window = self.tall; }
     // Counts frames while measuring (`Frames`); nothing otherwise.
     if Frames.on: Rectangle {
         x: 0;
@@ -16255,19 +16280,13 @@ export component AppWindow inherits Window {
                         // into the gap instead of leaving it bare. Solid and
                         // over the list, a pixel onto the hero: its see-through
                         // top over the plain page is this colour, so no seam.
-                        if root.banner-lifted: Rectangle {
+                        if root.banner-lifted: BannerArt {
                             // A banner instead grows to fill it, as if pulled
                             // with the page; under the list, which draws the
                             // banner's darkening and words over it.
                             y: 0;
                             height: root.page-pull + Hero.top(root.header, root.compact);
-                            clip: true;
-                            Image {
-                                width: 100%;
-                                height: 100%;
-                                source: root.header.art;
-                                image-fit: cover;
-                            }
+                            source: root.header.art;
                         }
                         if root.page-pull > 0 && root.rows.length > 0 && root.rows[0].kind == 4 && !root.banner-lifted: Rectangle {
                             z: 1;
@@ -16750,7 +16769,9 @@ export component AppWindow inherits Window {
                     // come in once the hero's own play button passes under it,
                     // and the column titles stick when they reach it.
                     property <float> bar-t: max(0, min(1, 1 - (self.hero-left - 64px) / max(1px, root.hero-height + 12px - 64px)));
-                    property <bool> named: self.hero-left < 64px + 12px + Hero.chips(root.header) + Edge.page + Hero.disc(root.compact);
+                    // A slim header starts under the bar: once the bar has covered it.
+                    property <bool> named: self.hero-left < 64px + (root.header.slim ? 0px
+                        : 12px + Hero.chips(root.header) + Edge.page + Hero.disc(root.compact));
                     property <bool> stuck: self.hero-left < 64px;
                     property <int> columns: root.rows.length > 1 && root.rows[1].kind == 6 ? root.rows[1].style : 0;
                     if root.header.kind != 0 && page-box.bar-t > 0: Rectangle {

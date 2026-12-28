@@ -94,6 +94,7 @@ fun QuickAccessShelf(core: Core, actions: Actions) {
         QuickAccess.shownAt = at
         value = found
     }
+    ArrivesAfter(read == null)
     val first = read ?: return QuickAccessSkeleton()
     // Dropped in a new order, it shows at once; the core catches up and
     // the tiles are read again.
@@ -567,7 +568,6 @@ private fun FolderCard(folder: QuickFolder, modifier: Modifier, onOpen: () -> Un
         modifier
             .aspectRatio(1f)
             .clip(Tonearm.tileShape)
-            .background(Tonearm.raised)
             .combinedClickable(onClick = onOpen, onLongClick = onMenu),
     ) {
         val covers = folder.items.take(4).map { it.thumb.ifEmpty { null } }
@@ -576,10 +576,8 @@ private fun FolderCard(folder: QuickFolder, modifier: Modifier, onOpen: () -> Un
                 Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                     for (c in 0 until 2) {
                         val cover = covers.getOrNull(r * 2 + c)
-                        Box(Modifier.weight(1f).fillMaxHeight().background(Tonearm.island)) {
-                            if (cover != null) {
-                                Picture(cover)
-                            }
+                        Box(Modifier.weight(1f).fillMaxHeight()) {
+                            Picture(cover, within = Modifier.background(Tonearm.island))
                         }
                     }
                 }
@@ -661,7 +659,6 @@ private fun QuickCard(
         modifier
             .aspectRatio(1f)
             .clip(Tonearm.tileShape)
-            .background(behind)
             .combinedClickable(
                 onClick = { if (!quiet()) actions.tap(item) },
                 onLongClick = if (held) null else ({ actions.menu(item) }),
@@ -676,7 +673,7 @@ private fun QuickCard(
                 if (round) allowHardware(false)
             }.build()
         }
-        Picture(request, Modifier.fillMaxSize().then(if (round) Modifier.clip(CircleShape) else Modifier)) {
+        Picture(request, within = Modifier.background(behind).then(if (round) Modifier.clip(CircleShape) else Modifier)) {
             if (round && it is coil3.compose.AsyncImagePainter.State.Success) {
                 rim = rimColour(it.result.image)
             }
