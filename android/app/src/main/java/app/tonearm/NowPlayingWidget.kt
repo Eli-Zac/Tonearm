@@ -110,9 +110,16 @@ object WidgetUpdater {
     /** The player changed: called by the playback service, on the main thread. */
     fun player(context: Context, player: Player) {
         val item = player.currentMediaItem
+        if (item == null) {
+            if (now != null) {
+                now = null
+                refresh(context)
+            }
+            return
+        }
         val meta = player.mediaMetadata
         val next = Now(
-            id = item?.mediaId,
+            id = item.mediaId,
             title = meta.title?.toString().orEmpty(),
             artist = meta.artist?.toString().orEmpty(),
             cover = ArtProvider.source(meta.artworkUri),

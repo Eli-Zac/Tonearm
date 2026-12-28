@@ -1,5 +1,11 @@
 package app.tonearm
 
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.content.pm.ServiceInfo
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 import android.app.PendingIntent
 import android.content.Intent
 import android.media.AudioDeviceCallback
@@ -362,6 +368,38 @@ class PlaybackService : MediaLibraryService() {
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = session
 
+    private val main = Handler(Looper.getMainLooper())
+
+    /** A widget's button or a headset's key starts this in the foreground,
+     *  and Android ends the app when no notification follows. Media3 has one
+     *  only once something plays, so until then this one stands in, and it
+     *  goes again when nothing does: an empty queue, say. */
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == Intent.ACTION_MEDIA_BUTTON && !isPlaybackOngoing) {
+            standIn()
+            main.removeCallbacks(standDown)
+            main.postDelayed(standDown, if ((session?.player?.mediaItemCount ?: 0) == 0) 1_000 else 10_000)
+        }
+        return super.onStartCommand(intent, flags, startId)
+    }
+
+    private fun standIn() {
+        val channel = DefaultMediaNotificationProvider.DEFAULT_CHANNEL_ID
+        val manager = getSystemService(NotificationManager::class.java)
+        if (manager.getNotificationChannel(channel) == null) {
+            manager.createNotificationChannel(NotificationChannel(channel, "Now playing", NotificationManager.IMPORTANCE_LOW))
+        }
+        val shown = NotificationCompat.Builder(this, channel).setSmallIcon(R.drawable.ic_notification).setContentTitle("Tonearm").build()
+        val kind = if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK else 0
+        runCatching { ServiceCompat.startForeground(this, DefaultMediaNotificationProvider.DEFAULT_NOTIFICATION_ID, shown, kind) }
+    }
+
+    private val standDown = Runnable {
+        if (isPlaybackOngoing) return@Runnable
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        if ((session?.player?.mediaItemCount ?: 0) == 0) stopSelf() else triggerNotificationUpdate()
+    }
+
     /** Swiped away from recents: the music stops only if it wasn't playing. */
     override fun onTaskRemoved(rootIntent: Intent?) {
         Reopen.taskRemoved()
@@ -372,6 +410,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     override fun onDestroy() {
+        main.removeCallbacks(standDown)
         // Discord would keep showing the last song otherwise.
         runCatching { tonearmCore.endPresence() }
         screenOn?.let { runCatching { unregisterReceiver(it) } }
