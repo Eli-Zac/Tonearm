@@ -233,7 +233,10 @@ fun Modifier.coming(laid: Laid? = null, corner: Dp = 0.dp, here: (() -> Boolean)
             else -> List(words.lineCount) { line ->
                 val tall = words.layoutInput.style.fontSize.toPx() * 0.72f
                 val middle = (words.getLineTop(line) + words.getLineBottom(line)) / 2
-                Rect(words.getLineLeft(line), middle - tall / 2, words.getLineRight(line), middle + tall / 2)
+                val left = words.getLineLeft(line)
+                val right = words.getLineRight(line)
+                val spare = laid.across?.let { (it.toPx() - (right - left)) / 2 } ?: 0f
+                Rect(left - spare, middle - tall / 2, right + spare, middle + tall / 2)
             }
         }
         for (place in bones) {
