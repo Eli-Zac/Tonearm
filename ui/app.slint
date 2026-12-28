@@ -2561,10 +2561,13 @@ component Haze inherits Rectangle {
 // blurred line standing in for it (`LyricsGhost`). `now` is the milliseconds
 // since they were found, `line` how many lines down.
 global LyricsIn {
-    out property <float> whole: 1500;
+    out property <float> whole: 2000;
     // By now they have been scrolled to their place, and the blurred lines
     // are theirs.
     out property <float> settled: 120;
+    // How long after the line above each starts, down to the 22nd: past the
+    // foot of all but the tallest windows.
+    property <float> step: 45;
     // How far a move is, begun at `from`, that eases off and to rest.
     pure function part(now: float, from: float, over: float) -> float {
         return clamp((now - from) / over, 0, 1) * clamp((now - from) / over, 0, 1) * (3 - 2 * clamp((now - from) / over, 0, 1));
@@ -2573,11 +2576,11 @@ global LyricsIn {
     // one's glide, or the first as the words before it go. The blurred line
     // goes by as much.
     public pure function come(now: float, line: float) -> float {
-        return self.part(now, 180 + 200 * clamp(line, 0, 1) + 60 * clamp(line, 0, 8), 600);
+        return self.part(now, 180 + 200 * clamp(line, 0, 1) + self.step * clamp(line, 0, 22), 600);
     }
     // How far the blurred line has taken its lyric's place and width.
     public pure function met(now: float, line: float) -> float {
-        return self.part(now, self.settled + 60 * line, 520);
+        return self.part(now, self.settled + self.step * clamp(line, 0, 22), 520);
     }
     // A slow swell, 0 to 1 and back.
     public pure function wave(period: duration, after: duration) -> float {
@@ -2603,6 +2606,10 @@ component LyricsGhost inherits Rectangle {
     in property <length> text-size: root.font-size;
     in property <int> text-weight: 700;
     in property <TextHorizontalAlignment> align;
+    // How many lines down it is as it goes.
+    in property <float> leaves: root.top / (root.line + root.gap);
+    // Which of the blurred lines a lyric has taken over, by `number`.
+    in-out property <[bool]> taken;
     // Which it is, from 1 under the first, and how far from there its lyric
     // sits: as it was at the start, whatever scrolls after.
     property <int> number;
@@ -2612,6 +2619,9 @@ component LyricsGhost inherits Rectangle {
         root.number = round(root.top / (root.line + root.gap));
         root.off = root.number * (root.line + root.gap) - root.top;
         root.parts = round((root.top - root.above) / (root.line + root.gap)) == root.number;
+        if root.text != "" && root.number > 0 {
+            root.taken[root.number] = true;
+        }
     }
     property <[{sum: float, words: [float]}]> shapes: [
         { sum: 128, words: [14, 48, 66] },
@@ -2620,7 +2630,7 @@ component LyricsGhost inherits Rectangle {
         { sum: 140, words: [62, 30, 48] },
         { sum: 118, words: [26, 54, 38] },
     ];
-    property <{sum: float, words: [float]}> shape: root.shapes[max(0, root.number - 1)];
+    property <{sum: float, words: [float]}> shape: root.shapes[mod(max(0, root.number - 1), 5)];
     property <length> space: 0.35 * root.font-size;
     property <length> own: root.shape.sum * min(root.width / 190, root.font-size * 0.08) + (root.shape.words.length - 1) * root.space;
     measure := Text {
@@ -2640,13 +2650,13 @@ component LyricsGhost inherits Rectangle {
         width: root.wide;
         height: 0.7 * root.text-size;
         spacing: root.space * root.scale;
-        // With no lyric to turn into, they all go together.
-        opacity: (0.49 - 0.07 * root.number) * (0.6 + 0.4 * LyricsIn.wave(4s, root.number * 350ms))
-            * (1 - LyricsIn.come(root.now, root.text == "" ? 0 : root.top / (root.line + root.gap))) * (root.parts ? root.met : 1);
+        // Fainter each line down, to the last.
+        opacity: (0.42 - min(0.07, 0.28 / max(1, root.lines - 1)) * (root.number - 1)) * (0.6 + 0.4 * LyricsIn.wave(4s, root.number * 350ms))
+            * (1 - LyricsIn.come(root.now, root.leaves)) * (root.parts ? root.met : 1);
         for word in root.shape.words: Haze {
             width: word / root.shape.sum * (root.own - (root.shape.words.length - 1) * root.space) * root.scale;
             drop-shadow-color: #ffffff;
-            drop-shadow-blur: (0.275 + 0.125 * root.number) * root.font-size;
+            drop-shadow-blur: (0.275 + 0.125 * min(5, root.number)) * root.font-size;
         }
     }
 }
@@ -2664,6 +2674,8 @@ component LyricsFinding inherits Rectangle {
     in property <length> gap;
     in property <int> lines;
     in property <color> glow;
+    // The blurred lines lyrics have taken over. The rest fade where they are.
+    in property <[bool]> taken;
     Rectangle {
         x: 0;
         y: 0;
@@ -2687,16 +2699,19 @@ component LyricsFinding inherits Rectangle {
             }
         }
     }
-    if !root.found || root.now < LyricsIn.settled: Rectangle {
+    Rectangle {
         x: 0;
         y: 0;
         width: 100%;
         height: 100%;
         for i in root.lines: LyricsGhost {
+            visible: !(root.found && root.now >= LyricsIn.settled && root.taken[i + 1]);
             x: 0;
             y: self.top;
             width: 100%;
-            now: root.found ? 0 : root.now;
+            now: root.now;
+            // With no lyrics to make way for, they all go together.
+            leaves: root.found ? i + 1 : 0;
             top: (i + 1) * (root.line + root.gap);
             font-size: root.font-size;
             line: root.line;
@@ -14460,6 +14475,10 @@ export component AppWindow inherits Window {
         running: root.lyrics-state == 1 && !root.lyrics-leaving && !root.lyrics-sought;
         triggered => { root.lyrics-sought = true; }
     }
+    // Which of its lines lyrics have taken over, here and in the preview:
+    // made anew, all false, with each song's rows.
+    in-out property <[bool]> lyrics-taken;
+    in-out property <[bool]> preview-taken;
     // How far that has faded in: as slowly as the lyrics do.
     property <float> lyrics-risen: root.lyrics-sought ? 1 : 0;
     animate lyrics-risen { duration: root.lyrics-sought ? 600ms : 0ms; easing: ease-in-out; }
@@ -19832,7 +19851,8 @@ export component AppWindow inherits Window {
                         font-size: 18px;
                         line: 22px;
                         gap: 8px;
-                        lines: 2;
+                        lines: 4;
+                        taken: root.preview-taken;
                         glow: root.lyrics-glow;
                     }
                     // To the panel's edges, so a blurred line isn't cut off.
@@ -19887,7 +19907,8 @@ export component AppWindow inherits Window {
                                         font-size: 18px;
                                         line: 22px;
                                         gap: 8px;
-                                        lines: 2;
+                                        lines: 4;
+                                        taken: root.preview-taken;
                                         text: line;
                                     }
                                     line-text := Text {
@@ -22719,10 +22740,13 @@ export component AppWindow inherits Window {
         font-size: root.lyrics-font;
         line: root.lyrics-row;
         gap: root.lyrics-pitch - root.lyrics-row;
-        lines: 5;
+        lines: root.lyrics-ghosts;
+        taken: root.lyrics-taken;
         glow: root.lyrics-glow;
     }
 
+    // As many blurred lines as fit whole under "Finding lyrics".
+    property <int> lyrics-ghosts: max(1, floor((lyrics-view.height - lines.padding-top - root.lyrics-row) / root.lyrics-pitch));
     // Lyrics sit at window level so the scroll animation can reach them.
     lyrics-view := Scroller {
         property <bool> wide: root.expand-t > 0;
@@ -22943,7 +22967,8 @@ export component AppWindow inherits Window {
                     font-size: root.lyrics-font;
                     line: root.lyrics-row;
                     gap: root.lyrics-pitch - root.lyrics-row;
-                    lines: 5;
+                    lines: root.lyrics-ghosts;
+                    taken: root.lyrics-taken;
                     above: root.lyrics-synced && row.first ? root.lyrics-pitch : lyric-row.height;
                     text: row.text;
                     text-size: root.lyrics-synced ? root.lyrics-font : 16px;
@@ -23051,6 +23076,7 @@ export component AppWindow inherits Window {
             }
             if root.lyrics-state == 2: Rectangle {
                 height: 44px;
+                opacity: root.lyrics-in >= LyricsIn.whole ? 1 : LyricsIn.come(root.lyrics-in, (self.y - lines.padding-top) / root.lyrics-pitch);
                 // As the row after the last line.
                 property <length> shift: root.lyrics-scroll;
                 animate shift {

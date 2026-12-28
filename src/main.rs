@@ -8087,6 +8087,9 @@ impl App {
                 }
                 app.show_lyrics(generation, found);
                 app.translate_lyrics();
+                // At their place in the song at once: a wait's dots opening
+                // later push the lines down as they come in.
+                app.tick();
                 if let Some(wait) = again {
                     Timer::single_shot(Duration::from_secs(*wait), move || {
                         on_ui(move |app| {
@@ -8202,7 +8205,12 @@ impl App {
     /// Fades out what the lyrics' place shows, for the song's to fade in.
     fn lyrics_leave(&self, generation: u64) {
         self.ui.set_lyrics_leaving(true);
-        Timer::single_shot(LYRICS_SWAP, move || on_ui(move |app| app.lyrics_left(generation)));
+        Timer::single_shot(LYRICS_SWAP, move || {
+            on_ui(move |app| {
+                app.lyrics_left(generation);
+                app.tick();
+            })
+        });
     }
 
     /// The last song's lyrics have faded out: the song's
@@ -8380,6 +8388,9 @@ impl App {
         if shown.row_count() != texts.len() || texts.iter().enumerate().any(|(i, t)| shown.row_data(i).as_ref() != Some(t)) {
             self.ui.set_lyrics_preview(ModelRc::new(VecModel::from(texts)));
         }
+        let none_taken = |lines: usize| ModelRc::new(VecModel::from(vec![false; lines]));
+        self.ui.set_lyrics_taken(none_taken(64));
+        self.ui.set_preview_taken(none_taken(8));
         self.ui.set_lyrics(ModelRc::from(rows.clone()));
         self.ui.set_lyrics_synced(found.synced);
         self.ui.set_lyrics_source(found.source.into());
