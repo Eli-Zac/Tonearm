@@ -1,7 +1,6 @@
 package app.tonearm
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.EaseOut
 import androidx.compose.animation.core.animateFloatAsState
@@ -27,6 +26,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
@@ -42,8 +42,6 @@ import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.layout.onPlaced
-import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -55,7 +53,6 @@ import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -462,20 +459,7 @@ private fun SyncedLyrics(
                         is LyricRow.Gap -> Interlude(row, index == gap, time, ripple)
                         is LyricRow.Line -> Line(
                             row.text,
-                            // A line whose last word is held past the next
-                            // line's start stays lit until it ends, so that word
-                            // fills to its end instead of jumping full as the
-                            // focus moves on.
-                            active = row.number == sung || run {
-                                val line = row.text
-                                val singing by remember(line) {
-                                    derivedStateOf {
-                                        line.syllables.isNotEmpty() &&
-                                            time.longValue >= line.start.toLong() && time.longValue < line.end.toLong()
-                                    }
-                                }
-                                lyrics.synced && singing
-                            },
+                            active = row.number == sung || lyrics.synced && stillSung(row.text, time),
                             distance = kotlin.math.abs(row.number - sung.coerceAtLeast(0)),
                             free = free,
                             time = time,
@@ -541,6 +525,77 @@ private val lineFont = 26.sp
 private const val GROW = 1.04f
 private val growEasing = CubicBezierEasing(0.45f, 0f, 0.2f, 1f)
 
+/** Whether the line is sung on past the next one's start. It stays lit until
+ *  it ends, so its last word fills to its end instead of jumping full as the
+ *  focus moves on. */
+@Composable
+private fun stillSung(line: LyricLine, time: LongState): Boolean {
+    val singing by remember(line, time) {
+        derivedStateOf {
+            line.syllables.isNotEmpty() && time.longValue >= line.start.toLong() && time.longValue < line.end.toLong()
+        }
+    }
+    return singing
+}
+
+/** How a line looks as it becomes the sung one and stops being it. */
+private class Lit(val active: Boolean, val fade: State<Float>, val grow: State<Float>, val unsung: State<Float>)
+
+/** [rest] is how bright the line is while it isn't the one sung. */
+@Composable
+private fun rememberLit(active: Boolean, rest: Float) = Lit(
+    active,
+    animateFloatAsState(if (active) 1f else rest, tween(350, easing = EaseOut), label = "fade"),
+    // The sung line grows.
+    animateFloatAsState(if (active) GROW else 1f, tween(700, easing = growEasing), label = "grow"),
+    // Its words yet to be sung dim as the line brightens, on the same curve,
+    // so the two together never dip darker than the line was.
+    animateFloatAsState(if (active) 0.4f else 1f, tween(350, easing = EaseOut), label = "unsung"),
+)
+
+/** A line's words, the same in the full lyrics, under the cover and over a
+ *  video: always drawn the same way, sung or not, so they never shift as the
+ *  line lights up, grows and settles back. */
+@Composable
+private fun LitLine(
+    line: LyricLine,
+    size: TextUnit,
+    align: Int,
+    lit: Lit,
+    time: LongState,
+    modifier: Modifier = Modifier,
+    onHold: () -> Unit = {},
+    onTap: ((Long) -> Unit)? = null,
+) {
+    // -1 to 1, where the line starts from.
+    val side = when (align) {
+        1 -> 1f
+        2 -> 0f
+        else -> -1f
+    }
+    Box(Modifier.fillMaxWidth(), contentAlignment = BiasAlignment(side, 0f)) {
+        // Laid out narrower by the growth, so the sung line, drawn larger,
+        // still fits the width. As the desktop wraps for the grown size.
+        Box(
+            Modifier
+                .fillMaxWidth(1f / GROW)
+                .graphicsLayer {
+                    alpha = lit.fade.value
+                    scaleX = lit.grow.value
+                    scaleY = lit.grow.value
+                    transformOrigin = TransformOrigin((side + 1f) / 2f, 0.5f)
+                }
+                .then(modifier),
+        ) {
+            if (line.syllables.isNotEmpty()) {
+                Words(line.syllables, align, size, lit.active, time, lit.unsung, onHold, onTap)
+            } else {
+                Text(line.text, style = lyricStyle(size, align), modifier = Modifier.fillMaxWidth())
+            }
+        }
+    }
+}
+
 /** The desktop's two blur levels, light and heavy, as standard deviations
  *  of 1.2 and 3.2: as radii, with what's between drawn between. */
 private fun blurOf(level: Float): Dp = when {
@@ -561,34 +616,18 @@ private fun Line(
     onTap: (Long) -> Unit,
 ) {
     // Lines fade with distance from the one being sung.
-    val fade by animateFloatAsState(
-        when {
-            active -> 1f
-            free -> 0.6f
-            else -> (0.42f - 0.03f * distance).coerceIn(0.28f, 0.42f)
-        },
-        tween(350, easing = EaseOut),
-    )
+    val rest = if (free) 0.6f else (0.42f - 0.03f * distance).coerceIn(0.28f, 0.42f)
+    val lit = rememberLit(active, rest)
     // And go out of focus: 0 sharp, 1 a little, 2 a lot.
     val blur by animateFloatAsState(
         if (!free && distance > 1) minOf(2f, 0.6f * (distance - 1)) else 0f,
         tween(400, easing = EaseOut),
     )
-    // The sung line grows.
-    val grow by animateFloatAsState(if (active) GROW else 1f, tween(700, easing = growEasing))
-    // Its words yet to be sung dim as the line brightens, on the same curve,
-    // so the two together never dip darker than the line was.
-    val unsung = animateFloatAsState(if (active) 0.4f else 1f, tween(350, easing = EaseOut))
     val align = line.align.toInt()
     val horizontal = when (align) {
         1 -> Alignment.End
         2 -> Alignment.CenterHorizontally
         else -> Alignment.Start
-    }
-    val origin = when (align) {
-        1 -> TransformOrigin(1f, 0.5f)
-        2 -> TransformOrigin(0.5f, 0.5f)
-        else -> TransformOrigin(0f, 0.5f)
     }
     Column(
         modifier
@@ -597,25 +636,7 @@ private fun Line(
             .padding(vertical = ROW_ROOM),
         horizontalAlignment = horizontal,
     ) {
-        // Laid out narrower by the growth, so the sung line, drawn larger,
-        // still fits the width. As the desktop wraps for the grown size.
-        Box(
-            Modifier
-                .fillMaxWidth(1f / GROW)
-                .graphicsLayer {
-                    alpha = fade
-                    scaleX = grow
-                    scaleY = grow
-                    transformOrigin = origin
-                }
-                .blur(blurOf(blur), BlurredEdgeTreatment.Unbounded),
-        ) {
-            if (line.syllables.isNotEmpty()) {
-                Words(line.syllables, align, lineFont, active, time, unsung, onHold, onTap)
-            } else {
-                Text(line.text, style = lyricStyle(lineFont, align), modifier = Modifier.fillMaxWidth())
-            }
-        }
+        LitLine(line, lineFont, align, lit, time, Modifier.blur(blurOf(blur), BlurredEdgeTreatment.Unbounded), onHold, onTap)
         // Backing vocals come out from under their line while it is sung,
         // and tuck away after.
         if (line.background.isNotEmpty() || line.backgroundText.isNotBlank()) {
@@ -631,7 +652,7 @@ private fun Line(
             ) {
                 Box(Modifier.padding(top = 4.dp).graphicsLayer { alpha = 0.85f }) {
                     if (line.background.isNotEmpty()) {
-                        Words(line.background, align, lineFont * 0.6f, active, time, unsung, onHold, onTap)
+                        Words(line.background, align, lineFont * 0.6f, active, time, lit.unsung, onHold, onTap)
                     } else {
                         Text(line.backgroundText, style = lyricStyle(lineFont * 0.6f, align), modifier = Modifier.fillMaxWidth())
                     }
@@ -642,7 +663,7 @@ private fun Line(
             Text(
                 line.translation,
                 style = lyricStyle(lineFont * 0.6f, align).copy(fontWeight = FontWeight.Medium),
-                modifier = Modifier.fillMaxWidth().padding(top = 4.dp).graphicsLayer { alpha = fade * 0.7f },
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp).graphicsLayer { alpha = lit.fade.value * 0.7f },
             )
         }
     }
@@ -667,10 +688,6 @@ internal fun lyricStyle(size: TextUnit, align: Int, color: Color = Color.White) 
 
 /** A line's syllables, grouped into words so a word never breaks across
  *  rows, each filling left to right as it is sung. */
-/** How bright words yet to be sung are on a line that is always the sung
- *  one. */
-private val FAINT: State<Float> = mutableFloatStateOf(0.4f)
-
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Words(
@@ -679,7 +696,7 @@ private fun Words(
     size: TextUnit,
     active: Boolean,
     time: LongState,
-    unsung: State<Float> = FAINT,
+    unsung: State<Float>,
     onHold: () -> Unit = {},
     onWord: ((Long) -> Unit)? = null,
 ) {
@@ -756,6 +773,26 @@ private fun SyllableText(syllable: Syllable, fontSize: TextUnit, active: Boolean
     )
 }
 
+/** A wait's three dots, filling one after another as it runs. */
+@Composable
+private fun WaitDots(gap: LyricRow.Gap, time: LongState, modifier: Modifier) {
+    Row(modifier, Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+        for (n in 0 until 3) {
+            Box(
+                Modifier
+                    .size(10.dp)
+                    .graphicsLayer {
+                        val progress = ((time.longValue - gap.start).toFloat() / (gap.end - gap.start).coerceAtLeast(1))
+                            .coerceIn(0f, 1f)
+                        alpha = 0.25f + 0.75f * (progress * 3 - n).coerceIn(0f, 1f)
+                    }
+                    .clip(CircleShape)
+                    .background(Color.White),
+            )
+        }
+    }
+}
+
 /** Three dots that fill one after another through a long wait between
  *  lines. They take no room until the wait begins. */
 @Composable
@@ -766,61 +803,105 @@ private fun Interlude(gap: LyricRow.Gap, active: Boolean, time: LongState, modif
         enter = expandVertically(tween(300, easing = EaseOut)) + fadeIn(tween(300, easing = EaseOut)),
         exit = shrinkVertically(tween(300, easing = EaseOut)) + fadeOut(tween(300, easing = EaseOut)),
     ) {
-        Row(
-            Modifier.padding(start = 2.dp, top = 9.dp, bottom = 9.dp).height(34.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            for (n in 0 until 3) {
-                Box(
-                    Modifier
-                        .size(10.dp)
-                        .graphicsLayer {
-                            val progress = ((time.longValue - gap.start).toFloat() / (gap.end - gap.start).coerceAtLeast(1))
-                                .coerceIn(0f, 1f)
-                            alpha = 0.25f + 0.75f * (progress * 3 - n).coerceIn(0f, 1f)
-                        }
-                        .clip(CircleShape)
-                        .background(Color.White),
-                )
+        WaitDots(gap, time, Modifier.padding(start = 2.dp, top = 9.dp, bottom = 9.dp).height(34.dp))
+    }
+}
+
+/** How far past a small window its lines are still drawn, so one leaving it
+ *  rides out over the edge, and one coming in is there to ride in. */
+private val PAST_WINDOW = 120.dp
+
+/**
+ * The lyrics as a small window shows them: the full lyrics' lines and
+ * ripple, the line being sung at the top, no scrolling by hand. As in the full
+ * lyrics only the lines in reach are made. As tall as its window, [height],
+ * and drawn past it either way, so the window clips it. [arrival] brings the
+ * lines in, and [faded] says how bright each is from how far down it ends.
+ */
+@Composable
+private fun LyricWindow(
+    lyrics: Lyrics,
+    singing: Int,
+    time: LongState,
+    size: TextUnit,
+    align: Int,
+    height: Dp,
+    list: LazyListState,
+    arrival: LyricsIn? = null,
+    faded: (Float) -> Float = { 1f },
+) {
+    val current = singing.coerceAtLeast(0)
+    val moves = remember(lyrics) { mutableStateListOf<Move>() }
+    val clock = rememberRippleClock(moves)
+    val density = LocalDensity.current
+    LaunchedEffect(lyrics, current) {
+        // Jumps to the new line, the lines riding up from where they were.
+        // After a seek to one out of reach they are just there.
+        val now = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == current }
+        if (now?.offset == 0) return@LaunchedEffect
+        Snapshot.withMutableSnapshot {
+            if (now == null) moves.clear() else moves.add(Move(now.offset.toFloat(), clock.longValue, current))
+            list.requestScrollToItem(current)
+        }
+    }
+    LazyColumn(
+        Modifier
+            .fillMaxWidth()
+            .wrapContentHeight(Alignment.Top, unbounded = true)
+            .offset(y = -PAST_WINDOW)
+            .height(height + PAST_WINDOW * 2),
+        state = list,
+        contentPadding = PaddingValues(top = PAST_WINDOW, bottom = height + PAST_WINDOW),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        userScrollEnabled = false,
+    ) {
+        itemsIndexed(lyrics.lines) { i, line ->
+            Box(
+                Modifier.fillMaxWidth().roomyLayer {
+                    val shift = shiftOf(i, moves, clock)
+                    translationY = shift
+                    // By where it is drawn, so it brightens as it rides up
+                    // rather than all at once; the sung one, at rest, is whole.
+                    val near = faded(list.offsetOf(i) + shift + this.size.height)
+                    alpha = if (i == current) near + (1f - near) * (1f - kotlin.math.abs(shift) / this.size.height).coerceIn(0f, 1f) else near
+                },
+            ) {
+                val words = @Composable {
+                    val active = lyrics.synced && (i == singing || stillSung(line, time))
+                    LitLine(line, size, align, rememberLit(active, if (lyrics.synced) 0.5f else 1f), time)
+                }
+                if (arrival == null) words()
+                else ArrivingLine(arrival, { with(density) { list.offsetOf(i).toDp() } }, line.text, lyricStyle(size, align), content = words)
             }
         }
     }
 }
 
+/** The line being sung, -1 before the first starts: none is lit then, as on
+ *  the desktop. A small window still sits at the first. */
+@Composable
+private fun rememberSinging(lyrics: Lyrics, time: LongState): State<Int> =
+    remember(lyrics, time) { derivedStateOf { lineAt(lyrics, time.longValue) } }
+
+/** A small window's list, opening at the line being sung. */
+@Composable
+private fun rememberWindowList(lyrics: Lyrics, singing: Int): LazyListState =
+    remember(lyrics) { LazyListState(singing.coerceAtLeast(0)) }
+
 /**
  * The lyrics in a small window under the cover, as on the desktop's Now
- * playing: every line, wrapped, scrolled so the line being sung sits at
- * the top, the lines under it fading out. The lines ripple up into place
- * and the sung one fills syllable by syllable, as in the full lyrics. Tap
+ * playing: the line being sung at the top, the lines under it fading out. Tap
  * it to open the lyrics.
  */
 @Composable
 fun LyricsPreview(lyrics: Lyrics, time: LongState, arrival: LyricsIn, height: Dp, felt: Boolean, onOpen: () -> Unit, modifier: Modifier = Modifier) {
-    // The line being sung, -1 before the first starts: none is lit then,
-    // as on the desktop. The window still sits at the first.
-    val singing by remember(lyrics) { derivedStateOf { lineAt(lyrics, time.longValue) } }
-    val current by remember(lyrics) { derivedStateOf { singing.coerceAtLeast(0) } }
-    val tops = remember(lyrics) { mutableStateMapOf<Int, Int>() }
-    val heights = remember(lyrics) { mutableStateMapOf<Int, Int>() }
-    // The same ripple as the full lyrics, as the window moves line to line.
-    val moves = remember(lyrics) { mutableStateListOf<Move>() }
-    val clock = rememberRippleClock(moves)
-    var shown by remember(lyrics) { mutableIntStateOf(current) }
+    val singing by rememberSinging(lyrics, time)
     // Felt as each line rides up, while the lines show (not under the
     // full lyrics, which have their own).
     val tick = rememberLyricTick()
     val feel by rememberUpdatedState(felt)
     LaunchedEffect(lyrics) {
         snapshotFlow { singing }.drop(1).collect { if (lyrics.synced && feel && it >= 0) tick(false) }
-    }
-    if (shown != current) {
-        // The window jumps to the new line; the lines start from where
-        // they were and ride up.
-        val delta = ((tops[current] ?: 0) - (tops[shown] ?: 0)).toFloat()
-        if (delta != 0f && kotlin.math.abs(current - shown) <= 3) moves.add(Move(delta, clock.longValue, current))
-        else moves.clear()
-        shown = current
     }
     val density = LocalDensity.current
     val fadeFrom = with(density) { (height - 20.dp).toPx() }
@@ -837,72 +918,30 @@ fun LyricsPreview(lyrics: Lyrics, time: LongState, arrival: LyricsIn, height: Dp
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onOpen)
             .padding(horizontal = SIDE_ROOM),
     ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .wrapContentHeight(Alignment.Top, unbounded = true)
-                .offset { IntOffset(0, -(tops[current] ?: 0)) },
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            lyrics.lines.forEachIndexed { i, line ->
-                val sung = lyrics.synced && i == singing
-                val lit = !lyrics.synced || sung
-                val color by animateColorAsState(if (lit) Tonearm.text else Tonearm.text.copy(alpha = 0.5f), tween(300))
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .onPlaced {
-                            tops[i] = it.positionInParent().y.toInt()
-                            heights[i] = it.size.height
-                        }
-                        .roomyLayer {
-                            translationY = shiftOf(i, moves, clock)
-                            // Lines fade out as they reach the bottom; the
-                            // sung one stays whole.
-                            val bottom = (tops[i] ?: 0) - (tops[current] ?: 0) + (heights[i] ?: 0)
-                            alpha = if (i == current) 1f
-                            else (1f - (bottom - fadeFrom) / fadeOver).coerceIn(0.15f, 1f)
-                        },
-                ) {
-                    val style = TextStyle(fontFamily = Tonearm.font, fontWeight = FontWeight.Bold, fontSize = 18.sp, lineHeight = 23.sp)
-                    ArrivingLine(arrival, { with(density) { ((tops[i] ?: 0) - (tops[current] ?: 0)).toDp() } }, line.text, style) {
-                        if (sung && line.syllables.isNotEmpty()) {
-                            Words(line.syllables, 0, 18.sp, active = true, time = time)
-                        } else {
-                            Text(line.text, style = style, color = color, modifier = Modifier.fillMaxWidth())
-                        }
-                    }
-                }
-            }
-        }
+        LyricWindow(
+            lyrics, singing, time, 18.sp, align = 0, height, rememberWindowList(lyrics, singing), arrival,
+            // Lines fade out as they reach the bottom.
+            faded = { bottom -> (1f - (bottom - fadeFrom) / fadeOver).coerceIn(0.15f, 1f) },
+        )
     }
 }
 
 /**
  * The line being sung along a fullscreen music video's foot: the Now
  * playing preview's lines and moves, centred, in a window one line tall.
- * The next line ripples up into place and the sung one fills syllable by
- * syllable, as under the cover. White whatever the theme: it sits on the
- * video, over a shade that keeps it readable.
+ * White whatever the theme: it sits on the video, over a shade that keeps it
+ * readable.
  */
 @Composable
 fun VideoLyricLine(lyrics: Lyrics, time: LongState, size: TextUnit, modifier: Modifier = Modifier) {
-    val singing by remember(lyrics) { derivedStateOf { lineAt(lyrics, time.longValue) } }
-    val current by remember(lyrics) { derivedStateOf { singing.coerceAtLeast(0) } }
-    val tops = remember(lyrics) { mutableStateMapOf<Int, Int>() }
-    val heights = remember(lyrics) { mutableStateMapOf<Int, Int>() }
-    val moves = remember(lyrics) { mutableStateListOf<Move>() }
-    val clock = rememberRippleClock(moves)
-    var shown by remember(lyrics) { mutableIntStateOf(current) }
-    if (shown != current) {
-        val delta = ((tops[current] ?: 0) - (tops[shown] ?: 0)).toFloat()
-        if (delta != 0f && kotlin.math.abs(current - shown) <= 3) moves.add(Move(delta, clock.longValue, current))
-        else moves.clear()
-        shown = current
-    }
+    val singing by rememberSinging(lyrics, time)
+    val list = rememberWindowList(lyrics, singing)
     // As tall as the sung line, which a long one can wrap past.
+    val tall by remember(list) {
+        derivedStateOf { list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == singing.coerceAtLeast(0) }?.size ?: 0 }
+    }
     val window by androidx.compose.animation.core.animateDpAsState(
-        with(LocalDensity.current) { (heights[current] ?: 0).toDp() },
+        with(LocalDensity.current) { tall.toDp() },
         tween(300, easing = EaseOut),
         label = "window",
     )
@@ -912,55 +951,9 @@ fun VideoLyricLine(lyrics: Lyrics, time: LongState, size: TextUnit, modifier: Mo
     val gap by remember(lyrics) { derivedStateOf { gaps.firstOrNull { time.longValue >= it.start && time.longValue < it.end } } }
     val linesAlpha by animateFloatAsState(if (gap == null) 1f else 0f, tween(300), label = "linesAlpha")
     Box(modifier.fillMaxWidth().height(window).clipToBounds()) {
-        gap?.let { wait ->
-            Row(Modifier.align(Alignment.Center), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (n in 0 until 3) {
-                    Box(
-                        Modifier
-                            .size(10.dp)
-                            .graphicsLayer {
-                                val progress = ((time.longValue - wait.start).toFloat() / (wait.end - wait.start).coerceAtLeast(1))
-                                    .coerceIn(0f, 1f)
-                                alpha = 0.25f + 0.75f * (progress * 3 - n).coerceIn(0f, 1f)
-                            }
-                            .clip(CircleShape)
-                            .background(Color.White),
-                    )
-                }
-            }
-        }
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .graphicsLayer { alpha = linesAlpha }
-                .wrapContentHeight(Alignment.Top, unbounded = true)
-                .offset { IntOffset(0, -(tops[current] ?: 0)) },
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            lyrics.lines.forEachIndexed { i, line ->
-                val sung = i == singing
-                val color by animateColorAsState(if (sung) Color.White else Color.White.copy(alpha = 0.5f), tween(300))
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .onPlaced {
-                            tops[i] = it.positionInParent().y.toInt()
-                            heights[i] = it.size.height
-                        }
-                        .graphicsLayer { translationY = shiftOf(i, moves, clock) },
-                ) {
-                    if (sung && line.syllables.isNotEmpty()) {
-                        Words(line.syllables, 2, size, active = true, time = time)
-                    } else {
-                        Text(
-                            line.text,
-                            style = TextStyle(fontFamily = Tonearm.font, fontWeight = FontWeight.Bold, fontSize = size, textAlign = TextAlign.Center),
-                            color = color,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                }
-            }
+        gap?.let { WaitDots(it, time, Modifier.align(Alignment.Center)) }
+        Box(Modifier.graphicsLayer { alpha = linesAlpha }) {
+            LyricWindow(lyrics, singing, time, size, align = 2, PAST_WINDOW, list)
         }
     }
 }
