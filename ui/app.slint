@@ -148,6 +148,9 @@ export struct ChapterRow {
 
 export struct ItemData {
     id: int,
+    // Still on its way: the words are made up, and only their room shows
+    // (`Words`, src/bones.rs).
+    bones: bool,
     // Something that plays by itself, so it can be dragged as a song.
     song: bool,
     // The song, album, playlist or artist id, to tell if it is playing.
@@ -295,6 +298,8 @@ export struct MixPick {
 // style (kind 1 only): 0 art, 1 numbered with no art, 2 numbered with art
 export struct RowData {
     kind: int,
+    // Standing in for a row still on its way: drawn as Bones, not to be used.
+    bones: bool,
     title: string,
     // kind 8: the line under the heading.
     subtitle: string,
@@ -423,6 +428,10 @@ export struct PageHeader {
     // a bigger one (an artist's liked songs), whose cover and words would
     // only repeat its name.
     slim: bool,
+    // The page is on its way: its words are made up (see ItemData.bones).
+    bones: bool,
+    // Its banner's picture couldn't be had, so none is on its way.
+    art-missing: bool,
     label: string,
     title: string,
     // One line under the title, cut short: an album's or playlist's own
@@ -1495,9 +1504,8 @@ component Loader inherits Rectangle {
     }
 }
 
-// Skeletons stand in for content that is on its way: Loader is for an
-// action in progress, a skeleton is for a list, card or text still
-// loading. Every skeleton is built from Bone. A band of light sweeps
+// Stands in for something on its way: Loader is for an action in progress,
+// a Bone for a picture, words (`Words`) or a card still loading. A band of light sweeps
 // left to right across the window, and each bone shows the part of it
 // over where the bone sits, so one wave passes over the whole skeleton.
 // The bands follow one another 1100px apart at a steady 550px a second,
@@ -1516,6 +1524,39 @@ component Bone inherits Rectangle {
         x: root.first + k * 1100px;
         width: 800px;
         background: @linear-gradient(90deg, #ffffff00 0%, #ffffff16 50%, #ffffff00 100%);
+    }
+}
+
+// Text that may still be on its way. It is laid out from words made up for
+// it, drawn clear with a Bone along them, so what a page shows while it loads
+// is the page itself and can't come to look unlike it. One in a colour of
+// its own makes it clear itself while `bones`.
+component Words inherits Text {
+    in property <bool> bones;
+    color: root.bones ? transparent : Theme.text;
+    if root.bones && root.text != "": Bone {
+        x: root.horizontal-alignment == TextHorizontalAlignment.center ? (root.width - self.width) / 2 : 0px;
+        y: (root.height - self.height) / 2;
+        width: min(root.width, root.preferred-width);
+        height: root.font-size * 0.72;
+        corner: min(7px, self.height / 2);
+    }
+    @children
+}
+
+// Made up songs for a list still loading, to lay its rows out by.
+global Blank {
+    pure function title(seed: int) -> string {
+        return seed == 0 ? "A song with quite a long name" : seed == 1 ? "A shorter song" : seed == 2 ? "Something in between" : "One song";
+    }
+    pure function line(seed: int) -> string {
+        return seed == 0 ? "Some artist \u{2022} 3:21" : seed == 1 ? "Two artists & somebody else" : "Some other artist \u{2022} Album";
+    }
+    public pure function item(seed: int) -> ItemData {
+        return { bones: true, title: self.title(mod(seed * 3, 4)), subtitle: self.line(mod(seed, 3)) };
+    }
+    public pure function card(seed: int) -> ItemData {
+        return { bones: true, title: self.title(mod(seed * 3, 4)), card-line: self.line(mod(seed, 3)) };
     }
 }
 
@@ -1584,45 +1625,6 @@ component AnalysisPill inherits Rectangle {
     }
 }
 
-// Stands in for a SongRow: the art on the left, a title and a line under it.
-component SkeletonRow inherits Rectangle {
-    // Varies the bar lengths so a stack of rows does not look stamped out.
-    in property <int> seed;
-    in property <bool> round;
-    // A track on an album: a short number bone where the art would be.
-    in property <bool> numbered;
-    property <length> left: numbered ? 48px : 64px;
-    property <length> room: self.width - root.left - 14px;
-    height: numbered ? 52px : 60px;
-    if !root.numbered: Bone {
-        x: 8px;
-        y: 8px;
-        width: 44px;
-        height: 44px;
-        corner: root.round ? 22px : 6px;
-    }
-    if root.numbered: Bone {
-        x: 16px;
-        y: 20px;
-        width: 12px;
-        height: 12px;
-        corner: 3px;
-    }
-    Bone {
-        x: root.left;
-        y: root.numbered ? 14px : 17px;
-        width: root.room * (0.62 - mod(root.seed * 7, 5) * 0.055);
-        height: 11px;
-    }
-    Bone {
-        x: root.left;
-        y: root.numbered ? 32px : 36px;
-        width: root.room * (0.34 - mod(root.seed * 3, 4) * 0.035);
-        height: 9px;
-    }
-}
-
-// Stands in for a Card in a carousel.
 // Where every page's content lines up, on the left and as far in on the
 // right: text, art and filled boxes start exactly here, and only a hover
 // fill reaches past it, by `card` (cards, videos) or `row` (headings, song
@@ -1707,182 +1709,6 @@ global ListColumns {
     out property <length> actions: 68px;
 }
 
-component SkeletonCard inherits Rectangle {
-    in property <int> seed;
-    width: 176px;
-    height: 232px;
-    Bone {
-        x: 10px;
-        y: 10px;
-        width: 156px;
-        height: 156px;
-        corner: 10px;
-    }
-    Bone {
-        x: 10px;
-        y: 180px;
-        width: 156px * (0.8 - mod(root.seed * 5, 4) * 0.08);
-        height: 11px;
-    }
-    Bone {
-        x: 10px;
-        y: 201px;
-        width: 156px * (0.5 - mod(root.seed * 3, 3) * 0.07);
-        height: 9px;
-    }
-}
-
-// Stands in for a shelf: its title, then a row of cards.
-component SkeletonShelf inherits Rectangle {
-    in property <int> seed;
-    height: 56px + 236px;
-    Bone {
-        x: 0;
-        y: 16px;
-        width: 150px + mod(root.seed * 37, 4) * 30px;
-        height: 22px;
-        corner: 7px;
-    }
-    for i in 10: SkeletonCard {
-        x: i * 176px - 10px;
-        y: 56px;
-        seed: i + root.seed;
-        visible: self.x < root.width;
-    }
-}
-
-// Stands in for a whole page while it loads, laid out as the page will
-// be, so nothing jumps when it arrives. It sits where the page list does,
-// below the room, title and tabs the layout puts above it. Everything is
-// placed by hand, so it never sizes the window.
-//   style 0: Home under its top: its mood chips, then shelves of cards
-//   style 3: a mood's shelves alone, under the chips held; 4: Home's
-//   style 1: a page of shelves, such as Explore and Library, whose title
-//            only arrives with the page, so a bone holds its 52 pixel band
-//   style 2: search results: the top result, then songs
-component SkeletonPage inherits Rectangle {
-    in property <int> style;
-    clip: true;
-    // Home's mood chips.
-    if root.style == 0: Rectangle {
-        y: 10px;
-        height: 32px;
-        // Widths of 66, 94 and 80 pixels in turn, each placed after the
-        // ones before it with the chip row's 8 pixel gap, starting where
-        // the shelf titles do. The x is the sum of the widths so far.
-        for i in 11: Bone {
-            property <int> r: mod(i, 3);
-            x: 8px + i * (66px + 8px) + 14px * (3 * floor(i / 3) + (self.r == 2 ? 2 : 0));
-            width: 66px + 14px * mod(i * 2, 3);
-            y: 0;
-            height: 32px;
-            corner: 8px;
-            visible: self.x < root.width;
-        }
-    }
-    // A page's title, over the height of its capitals, in the 52 pixel
-    // band it sits in: the same height as Home's chip row.
-    if root.style == 1: Bone {
-        x: 8px;
-        y: 10px;
-        width: 220px;
-        height: 24px;
-        corner: 8px;
-    }
-    // Home's first shelf (style 0, or 4 under the chips held), Tonearm
-    // DJ's: its title, the strip counting down to the next mixes, its cards.
-    property <bool> home: root.style == 0 || root.style == 4;
-    property <length> dj: root.home ? 56px + 72px + 236px : 0;
-    if root.home: Rectangle {
-        y: 52px;
-        Bone {
-            x: 8px;
-            y: 16px;
-            width: 150px;
-            height: 22px;
-            corner: 7px;
-        }
-        Bone {
-            x: 8px;
-            y: 56px + 8px;
-            width: root.width - 26px;
-            height: 56px;
-            corner: 12px;
-        }
-        for i in 10: SkeletonCard {
-            x: 8px + i * 176px - 10px;
-            y: 56px + 72px;
-            seed: i;
-            visible: self.x < root.width;
-        }
-    }
-    if root.style != 2: Rectangle {
-        y: 52px + root.dj;
-        for i in 3: SkeletonShelf {
-            x: 8px;
-            y: i * (56px + 236px);
-            width: root.width - 8px;
-            seed: i * 3;
-            visible: self.y < root.height;
-        }
-    }
-    if root.style == 2: Rectangle {
-        // "Top result", then its card: art, a name and a line under it.
-        Bone {
-            x: 8px;
-            y: 16px;
-            width: 130px;
-            height: 22px;
-            corner: 7px;
-        }
-        Rectangle {
-            x: 8px;
-            y: 56px;
-            width: root.width - 26px;
-            height: 144px;
-            border-radius: 12px;
-            background: #ffffff08;
-            Bone {
-                x: 16px;
-                y: 16px;
-                width: 112px;
-                height: 112px;
-                corner: 10px;
-            }
-            Bone {
-                x: 148px;
-                y: 44px;
-                width: 200px;
-                height: 22px;
-                corner: 7px;
-            }
-            Bone {
-                x: 148px;
-                y: 78px;
-                width: 120px;
-                height: 12px;
-            }
-        }
-        // "Songs", then the rows.
-        Bone {
-            x: 8px;
-            y: 56px + 156px + 16px;
-            width: 90px;
-            height: 22px;
-            corner: 7px;
-        }
-        for i in 8: SkeletonRow {
-            x: 0;
-            y: 56px + 156px + 56px + i * 56px;
-            width: root.width - 10px;
-            seed: i + 2;
-            visible: self.y < root.height;
-        }
-    }
-}
-
-// The sizes of a detail page's hero, shared by the hero and its skeleton
-// so nothing jumps when the real one replaces the stand in.
 // Set from wheel.rs while the wheel or touchpad is scrolling, and for a
 // moment after. Lists and cards hold their hover effects meanwhile, as
 // browsers do. Besides rows flashing as they fly past, a row reacting to
@@ -2464,92 +2290,6 @@ export global Hero {
     public pure function slim(compact: bool) -> length { return Edge.page + disc(compact) + 12px; }
     public pure function height(data: PageHeader, compact: bool) -> length {
         return data.slim ? slim(compact) : top(data, compact) + band(compact) + chips(data);
-    }
-}
-
-// Stands in for a detail page while it loads, laid out as DetailHeader
-// will be, so nothing moves when the page comes: the art and words, the
-// action band, then a list. `data` is the header guessed from the link.
-component SkeletonDetail inherits Rectangle {
-    in property <PageHeader> data;
-    in property <bool> compact;
-    in property <bool> numbered;
-    property <length> top: Hero.top(root.data, root.compact);
-    property <length> art-size: Hero.art(root.compact);
-    property <length> text-x: root.data.banner ? Edge.page : Edge.page * 2 + root.art-size;
-    // The words end level with the art's foot, as the header's do.
-    property <length> words-bottom: root.top - Edge.page;
-    property <length> title-h: root.compact ? 36px : 56px;
-    property <length> disc: Hero.disc(root.compact);
-    clip: true;
-    Rectangle {
-        y: 0;
-        width: parent.width;
-        height: Hero.height(root.data, root.compact);
-        background: root.data.slim ? transparent : #ffffff0a;
-        if root.data.slim: Bone {
-            x: Edge.page;
-            y: Edge.page;
-            width: root.disc;
-            height: root.disc;
-            corner: root.disc / 2;
-        }
-        if root.data.slim: Bone {
-            x: Edge.page + root.disc + 16px;
-            y: Edge.page + (root.disc - self.height) / 2;
-            width: min(parent.width - self.x - Edge.page, 320px);
-            height: 28px;
-            corner: 8px;
-        }
-        if !root.data.slim && !root.data.banner: Bone {
-            x: Edge.page;
-            y: Edge.page;
-            width: root.art-size;
-            height: root.art-size;
-            corner: root.data.round ? root.art-size / 2 : 10px;
-        }
-        if !root.data.slim: Bone {
-            x: root.text-x;
-            y: root.words-bottom - 14px - 10px - root.title-h - 10px - 11px;
-            width: 56px;
-            height: 11px;
-        }
-        if !root.data.slim: Bone {
-            x: root.text-x;
-            y: root.words-bottom - 14px - 10px - root.title-h;
-            width: min(parent.width - root.text-x - Edge.page, root.compact ? 220px : 420px);
-            height: root.title-h;
-            corner: 8px;
-        }
-        if !root.data.slim: Bone {
-            x: root.text-x;
-            y: root.words-bottom - 14px;
-            width: 200px;
-            height: 14px;
-        }
-        if !root.data.slim: Bone {
-            x: Edge.page;
-            y: root.top + Edge.page;
-            width: root.disc;
-            height: root.disc;
-            corner: root.disc / 2;
-        }
-        for i in 3: Bone {
-            visible: !root.data.slim;
-            x: Edge.page + root.disc + 16px + i * 56px + 10px;
-            y: root.top + Edge.page + (root.disc - self.height) / 2;
-            width: 28px;
-            height: 28px;
-            corner: 8px;
-        }
-    }
-    for i in 10: SkeletonRow {
-        x: Edge.page - Edge.row;
-        y: Hero.height(root.data, root.compact) + 12px + 32px + i * (root.numbered ? 52px : 60px);
-        width: root.width - 2 * (Edge.page - Edge.row);
-        numbered: root.numbered;
-        seed: i + 2;
-        visible: self.y < root.height;
     }
 }
 
@@ -3792,42 +3532,6 @@ component Switch inherits Rectangle {
 // service's logo and name before the line, and a round tick at the end,
 // filled in the accent colour when the song is in it. A click anywhere on
 // the row flips it.
-// Stands in for a PlaylistPickRow while the playlists load: the same
-// height and places, so nothing moves when they come.
-component SkeletonPickRow inherits Rectangle {
-    // Varies the bar lengths so a stack of rows does not look stamped out.
-    in property <int> seed;
-    property <length> left: 12px + 44px + 14px;
-    property <length> room: self.width - root.left - 14px - 24px - 12px;
-    height: 56px;
-    Bone {
-        x: 12px;
-        y: 6px;
-        width: 44px;
-        height: 44px;
-        corner: 6px;
-    }
-    Bone {
-        x: root.left;
-        y: 15px;
-        width: root.room * (0.72 - mod(root.seed * 7, 5) * 0.07);
-        height: 12px;
-    }
-    Bone {
-        x: root.left;
-        y: 33px;
-        width: root.room * (0.42 - mod(root.seed * 3, 4) * 0.05);
-        height: 9px;
-    }
-    Bone {
-        x: root.width - 12px - 24px;
-        y: 16px;
-        width: 24px;
-        height: 24px;
-        corner: 12px;
-    }
-}
-
 component ChoiceRow inherits Rectangle {
     in property <string> icon;
     // The icon from the fill weight, for one that has only that.
@@ -4445,9 +4149,8 @@ component PageTitle inherits VerticalLayout {
 
 // A heading's words, in one of two sizes: a page's, or `small`, a side
 // panel's or a part of a part's.
-component HeadingText inherits Text {
+component HeadingText inherits Words {
     in property <bool> small;
-    color: Theme.text;
     font-size: root.small ? 16px : 24px;
     font-weight: 700;
     vertical-alignment: center;
@@ -4459,12 +4162,14 @@ component HeadingText inherits Text {
 component Heading inherits HorizontalLayout {
     in property <string> title;
     in property <bool> small;
+    in property <bool> bones;
     height: 32px;
     spacing: 8px;
     HeadingText {
         horizontal-stretch: 1;
         text: root.title;
         small: root.small;
+        bones: root.bones;
     }
     @children
 }
@@ -4563,20 +4268,22 @@ component LastfmTop inherits VerticalLayout {
 component Chip inherits Rectangle {
     in property <string> text;
     in property <bool> on;
+    in property <bool> bones;
     callback clicked;
     height: 32px;
     width: label.preferred-width + 28px;
     border-radius: 8px;
-    background: root.on ? Theme.text : (touch.has-hover && !Scroll.active) ? #ffffff24 : #ffffff14;
+    background: root.bones ? transparent : root.on ? Theme.text : (touch.has-hover && !Scroll.active) ? #ffffff24 : #ffffff14;
     animate background { duration: Fade.hover; }
     label := Text {
         text: root.text;
-        color: root.on ? #08080a : Theme.text;
+        color: root.bones ? transparent : root.on ? #08080a : Theme.text;
         font-size: 14px;
         font-weight: 600;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
+    if root.bones: Bone { corner: root.border-radius; }
     touch := TouchArea {
         mouse-cursor: Scroll.active ? default : pointer;
         clicked => { root.clicked(); }
@@ -6520,26 +6227,8 @@ component SongCover inherits Rectangle {
     }
 }
 
-component ArtPending inherits Rectangle {
-    in property <bool> waiting;
-    property <bool> gave-up;
-    changed waiting => {
-        if root.waiting {
-            root.gave-up = false;
-        }
-    }
-    Timer {
-        interval: 8s;
-        running: root.waiting && !root.gave-up;
-        triggered => { root.gave-up = true; }
-    }
-    if root.waiting && !root.gave-up: Bone {
-        width: 100%;
-        height: 100%;
-        corner: 0;
-    }
-}
-
+// A picture on its way is always a Bone, and `has` always comes: one that
+// can't be had is sent a stand-in (`App::stand_in`).
 component Art inherits Rectangle {
     in property <image> source;
     in property <bool> has;
@@ -6554,7 +6243,13 @@ component Art inherits Rectangle {
     // The playing song's: fades from one song's cover to the next.
     in property <bool> fades;
     in property <int> song;
-    background: has || motion-t > 0 ? transparent
+    // Off where there may be nothing to show at all, as with no song playing.
+    in property <bool> coming: true;
+    // It fades in over its Bone when it had to be waited for.
+    property <float> shown: root.has ? 1 : 0;
+    animate shown { duration: 220ms; easing: ease-out; }
+    property <bool> still: root.has && (root.fades || root.shown >= 1);
+    background: root.still || motion-t > 0 ? transparent
         : tile == 1 ? @linear-gradient(135deg, #ff4f7b 0%, #ff9a3c 100%)
         : tile == 2 ? @linear-gradient(135deg, #2f7dff 0%, #22c7b8 100%)
         : tile == 3 ? @linear-gradient(135deg, #8b4dff 0%, #e84fd0 100%)
@@ -6563,8 +6258,8 @@ component Art inherits Rectangle {
         : #232329;
     border-radius: round ? self.width / 2 : corner;
     clip: true;
-    ArtPending {
-        waiting: !root.has && root.motion-t <= 0 && root.tile == 0;
+    if root.coming && !root.still && root.motion-t <= 0 && root.tile == 0: Bone {
+        corner: 0;
     }
     if !root.has && root.tile == 1: ArtGlyph {
         text: Icons.sparkle;
@@ -6593,6 +6288,7 @@ component Art inherits Rectangle {
             : "M 12 2.5 A 9.5 9.5 0 1 0 12.01 2.5 M 7.5 14 Q 12 19 16.5 14 M 8.8 9.2 L 8.8 9.8 M 15.2 9.2 L 15.2 9.8";
     }
     if has && !root.fades: Image {
+        opacity: root.shown;
         source: root.source;
         width: 100%;
         height: 100%;
@@ -6652,7 +6348,7 @@ component LinkLine inherits Rectangle {
 // it. It asks where the mouse is rather than taking it from its row, and only
 // while the row has the mouse (`live`). A row that isn't a click all over gives
 // the hand where `over` says, so the two always go together.
-component SongName inherits Text {
+component SongName inherits Words {
     in property <bool> live;
     out property <bool> over: root.live && Pointer.over(root.absolute-position.x, root.absolute-position.y, min(root.width, root.preferred-width), root.height);
     if root.over: LinkLine {
@@ -6668,7 +6364,7 @@ component SongName inherits Text {
 // name in a subtitle. Under the mouse it is underlined and nothing else
 // changes, as every link in the app (see RunLine).
 // A right click passes through as `menu`, so the row's menu still opens.
-component LinkText inherits Text {
+component LinkText inherits Words {
     in property <string> browse;
     in property <color> rest-color: Theme.dim;
     callback open(string);
@@ -6676,7 +6372,7 @@ component LinkText inherits Text {
     // The link is under the mouse. A row it sits in no longer sees the mouse
     // then, so the row asks this to stay lit.
     out property <bool> hovered: (link.has-hover && !Scroll.active);
-    color: root.rest-color;
+    color: root.bones ? transparent : root.rest-color;
     font-size: 14px;
     overflow: elide;
     vertical-alignment: center;
@@ -6712,6 +6408,7 @@ component RunLine inherits Rectangle {
     in property <color> text-color: Theme.dim;
     in property <length> font-size: 14px;
     in property <int> font-weight: 400;
+    in property <bool> bones;
     callback open(string);
     callback menu();
     property <string> line: root.runs.length > 0
@@ -6728,11 +6425,12 @@ component RunLine inherits Rectangle {
     changed line => { root.hot = 0; }
     // One text for the whole line, which keeps its colour under the mouse:
     // a link only gains its underline, as Spotify's.
-    base := Text {
+    base := Words {
+        bones: root.bones;
         width: 100%;
         height: 100%;
         text: root.line;
-        color: root.text-color;
+        color: root.bones ? transparent : root.text-color;
         font-size: root.font-size;
         font-weight: root.font-weight;
         overflow: elide;
@@ -7035,7 +6733,14 @@ component SlimHeader inherits Rectangle {
     in property <PageHeader> data;
     in property <bool> compact;
     callback play();
-    PlayDisc {
+    if root.data.bones: Bone {
+        x: Edge.page;
+        y: Edge.page;
+        width: Hero.disc(root.compact);
+        height: self.width;
+        corner: self.width / 2;
+    }
+    if !root.data.bones: PlayDisc {
         x: Edge.page;
         y: Edge.page;
         size: Hero.disc(root.compact);
@@ -7044,13 +6749,14 @@ component SlimHeader inherits Rectangle {
         tip: self.playing ? "Pause" : "Play";
         clicked => { root.play(); }
     }
-    Text {
+    Words {
+        bones: root.data.bones;
         x: Edge.page + Hero.disc(root.compact) + 16px;
         y: Edge.page;
         width: root.width - self.x - Edge.page;
         height: Hero.disc(root.compact);
         text: root.data.title;
-        color: Theme.text;
+        color: root.data.bones ? transparent : Theme.text;
         font-size: 28px;
         font-weight: 800;
         letter-spacing: -0.02 * 28px;
@@ -7360,6 +7066,7 @@ component ItemLine inherits HorizontalLayout {
         runs: root.links ? root.runs : [];
         text: root.line;
         font-size: root.font-size;
+        bones: root.item.bones;
         open(b) => { root.open(b); }
         menu => { root.menu(); }
     }
@@ -7505,7 +7212,8 @@ component ArtRow inherits Rectangle {
             width: max(0px, root.width - self.x - root.end);
             height: root.title-h;
             text: root.item.title;
-            color: root.is-now ? Theme.accent : Theme.text;
+            bones: root.item.bones;
+            color: root.item.bones ? transparent : root.is-now ? Theme.accent : Theme.text;
             font-size: root.small ? 15px : 16px;
             font-weight: 500;
             vertical-alignment: center;
@@ -7533,63 +7241,41 @@ component ArtRow inherits Rectangle {
     }
 }
 
-// A shared row before what it shows arrives: Bones where its art, title and
-// line go, so the card is the same size either way.
-component RowBones inherits Rectangle {
-    in property <bool> round;
-    in property <length> title-width: 110px;
-    in property <length> line-width: 160px;
-    height: 60px;
-    Bone {
-        x: Edge.row;
-        y: 6px;
-        width: 48px;
-        height: 48px;
-        corner: root.round ? 24px : 6px;
-    }
-    Bone {
-        x: Edge.row + 48px + 12px;
-        y: 14px;
-        width: root.title-width;
-        height: 12px;
-    }
-    Bone {
-        x: Edge.row + 48px + 12px;
-        y: 36px;
-        width: root.line-width;
-        height: 10px;
-    }
-}
-
 // A person on Now playing's Credits card: their picture (their first letter
 // until it arrives), name and roles, a chevron at the end. The whole row
 // opens their page.
 component CreditRow inherits ArtRow {
     in property <CreditData> credit;
+    // Which of the people still on their way, for how long its words are.
+    in property <int> seed;
+    property <ItemData> blank: Blank.item(root.seed);
     callback chosen(string);
     // The pointer came to the row: its link can be looked up ahead of a click.
     callback looked-at(string);
     item: {
-        title: root.credit.names,
-        subtitle: root.credit.role,
+        bones: root.credit.pending,
+        title: root.credit.pending ? root.blank.title : root.credit.names,
+        subtitle: root.credit.pending ? root.blank.subtitle : root.credit.role,
         art: root.credit.art,
         has-art: root.credit.has-art,
         round: true,
     };
-    letter: root.credit.letter;
+    letter: root.credit.pending ? "" : root.credit.letter;
     links: false;
     end: Edge.row + 24px;
-    hovered: touch.has-hover && !Scroll.active;
+    hovered: touch.has-hover && !root.credit.pending && !Scroll.active;
     touch := TouchArea {
-        mouse-cursor: Scroll.active ? default : pointer;
+        enabled: !root.credit.pending;
+        mouse-cursor: Scroll.active || root.credit.pending ? default : pointer;
         clicked => { root.chosen(root.credit.link); }
         changed has-hover => {
-            if self.has-hover {
+            if self.has-hover && !root.credit.pending {
                 root.looked-at(root.credit.link);
             }
         }
     }
     Icon {
+        visible: !root.credit.pending;
         x: root.width - Edge.row - self.width;
         y: (root.height - self.height) / 2;
         width: 20px;
@@ -7787,23 +7473,11 @@ component SongPickRow inherits ArtRow {
     art-x: 12px;
     end: 12px;
     links: false;
-    hovered: touch.has-hover && !Scroll.active;
+    hovered: touch.has-hover && !root.item.bones && !Scroll.active;
     touch := TouchArea {
-        mouse-cursor: Scroll.active ? default : pointer;
+        enabled: !root.item.bones;
+        mouse-cursor: Scroll.active || root.item.bones ? default : pointer;
         clicked => { root.clicked(); }
-    }
-}
-
-// `SongPickRow`s still loading.
-component SongPickBones inherits VerticalLayout {
-    for i in 6: Rectangle {
-        height: 60px;
-        RowBones {
-            x: 12px - Edge.row;
-            width: parent.width - self.x;
-            title-width: 180px - mod(i * 7, 5) * 14px;
-            line-width: 230px - mod(i * 3, 4) * 22px;
-        }
     }
 }
 
@@ -7879,18 +7553,10 @@ component LabList inherits VerticalLayout {
     if root.loading && root.songs.length == 0: VerticalLayout {
         for i in 3: Rectangle {
             height: 60px;
-            Bone {
-                x: 0;
-                y: (parent.height - self.height) / 2;
-                width: 24px;
-                height: 24px;
-                corner: 12px;
-            }
-            RowBones {
-                x: 36px - Edge.row;
-                width: parent.width - self.x;
-                title-width: 200px - mod(i * 7, 5) * 14px;
-                line-width: 260px - mod(i * 3, 4) * 22px;
+            LabRow {
+                x: -Edge.row;
+                width: parent.width + 2 * Edge.row;
+                song: { item: Blank.item(i), stage: LabStage.idle };
             }
         }
     }
@@ -7925,25 +7591,30 @@ component PlaylistPickRow inherits ArtRow {
     in property <image> art;
     in property <bool> has-art;
     in property <bool> on;
+    // One of the rows shown while the playlists load.
+    in property <bool> bones;
     callback clicked;
     item: {
+        bones: root.bones,
         title: root.title,
         subtitle: (root.spotify ? "Spotify" : "YouTube Music") + (root.subline != "" ? " • " + root.subline : ""),
         art: root.art,
         has-art: root.has-art,
     };
-    badge: root.spotify ? @image-url("spotify.svg") : @image-url("youtubemusic.svg");
+    badge: root.bones ? @image-url("") : root.spotify ? @image-url("spotify.svg") : @image-url("youtubemusic.svg");
     badge-color: root.spotify ? #1db954 : #ff0000;
     // Its own place in the picker, lined up with the overlay's search.
     art-x: 12px;
     end: 48px;
     links: false;
-    hovered: touch.has-hover && !Scroll.active;
+    hovered: touch.has-hover && !root.bones && !Scroll.active;
     touch := TouchArea {
-        mouse-cursor: Scroll.active ? default : pointer;
+        enabled: !root.bones;
+        mouse-cursor: Scroll.active || root.bones ? default : pointer;
         clicked => { root.clicked(); }
     }
     Tick {
+        opacity: root.bones ? 0.35 : 1;
         x: root.width - 12px - self.width;
         y: (root.height - self.height) / 2;
         on: root.on;
@@ -8180,11 +7851,12 @@ component SongRow inherits SongSource {
                     background: Theme.faint;
                 }
             }
-            Text {
+            Words {
+                bones: root.item.bones;
                 x: root.wide-number ? 14px : 0px;
                 width: parent.width - self.x;
                 text: root.hovered || root.is-now ? "" : root.number;
-                color: root.current ? Theme.accent : Theme.dim;
+                color: root.item.bones ? transparent : root.current ? Theme.accent : Theme.dim;
                 font-size: 16px;
                 horizontal-alignment: center;
                 vertical-alignment: center;
@@ -8261,7 +7933,8 @@ component SongRow inherits SongSource {
                     x: 0;
                     width: min(self.preferred-width, parent.width - parent.badge-room);
                     text: item.title;
-                    color: current || root.is-now ? Theme.accent : Theme.text;
+                    bones: root.item.bones;
+                    color: root.item.bones ? transparent : current || root.is-now ? Theme.accent : Theme.text;
                     font-size: root.dense ? 15px : 16px;
                     font-weight: 500;
                     overflow: elide;
@@ -8284,6 +7957,7 @@ component SongRow inherits SongSource {
                     saves: true;
                 }
                 RunLine {
+                    bones: root.item.bones;
                     text: item.subtitle;
                     runs: root.columns.album ? item.short-runs : item.runs;
                     changed hovered => { root.sub-hot = self.hovered; }
@@ -8296,6 +7970,7 @@ component SongRow inherits SongSource {
             width: ListColumns.artist * root.width;
             alignment: center;
             RunLine {
+                bones: root.item.bones;
                 height: 18px;
                 text: item.subtitle;
                 runs: root.columns.album ? item.short-runs : item.runs;
@@ -8396,10 +8071,11 @@ component SongRow inherits SongSource {
                 }
             }
         }
-        if root.columns.plays: Text {
+        if root.columns.plays: Words {
+            bones: root.item.bones;
             width: ListColumns.plays;
             text: item.plays;
-            color: Theme.dim;
+            color: root.item.bones ? transparent : Theme.dim;
             font-size: 14px;
             vertical-alignment: center;
             overflow: elide;
@@ -8407,6 +8083,7 @@ component SongRow inherits SongSource {
         if root.columns.album: LinkText {
             // Add is wider than the length, and takes the rest from here.
             width: root.width * ListColumns.album - (root.addable ? 22px : 0px);
+            bones: root.item.bones;
             text: item.album;
             browse: item.album-browse;
             changed hovered => { root.album-hot = self.hovered; }
@@ -8476,11 +8153,12 @@ component SongRow inherits SongSource {
         if !root.addable: Rectangle {
             width: 40px;
             // An hour or longer reaches out to the left, keeping the columns in line.
-            Text {
+            Words {
+                bones: root.item.bones;
                 x: parent.width - self.width;
                 y: (parent.height - self.height) / 2;
                 text: item.duration;
-                color: Theme.dim;
+                color: root.item.bones ? transparent : Theme.dim;
                 font-size: 14px;
             }
         }
@@ -9842,8 +9520,8 @@ component SearchBox inherits Rectangle {
             }
         }
         if root.loading && root.rows.length == 0: VerticalLayout {
-            for i in 6: SkeletonRow {
-                seed: i;
+            for i in 6: SuggestRow {
+                data: { kind: 1, item: Blank.item(i) };
             }
         }
         for row[i] in root.rows: SuggestRow {
@@ -9927,7 +9605,8 @@ component TopResult inherits Rectangle {
             SongName {
                 live: touch.has-hover && !Scroll.active && root.item.song;
                 text: root.item.title;
-                color: root.is-now ? Theme.accent : Theme.text;
+                bones: root.item.bones;
+                color: root.item.bones ? transparent : root.is-now ? Theme.accent : Theme.text;
                 font-size: root.small ? 20px : 26px;
                 font-weight: 800;
                 overflow: elide;
@@ -9947,6 +9626,7 @@ component TopResult inherits Rectangle {
             width: 48px;
             height: 48px;
             border-radius: 24px;
+            visible: !root.item.bones;
             background: (play-touch.has-hover && !Scroll.active) ? #ff6b84 : Theme.accent;
             animate background { duration: Fade.hover; }
             if root.is-now && !(play-touch.has-hover && !Scroll.active): Bars {
@@ -10005,37 +9685,40 @@ component EpisodeRow inherits Rectangle {
         source: root.item.art;
         has: root.item.has-art;
     }
-    Text {
+    Words {
         x: Edge.row + 128px + 16px;
         y: 14px;
         width: parent.width - self.x - Edge.row;
         height: 72px;
         text: root.item.title;
-        color: root.is-now ? Theme.accent : Theme.text;
+        bones: root.item.bones;
+        color: root.item.bones ? transparent : root.is-now ? Theme.accent : Theme.text;
         font-size: 16px;
         font-weight: 700;
         vertical-alignment: center;
         wrap: word-wrap;
         overflow: elide;
     }
-    Text {
+    Words {
         x: Edge.row;
         y: 98px;
         width: parent.width - 2 * Edge.row;
         height: 40px;
         text: root.item.about;
-        color: Theme.dim;
+        bones: root.item.bones;
+        color: root.item.bones ? transparent : Theme.dim;
         font-size: 14px;
         wrap: word-wrap;
         overflow: elide;
     }
-    Text {
+    Words {
         x: Edge.row;
         y: 140px;
         width: parent.width - 2 * Edge.row;
         height: 18px;
         text: root.item.episode-line;
-        color: Theme.text;
+        bones: root.item.bones;
+        color: root.item.bones ? transparent : Theme.text;
         font-size: 13px;
         overflow: elide;
     }
@@ -10218,7 +9901,8 @@ component Card inherits Rectangle {
             y: 176px;
             width: 156px;
             text: item.title;
-            color: Theme.text;
+            bones: item.bones;
+            color: item.bones ? transparent : Theme.text;
             font-size: 16px;
             font-weight: 600;
             overflow: elide;
@@ -10239,12 +9923,13 @@ component Card inherits Rectangle {
             open(b) => { root.open(b); }
             menu => { root.menu(); }
         }
-        if item.round: Text {
+        if item.round: Words {
+            bones: item.bones;
             x: 10px;
             y: 200px;
             width: 156px;
             text: item.card-line;
-            color: Theme.dim;
+            color: item.bones ? transparent : Theme.dim;
             font-size: 14px;
             overflow: elide;
             horizontal-alignment: center;
@@ -10396,11 +10081,9 @@ export global HomeTop {
     out property <length> tiles-y: 284px;
     out property <length> tile-h: 64px;
     out property <length> tile-gap: 12px;
-    // The height of Home's top (kind 22) with `style` rows of shortcuts,
-    // and of what stands in under it (23, as `SkeletonPage`'s style).
-    public pure function height(kind: int, style: int) -> length {
-        return kind == 22 ? self.tiles-y + 4px + style * (self.tile-h + self.tile-gap)
-            : (style == 0 ? 52px : 0px) + (style == 3 ? 0px : 364px) + 3 * 292px;
+    // The height of Home's top (kind 22) with this many rows of shortcuts.
+    public pure function height(rows: int) -> length {
+        return self.tiles-y + 4px + rows * (self.tile-h + self.tile-gap);
     }
 }
 
@@ -10546,6 +10229,8 @@ export global SongGrids {
 // Songs four to a column, three columns across, paging sideways.
 component SongGrid inherits Rectangle {
     in property <[ItemData]> cards;
+    // Still loading: no way to scroll yet.
+    property <bool> bones: root.cards.length > 0 && root.cards[0].bones;
     callback activated(int);
     // The art's play button: plays the song, or pauses it while it plays.
     callback play(int);
@@ -10613,7 +10298,7 @@ component SongGrid inherits Rectangle {
         tip: "Scroll left";
         clicked => { flick.content-x = min(0px, flick.content-x + root.col-w * 3); }
     }
-    if flick.content-x > flick.width - flick.content-width: IconButton {
+    if flick.content-x > flick.width - flick.content-width && !root.bones: IconButton {
         x: root.width - 40px;
         y: (root.height - 36px) / 2;
         icon: Icons.right;
@@ -10674,7 +10359,7 @@ component VideoCard inherits Rectangle {
                 tint: #ffffff;
                 running: true;
             }
-            if !(root.is-now && Now.playing): Icon {
+            if !(root.is-now && Now.playing) && !card.bones: Icon {
                 text: Icons.play;
                 fill: true;
                 tone: IconTone.art;
@@ -10689,17 +10374,19 @@ component VideoCard inherits Rectangle {
             y: VideoCards.art-h + 20px;
             width: VideoCards.card-w;
             text: card.title;
-            color: root.is-now ? Theme.accent : Theme.text;
+            bones: card.bones;
+            color: card.bones ? transparent : root.is-now ? Theme.accent : Theme.text;
             font-size: 15px;
             font-weight: 600;
             overflow: elide;
         }
-        Text {
+        Words {
+            bones: card.bones;
             x: root.pad;
             y: VideoCards.art-h + 42px;
             width: VideoCards.card-w;
             text: card.card-line;
-            color: Theme.dim;
+            color: card.bones ? transparent : Theme.dim;
             font-size: 13px;
             overflow: elide;
         }
@@ -10775,6 +10462,7 @@ component ChipRow inherits Rectangle {
             for chip in root.chips: Chip {
                 text: chip.title;
                 on: chip.explicit;
+                bones: chip.bones;
                 clicked => { root.clicked(chip.id); }
             }
         }
@@ -11095,6 +10783,8 @@ component SignInStrip inherits Rectangle {
 
 component Carousel inherits Rectangle {
     in property <[ItemData]> cards;
+    // Still loading: no way to scroll yet.
+    property <bool> bones: root.cards.length > 0 && root.cards[0].bones;
     callback activated(int);
     callback play(int);
     callback rested(int);
@@ -11136,7 +10826,7 @@ component Carousel inherits Rectangle {
         tip: "Scroll left";
         clicked => { flick.content-x = min(0px, flick.content-x + flick.width * 0.8); }
     }
-    if flick.content-x > flick.width - flick.content-width: IconButton {
+    if flick.content-x > flick.width - flick.content-width && !root.bones: IconButton {
         x: root.width - 40px;
         y: 70px;
         icon: Icons.right;
@@ -11203,6 +10893,7 @@ component Appear inherits Rectangle {
 // The heading above a shelf, with "Play all" and "Show all" when it has them.
 component SectionHeader inherits Rectangle {
     in property <string> title;
+    in property <bool> bones;
     in property <bool> more;
     in property <bool> play-all;
     callback more-clicked;
@@ -11213,6 +10904,7 @@ component SectionHeader inherits Rectangle {
         y: 19px;
         width: parent.width - 2 * Edge.row;
         title: root.title;
+        bones: root.bones;
         if root.play-all: PillButton {
             small: true;
             text: "Play all";
@@ -11836,6 +11528,17 @@ component ListTools inherits Rectangle {
     }
 }
 
+// A page's action still on its way, in the room of its HeroIcon.
+component HeroIconBone inherits Rectangle {
+    width: max(40px, IconSize.page + 13px);
+    height: self.width;
+    Bone {
+        width: IconSize.page; // centred
+        height: self.width; // centred
+        corner: 8px;
+    }
+}
+
 // The top of an artist, album or playlist page. It is the first row of the
 // list, so it scrolls away with it. Everything inside is placed by hand in
 // bands of fixed height (see Hero), so the row never feeds back into the
@@ -11933,8 +11636,17 @@ component DetailHeader inherits Rectangle {
         background: @linear-gradient(180deg, root.tint.with-alpha(0.40) 0%, root.tint.with-alpha(0) 100%);
     }
 
+    // The banner fades in over its Bone.
+    property <float> come: root.data.has-art ? 1 : 0;
+    animate come { duration: 220ms; easing: ease-out; }
+    if root.banner && root.come < 1 && !root.data.art-missing: Bone {
+        y: 0;
+        height: root.top;
+        corner: 0;
+    }
     if root.banner && root.data.has-art && !root.lifted: Rectangle {
         y: 0;
+        opacity: root.come;
         height: root.top;
         clip: true;
         Image {
@@ -12098,9 +11810,10 @@ component DetailHeader inherits Rectangle {
                     source: @image-url("tonearm-wave.svg");
                     colorize: #ffffff;
                 }
-                Text {
+                Words {
+                    bones: root.data.bones;
                     text: root.data.label;
-                    color: Theme.soft;
+                    color: root.data.bones ? transparent : Theme.soft;
                     font-size: root.data.dj ? 12px : 14px;
                     letter-spacing: root.data.dj ? 1.6px : 0px;
                     font-weight: 700;
@@ -12110,10 +11823,11 @@ component DetailHeader inherits Rectangle {
             }
             // A line of Figtree is 1.2 of its size, its capitals in the
             // middle: kept to 1.1 here, so the words under it sit close.
-            Text {
+            Words {
+                bones: root.data.bones;
                 height: root.title-size * 1.1 + 4px;
                 text: root.data.title;
-                color: #ffffff;
+                color: root.data.bones ? transparent : #ffffff;
                 font-size: root.title-size;
                 font-weight: 800;
                 letter-spacing: -0.035 * root.title-size;
@@ -12215,9 +11929,10 @@ component DetailHeader inherits Rectangle {
                     open => { root.byline-clicked(); }
                     menu => { root.menu(); }
                 }
-                if root.data.meta != "": Text {
+                if root.data.meta != "": Words {
+                    bones: root.data.bones;
                     text: root.data.byline != "" ? "\u{2022} " + root.data.meta : root.data.meta;
-                    color: Theme.soft;
+                    color: root.data.bones ? transparent : Theme.soft;
                     font-size: 14px;
                     vertical-alignment: center;
                     horizontal-stretch: 1;
@@ -12250,7 +11965,12 @@ component DetailHeader inherits Rectangle {
         if root.data.can-play: VerticalLayout {
             alignment: center;
             padding-right: 8px;
-            PlayDisc {
+            if root.data.bones: Bone {
+                width: root.disc;
+                height: root.disc;
+                corner: root.disc / 2;
+            }
+            if !root.data.bones: PlayDisc {
                 size: root.disc;
                 playing: Now.page != "" && Now.page == Now.from && Now.playing;
                 starting: Now.page != "" && Now.page == Now.starting;
@@ -12261,7 +11981,8 @@ component DetailHeader inherits Rectangle {
         }
         if root.data.can-shuffle && root.show1: VerticalLayout {
             alignment: center;
-            HeroIcon {
+            if root.data.bones: HeroIconBone { }
+            if !root.data.bones: HeroIcon {
                 icon: Icons.shuffle;
                 tip: "Shuffle play";
                 clicked => { root.shuffle(); }
@@ -12297,7 +12018,8 @@ component DetailHeader inherits Rectangle {
             alignment: center;
             // Saved straight to the library: a page has no playlists to
             // pick.
-            save-icon := HeroIcon {
+            if root.data.bones: HeroIconBone { }
+            if !root.data.bones: save-icon := HeroIcon {
                 on: root.data.liked;
                 tip: root.data.liked ? "Remove from library" : "Save to library";
                 SaveMark {
@@ -12330,7 +12052,11 @@ component DetailHeader inherits Rectangle {
         // wide as the icons' beside it.
         if root.data.can-play || root.data.can-shuffle || root.data.byline-browsable || root.fit < 5: Rectangle {
             width: 48px;
-            MoreButton {
+            if root.data.bones: HeroIconBone {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+            }
+            if !root.data.bones: MoreButton {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
                 bare: true;
@@ -12990,11 +12716,10 @@ component HelloLine inherits Rectangle {
 // A shortcut at Home's top: a shared row in a box of its own.
 component HomeTile inherits ArtRow {
     callback clicked();
-    links: false;
     playable: true;
     play-button: true;
     height: HomeTop.tile-h;
-    hovered: (touch.has-hover || root.art-hovered) && !Scroll.active;
+    hovered: (touch.has-hover || root.art-hovered || root.link-hovered) && !Scroll.active;
     background: root.hovered ? #ffffff24 : #ffffff14;
     animate background { duration: Fade.hover; }
     touch := TouchArea {
@@ -13020,6 +12745,7 @@ component HomeTopRow inherits Rectangle {
     in property <int> rows;
     callback toggle-play();
     callback menu(int);
+    callback open(string);
     // The milliseconds since it came in (`LyricsIn`).
     property <float> now: HomeTop.here ? LyricsIn.whole : 0;
     animate now { duration: LyricsIn.whole * 1ms; }
@@ -13082,6 +12808,7 @@ component HomeTopRow inherits Rectangle {
         song-source: 12;
         clicked => { HomeTop.tile-open(i); }
         play => { HomeTop.tile-play(i); }
+        open(b) => { root.open(b); }
         menu => { root.menu(i); }
     }
 }
@@ -13755,6 +13482,8 @@ export component AppWindow inherits Window {
     // page
     in property <[RowData]> rows;
     in property <string> page-title;
+    // The title is made up while the page's own is on its way.
+    in property <bool> page-title-bones;
     // Library's Sort by: the orders there are, and the one picked.
     in property <[string]> library-orders;
     in-out property <int> library-order;
@@ -15640,8 +15369,7 @@ export component AppWindow inherits Window {
             : kind == 19 ? 0px
             : kind == 20 ? root.aside-room
             : kind == 21 ? 206px
-            // Home's top, and what stands in under it.
-            : kind == 22 || kind == 23 ? HomeTop.height(kind, style)
+            : kind == 22 ? HomeTop.height(style)
             : 120px;
     }
 
@@ -16207,9 +15935,9 @@ export component AppWindow inherits Window {
                         alignment: start;
                         horizontal-stretch: 1;
                         spacing: 2px;
-                        Text {
+                        Words {
+                            bones: root.page-title-bones;
                             text: root.page-title;
-                            color: Theme.text;
                             font-size: 32px;
                             font-weight: 800;
                             overflow: elide;
@@ -16317,22 +16045,6 @@ export component AppWindow inherits Window {
                                 act(action) => { root.sync-act(synced.key, action); }
                             }
                         }
-                    }
-                    // Stand ins while the page loads. They sit where the list
-                    // does, so the room, title and tabs above come from the
-                    // layout and the skeletons only mimic the rows.
-                    if root.loading && root.rows.length == 0 && root.header.kind == 0: SkeletonPage {
-                        x: 16px;
-                        style: root.search-tab >= 0 ? 2 : 1;
-                        width: parent.width - 22px;
-                        height: parent.height;
-                    }
-                    if root.loading && root.rows.length == 0 && root.header.kind != 0: SkeletonDetail {
-                        width: parent.width;
-                        height: parent.height;
-                        compact: root.compact;
-                        data: root.header;
-                        numbered: root.header.kind == 2 || root.header.kind == 4;
                     }
                     // A search that found nothing, said in the middle of the page.
                     if !root.loading && root.rows.length == 0 && root.page-empty != "": VerticalLayout {
@@ -16494,6 +16206,7 @@ export component AppWindow inherits Window {
                                     x: Edge.page - Edge.row;
                                     width: parent.width - 2 * (Edge.page - Edge.row) - parent.column-room;
                                     title: row.title;
+                                    bones: row.bones;
                                     more: row.more;
                                     more-clicked => { root.show-all(row.more-id); }
                                     play-all: row.play-count > 0;
@@ -16615,14 +16328,7 @@ export component AppWindow inherits Window {
                                     rows: row.style;
                                     toggle-play => { root.toggle-play(); }
                                     menu(id) => { root.show-menu(12, id); }
-                                }
-                                if row.kind == 23: SkeletonPage {
-                                    x: Edge.page - Edge.row;
-                                    // Its shelves start under chips of its own.
-                                    y: row.style == 0 ? 0px : -52px;
-                                    width: parent.width - Edge.page + 2px;
-                                    height: parent.height - self.y;
-                                    style: row.style;
+                                    open(b) => { root.open-browse(b); }
                                 }
                                 if row.kind == 12: ChipRow {
                                     x: Edge.page;
@@ -16652,7 +16358,14 @@ export component AppWindow inherits Window {
                                     activated => { root.item-activated(row.cards[0].id); }
                                 }
                                 // Style 1: today's mixes are made, it fades out.
-                                if row.kind == 18: DjMaking {
+                                if row.kind == 18 && row.bones: Bone {
+                                    x: Edge.page;
+                                    y: 8px;
+                                    width: parent.width - 2 * Edge.page;
+                                    height: 56px;
+                                    corner: 12px;
+                                }
+                                if row.kind == 18 && !row.bones: DjMaking {
                                     // The bump jolts it side to side, tilting.
                                     x: Edge.page + DjCard.shake-x * 1px;
                                     y: 8px;
@@ -16826,41 +16539,45 @@ export component AppWindow inherits Window {
                                         }
                                     }
                                 }
-                                // A suggestion on its way, as tall as the song
-                                // row that takes its place.
-                                if row.kind == 16: SkeletonRow {
+                                // A suggestion on its way, as the song row that
+                                // takes its place.
+                                if row.kind == 16: SongRow {
                                     x: Edge.page - Edge.row;
-                                    y: -2px;
+                                    y: 0;
                                     width: parent.width - 2 * (Edge.page - Edge.row);
-                                    seed: row.number;
+                                    item: Blank.item(row.number);
+                                    columns: root.columns-of(3, 0px);
+                                    addable: true;
                                 }
                                 // More to load. Under a grid of cards (style
-                                // 1), a line of cards' bones, as many as fit;
-                                // under rows, two rows' bones.
+                                // 1), a line of cards on their way, as many as
+                                // fit; under rows, two rows, numbered from
+                                // `number` in a numbered list and without art
+                                // (style 2) in one that has none.
                                 if row.kind == 3 && row.style == 1: Appear {
                                     appeared => { root.load-more(); }
-                                    for i in 12: SkeletonCard {
-                                        x: 16px + i * 176px;
+                                    for i in 12: Card {
+                                        x: Edge.page - Edge.card + i * 176px;
                                         y: 0;
-                                        seed: i;
+                                        item: Blank.card(i);
                                         visible: self.x + self.width <= parent.width - 16px;
                                     }
                                 }
                                 if row.kind == 3 && row.style != 1: Appear {
                                     appeared => { root.load-more(); }
-                                    SkeletonRow {
-                                        y: 0;
-                                        x: 16px;
-                                        width: parent.width - 32px;
-                                        seed: 1;
-                                    }
-                                    SkeletonRow {
-                                        y: 60px;
-                                        x: 16px;
-                                        width: parent.width - 32px;
-                                        seed: 4;
+                                    for i in 2: SongRow {
+                                        x: Edge.page - Edge.row;
+                                        y: i * self.height;
+                                        width: parent.width - 2 * (Edge.page - Edge.row);
+                                        item: Blank.item(i + 1);
+                                        number: row.number > 0 ? row.number + i : 0;
+                                        wide-number: root.chart;
+                                        dense: root.list-dense && row.number > 0;
+                                        show-art: row.style != 2 && !self.dense;
                                     }
                                 }
+                                // Nothing here to use yet.
+                                if row.bones || row.kind == 3 || row.kind == 16: TouchArea { }
                             }
                         }
                     }
@@ -16899,7 +16616,7 @@ export component AppWindow inherits Window {
                         opacity: page-box.named ? 1 : 0;
                         animate opacity { duration: 180ms; easing: ease-out; }
                         // The same button as the page's own, mix mode look and all.
-                        if root.header.can-play: PlayDisc {
+                        if root.header.can-play && !root.header.bones: PlayDisc {
                             x: 16px;
                             y: 10px;
                             size: 44px;
@@ -16917,7 +16634,7 @@ export component AppWindow inherits Window {
                             y: 0;
                             height: 64px;
                             width: parent.width - self.x - (list-tools.shown ? Edge.page + list-tools.width : 0px) - 16px;
-                            text: root.header.title;
+                            text: root.header.bones ? "" : root.header.title;
                             color: Theme.text;
                             font-size: 24px;
                             font-weight: 800;
@@ -16933,7 +16650,7 @@ export component AppWindow inherits Window {
                             // Beside the header's actions, then in the middle of the bar.
                             y: max((64px - self.height) / 2, self.hero-top + Hero.top(root.header, root.compact)
                                 + Edge.page + (Hero.disc(root.compact) - self.height) / 2);
-                            shown: root.header.has-list && !root.header.slim && root.rows.length > 0 && root.rows[0].kind == 4;
+                            shown: root.header.has-list && !root.header.bones && !root.header.slim && root.rows.length > 0 && root.rows[0].kind == 4;
                             album: root.header.kind == 2 || root.header.kind == 4;
                             compact: root.compact;
                             sort-name: root.sort-name;
@@ -19865,9 +19582,7 @@ export component AppWindow inherits Window {
                     // Not drawn at all meanwhile, not just clear: its
                     // cover's fade alone is some sixty strips.
                     visible: root.expand-t <= 0;
-                    ArtPending {
-                        waiting: !root.track-has-art && root.motion-t <= 0;
-                    }
+                    if root.has-track && !root.track-has-art && root.motion-t <= 0: Bone { corner: 0; }
                     if root.square-t > 0 && !root.mix-anim: Rectangle {
                         background: black;
                         opacity: root.square-t;
@@ -20184,10 +19899,11 @@ export component AppWindow inherits Window {
                         activated => { root.queue-activated(root.up-next-at[1]); }
                         menu => { root.show-menu(1, root.up-next-at[1]); }
                     }
-                    if root.up-next.length <= 1: RowBones {
+                    if root.up-next.length <= 1: ArtRow {
                         x: Edge.row;
                         y: 42px;
                         width: parent.width - 2 * Edge.row;
+                        item: Blank.item(2);
                     }
                 }
                 if root.has-track && root.artist-about.shown: ArtistAboutCard {
@@ -20216,14 +19932,8 @@ export component AppWindow inherits Window {
                                 : credit.foot ? 28px
                                 : max(22px, credit-names.y + credit-names.height) + 6px;
                             visible: self.shown;
-                            if credit.person && credit.pending: RowBones {
-                                x: Edge.row;
-                                width: parent.width - 2 * Edge.row;
-                                round: true;
-                                title-width: 90px + mod(i, 3) * 20px;
-                                line-width: 130px - mod(i, 3) * 15px;
-                            }
-                            if credit.person && !credit.pending: CreditRow {
+                            if credit.person: CreditRow {
+                                seed: i;
                                 x: Edge.row;
                                 width: parent.width - 2 * Edge.row;
                                 credit: credit;
@@ -22631,9 +22341,7 @@ export component AppWindow inherits Window {
             clip: true;
             // Only seen while there is no cover. It fades as the cover grows.
             background: root.panel-color.transparentize(parent.t);
-            ArtPending {
-                waiting: !root.track-has-art && root.motion-t <= 0;
-            }
+            if root.has-track && !root.track-has-art && root.motion-t <= 0: Bone { corner: 0; }
             // Through a mix, the pair below instead.
             if root.square-t > 0 && !root.mix-anim: Rectangle {
                 background: black;
@@ -23484,6 +23192,7 @@ export component AppWindow inherits Window {
                 // Always the still cover. The animated one plays in Now playing.
                 source: root.track-thumb;
                 has: root.track-has-art;
+                coming: root.has-track;
                 fades: true;
                 song: root.track-song;
                 // The song going out, fading off the new one's cover.
@@ -24920,8 +24629,10 @@ export component AppWindow inherits Window {
         // A gap under the line, as over the footer's.
         Rectangle { height: 6px; }
         // As many stand-in rows as the list has room for.
-        if root.save-loading: VerticalLayout {
-            for i in floor(360px / 56px): SkeletonPickRow { seed: i; }
+        for i in (root.save-loading ? 6 : 0): PlaylistPickRow {
+            bones: true;
+            title: Blank.item(i).title;
+            subline: "12 songs";
         }
         for row in root.save-rows: PlaylistPickRow {
             title: row.title;
@@ -24951,7 +24662,7 @@ export component AppWindow inherits Window {
         closed => { root.swap-open = false; }
         // A gap under the line, as over the footer's.
         Rectangle { height: 6px; }
-        if root.swap-loading: SongPickBones { }
+        for i in (root.swap-loading ? 6 : 0): SongPickRow { item: Blank.item(i); }
         if root.swap-others.length > 0: OverlayWords {
             SectionLabel { text: "Your other picks"; }
         }
@@ -24992,7 +24703,7 @@ export component AppWindow inherits Window {
         closed => { root.studio-open = false; }
         // A gap under the line, as over the footer's.
         Rectangle { height: 6px; }
-        if root.studio-loading: SongPickBones { }
+        for i in (root.studio-loading ? 6 : 0): SongPickRow { item: Blank.item(i); }
         if !root.studio-loading && root.studio-found.length == 0: OverlayWords {
             Text {
                 text: root.studio-note;
@@ -27197,6 +26908,7 @@ export component MiniWindow inherits Window {
         height: root.cover;
         source: root.track-art;
         has: root.track-has-art;
+        coming: root.has-track;
         fades: true;
         song: root.track-song;
     }

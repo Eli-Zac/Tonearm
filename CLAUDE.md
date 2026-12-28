@@ -14,6 +14,11 @@
 - Build from the shared components (sheets, overlays, shapes, rows) rather
   than hand-made ones; a hook refuses hand-made overlays.
 - A loading state never moves other elements on the page.
+- On Windows a page, row or card draws its own loading look: the real
+  component with `bones` set, its made-up words laid out by `Words`
+  (src/bones.rs, `Blank` in ui/app.slint). The UI crate's build refuses a
+  component made to stand in for another. A picture is a Bone until it shows,
+  and every request for one ends in a picture or a stand-in.
 - Everything on a page lines up on one edge: text, art and filled boxes
   start exactly on it, and only a hover fill reaches past. On Windows, place
   page rows from the `Edge` global in ui/app.slint, never with a number of

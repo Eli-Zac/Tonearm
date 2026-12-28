@@ -9,6 +9,7 @@ fn main() {
     check_hover_fades("../../ui/app.slint");
     check_scrollers("../../ui/app.slint");
     check_song_columns("../../ui/app.slint");
+    check_bones("../../ui/app.slint");
     let config = slint_build::CompilerConfiguration::new().with_style("fluent-dark".into());
     slint_build::compile_with_config("../../ui/app.slint", config).expect("slint build failed");
 }
@@ -94,6 +95,23 @@ fn write_icons(source: &str, out: &str) {
     s += "}\n";
     if std::fs::read_to_string(out).ok().map(|o| o.replace("\r\n", "\n")) != Some(s.clone()) {
         std::fs::write(out, s).expect("ui/icons.slint");
+    }
+}
+
+/// Stops the build at a component made to stand in for another while it
+/// loads: a row, card or page draws its own bones, so the two can't drift.
+fn check_bones(path: &str) {
+    let text = std::fs::read_to_string(path).expect("ui/app.slint");
+    let wrong: Vec<String> = text
+        .lines()
+        .enumerate()
+        .filter_map(|(i, line)| {
+            let name = line.strip_prefix("export ").unwrap_or(line).strip_prefix("component ")?.split(' ').next()?;
+            (name.contains("Skeleton") || name.ends_with("Bones")).then(|| format!("  ui/app.slint:{}: {name}", i + 1))
+        })
+        .collect();
+    if !wrong.is_empty() {
+        panic!("what is loading is drawn by its own component, given `bones` (Words, Blank, src/bones.rs):\n{}", wrong.join("\n"));
     }
 }
 

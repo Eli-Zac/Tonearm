@@ -7,10 +7,8 @@ use super::*;
 use crate::{blur, Hello, HomeTop};
 use tonearm_core::daytime;
 
-/// The row kinds of Home's top and of what stands in under it while the
-/// rest loads: `style` is its rows of shortcuts, or the skeleton's.
+/// The row kind of Home's top: `style` is its rows of shortcuts.
 pub(crate) const TOP: i32 = 22;
-pub(crate) const BONES: i32 = 23;
 
 /// As many shortcuts as two rows hold on a wide page.
 const TILES: usize = 8;

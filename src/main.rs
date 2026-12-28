@@ -5,6 +5,7 @@ mod artist_about;
 mod artist_mix;
 mod assistants;
 mod blur;
+mod bones;
 mod canvas;
 mod fancy;
 mod flow;
@@ -20,6 +21,7 @@ mod ui_timing;
 mod cover_fade;
 #[cfg(windows)]
 mod covered;
+mod home_parts;
 mod home_sky;
 mod home_top;
 mod equaliser_page;
@@ -101,7 +103,7 @@ use tonearm_core::{
 // The window and its types, from the tonearm-ui crate.
 pub use tonearm_ui::*;
 
-use innertube::model::{Header, Item, Kind, Layout, Page, PageKind, Trend};
+use innertube::model::{Header, Item, Kind, Layout, Page, PageKind, Shelf, Trend};
 use innertube::Client;
 use steps::Mover;
 use slint::{ComponentHandle, FilterModel, Image, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
@@ -425,6 +427,50 @@ enum Target {
     ArtistAbout { generation: u64 },
 }
 
+impl Target {
+    /// What shows where a cover can't be had: a note on a plain tile. None
+    /// for those that show something of their own without a picture, as a
+    /// person's letter.
+    fn stand_in(&self) -> Option<Image> {
+        thread_local!(static NOTE: Image =
+            Image::load_from_svg_data(include_bytes!("../ui/no-cover.svg")).unwrap_or_default());
+        match self {
+            Target::Page { .. }
+            | Target::Queue { .. }
+            | Target::Track { .. }
+            | Target::Suggest { .. }
+            | Target::Hero { .. }
+            | Target::Listening { .. }
+            | Target::LabCover { .. }
+            | Target::StudioSong { .. }
+            | Target::StudioFound { .. }
+            | Target::SwapFound { .. }
+            | Target::Profile { .. }
+            | Target::Pinned { .. }
+            | Target::SyncRow { .. }
+            | Target::HomeTile { .. }
+            | Target::ReportCover { .. }
+            | Target::EditorCover { .. }
+            | Target::FixCover { .. } => Some(NOTE.with(Image::clone)),
+            Target::Warm
+            | Target::Account { .. }
+            | Target::ProfilePhoto { .. }
+            | Target::AddedBy { .. }
+            | Target::HeaderMember { .. }
+            | Target::HeaderListener { .. }
+            | Target::People { .. }
+            | Target::CollabMember { .. }
+            | Target::Invite
+            | Target::MixArtist { .. }
+            | Target::Credit { .. }
+            | Target::Friends { .. }
+            | Target::SaveTo { .. }
+            | Target::VideoInfo { .. }
+            | Target::ArtistAbout { .. } => None,
+        }
+    }
+}
+
 /// The entries Quick access shows in the side menu.
 #[derive(Default)]
 struct PinnedRows {
@@ -587,6 +633,65 @@ struct PageState {
     add_asked: bool,
     /// "Recommended" under a playlist of the user's own.
     recommend: Option<recommend::Recommend>,
+    /// Home filling in section by section: the row each starts at.
+    sections: Vec<(home::Section, usize)>,
+}
+
+/// What `App::shelf_rows` makes of a page's shelves, to go on it together.
+#[derive(Default)]
+struct Made {
+    rows: Vec<RowData>,
+    places: Vec<Place>,
+    items: Vec<Item>,
+    mores: Vec<(String, Option<String>)>,
+    /// The next item's place among the page's, and the songs numbered so far.
+    next_id: usize,
+    numbered: usize,
+}
+
+/// The page a shelf is made for.
+struct ShelfKind {
+    kind: Option<PageKind>,
+    byline: String,
+    /// The page's only shelf, its cards wrapped.
+    wrap: bool,
+    first: bool,
+    searching: bool,
+    /// Made up, to stand in for the page (`bones`).
+    blank: bool,
+}
+
+/// How the track list of this kind of page looks: 1 numbered with no art for
+/// albums, 2 numbered with art for playlists.
+fn track_style(kind: Option<PageKind>) -> i32 {
+    match kind {
+        Some(PageKind::Album | PageKind::Single) => 1,
+        Some(PageKind::Playlist | PageKind::Other) => 2,
+        _ => 0,
+    }
+}
+
+/// The rows a detail page starts with: its hero, then its list's column
+/// titles. A single has a track or two, which need none.
+fn head_rows(kind: PageKind, listed: bool) -> Vec<RowData> {
+    let mut rows = vec![RowData { kind: 4, ..RowData::default() }];
+    if listed && matches!(kind, PageKind::Album | PageKind::Playlist) {
+        rows.push(RowData { kind: 6, style: track_style(Some(kind)), ..RowData::default() });
+    }
+    rows
+}
+
+/// The row under a list with more to come, laid out as what comes will be:
+/// cards under a grid of them, or songs numbered on from `numbered`.
+fn more_row(before: Option<RowData>, kind: Option<PageKind>, numbered: usize) -> RowData {
+    let track = track_style(kind);
+    let cards = before.is_some_and(|r| r.kind == 13);
+    RowData {
+        kind: 3,
+        style: if cards { 1 } else if track == 1 { 2 } else { 0 },
+        number: if track > 0 { numbered as i32 + 1 } else { 0 },
+        ..RowData::default()
+    }
 }
 
 #[derive(Default)]
@@ -894,6 +999,8 @@ struct App {
     artist_mix: RefCell<artist_mix::MixUi>,
     taste: RefCell<history::History>,
     quick_access: RefCell<quick_access::QuickAccess>,
+    /// Home as it loads, section by section.
+    home_parts: RefCell<home_parts::State>,
     home_top: RefCell<home_top::State>,
     /// A mood chip was just picked: the page it opens keeps the scroll.
     chip_picked: Cell<bool>,
@@ -1474,9 +1581,14 @@ impl App {
 
     /// A square thumbnail from the cache, or None while it loads. `px` is in
     /// logical pixels; zero means the row draws no art, so nothing is fetched.
+    /// None always ends in a picture, if only a stand-in for one that can't
+    /// be had: what waits for it is a Bone until then.
     fn thumb(self: &Rc<Self>, url: &str, px: u32, target: Target) -> Option<Image> {
-        if url.is_empty() || px == 0 {
+        if px == 0 {
             return None;
+        }
+        if url.is_empty() {
+            return target.stand_in();
         }
         let px = self.physical(px);
         let key = images::Cache::key(url, px);
@@ -1486,7 +1598,7 @@ impl App {
     /// A wide picture, such as an artist banner, `width` pixels across.
     fn wide_thumb(self: &Rc<Self>, url: &str, width: u32, target: Target) -> Option<Image> {
         if url.is_empty() {
-            return None;
+            return target.stand_in();
         }
         // Banners are wide already, so a big display gets no more than this.
         let width = self.physical(width).min(2048);
@@ -1542,7 +1654,12 @@ impl App {
             });
             on_ui(move |app| {
                 let targets = app.pending.borrow_mut().remove(&key).unwrap_or_default();
-                let Some(pixels) = pixels else { return };
+                let Some(pixels) = pixels else {
+                    for target in targets {
+                        app.no_picture(target);
+                    }
+                    return;
+                };
                 app.cache.borrow_mut().put(key, pixels.clone());
                 for target in targets {
                     // Friends draws itself again, from the cache.
@@ -1566,6 +1683,26 @@ impl App {
             self.art.run_in(group, job);
         }
         None
+    }
+
+    /// A picture couldn't be had. Asked for again, it is tried again.
+    fn no_picture(&self, target: Target) {
+        match target {
+            // A smaller copy may already stand in for the song's big cover.
+            Target::Track { .. } if self.ui.get_track_has_art() => {}
+            Target::Hero { generation } if self.ui.get_header().banner => {
+                if self.page.borrow().generation == generation {
+                    let mut data = self.ui.get_header();
+                    data.art_missing = true;
+                    self.ui.set_header(data);
+                }
+            }
+            _ => {
+                if let Some(image) = target.stand_in() {
+                    self.place_thumb(target, image);
+                }
+            }
+        }
     }
 
     fn place_thumb(&self, target: Target, image: Image) {
@@ -1806,8 +1943,21 @@ impl App {
     }
 
     fn item_data(self: &Rc<Self>, item: &Item, id: usize, px: u32, target: Target) -> ItemData {
+        let tile = match item.browse_id.as_deref() {
+            _ if !item.thumb.is_empty() => 0,
+            Some(spotify::CONNECT) => 4,
+            Some(YTM_SIGN_IN) => 5,
+            Some("FEmusic_new_releases" | "FEmusic_new_releases_albums") => 1,
+            Some("FEmusic_charts") => 2,
+            Some("FEmusic_moods_and_genres") => 3,
+            _ if item.title == "New releases" => 1,
+            _ if item.title == "Charts" => 2,
+            _ if item.title == "Moods & genres" => 3,
+            _ => 0,
+        };
         let art = match item.color.filter(|_| item.thumb.is_empty()) {
             Some(color) => Some(mood_art(color)),
+            None if tile != 0 => None,
             None => self.thumb(&item.thumb, px, target),
         };
         let mixed = tonearm_core::dj::mixed_subtitle(item);
@@ -1833,18 +1983,7 @@ impl App {
             duration: item.duration.as_str().into(),
             has_art: art.is_some(),
             art: art.unwrap_or_default(),
-            tile: match item.browse_id.as_deref() {
-                _ if !item.thumb.is_empty() => 0,
-                Some(spotify::CONNECT) => 4,
-                Some(YTM_SIGN_IN) => 5,
-                Some("FEmusic_new_releases" | "FEmusic_new_releases_albums") => 1,
-                Some("FEmusic_charts") => 2,
-                Some("FEmusic_moods_and_genres") => 3,
-                _ if item.title == "New releases" => 1,
-                _ if item.title == "Charts" => 2,
-                _ if item.title == "Moods & genres" => 3,
-                _ => 0,
-            },
+            tile,
             round: item.kind == Kind::Artist,
             downloaded: item
                 .video_id
@@ -1962,14 +2101,6 @@ impl App {
                     Some(chips) => rows.push(chip_row(chips)),
                     None => {}
                 }
-                // What stands in for the rest: chips and all, or the
-                // shelves of Home or of a mood under the chips held.
-                let style = match (&held_chips, &route) {
-                    (None, _) => 0,
-                    (_, Route::Home) => 4,
-                    _ => 3,
-                };
-                rows.push(RowData { kind: home_top::BONES, style, ..RowData::default() });
             }
             *page = PageState {
                 generation: page.generation + 1,
@@ -2017,25 +2148,26 @@ impl App {
         self.ui.set_page_motion_on(false);
         // A search keeps its title while it loads, so the tabs under it
         // stay put when another one is picked.
-        let title = match &route {
-            Route::Search(query, _) => format!("Results for \u{201c}{query}\u{201d}"),
-            _ => String::new(),
+        let (title, made_up) = match &route {
+            Route::Search(query, _) => (format!("Results for \u{201c}{query}\u{201d}"), false),
+            Route::Explore => ("Explore".into(), false),
+            Route::Library => ("Library".into(), false),
+            Route::Browse { id, .. } if id != "FEmusic_home" && id != syncing::ALL && detail::guess_kind(&route) == 0 => {
+                (bones::TITLE.into(), true)
+            }
+            _ => (String::new(), false),
         };
+        self.ui.set_page_title_bones(made_up);
         self.ui.set_page_title(title.into());
         self.ui.set_page_subtitle("".into());
         self.ui.set_page_playable(false);
-        // The kind guessed from the link picks the skeleton until the page
-        // arrives. The last page's colour must not flash on this one.
+        // Until the page arrives, the kind guessed from the link lays it out
+        // (`bones`). The last page's colour must not flash on this one.
         let guess = detail::guess_kind(&route);
-        self.ui.set_header(PageHeader {
-            kind: guess,
-            banner: guess == 1,
-            round: guess == 1,
-            slim: matches!(&route, Route::Browse { id, .. } if id.starts_with(liked_by::PREFIX)),
-            ..PageHeader::default()
-        });
-        self.ui.set_page_tint(slint::Color::from_rgb_u8(0x2b, 0x24, 0x40));
+        self.ui.set_header(bones::header(&route, guess, self.client.signed_in()));
+        self.ui.set_page_tint(slint::Color::from_rgb_u8(0x33, 0x33, 0x3a));
         self.ui.set_loading(true);
+        self.stand_in_rows(&route, guess);
         self.tally_rows();
         self.ui.set_ro_can_lift(false);
         self.ui.set_page_empty("".into());
@@ -2181,6 +2313,7 @@ impl App {
         let mut home_behind = false;
         if let Some(key) = &home_key {
             if let Some((page, fresh)) = home_page_kept(key) {
+                self.page.borrow_mut().sections.clear();
                 let card = page.shelves.iter().any(|s| s.items.iter().any(is_dj_making));
                 self.show(generation, Ok(page));
                 if card {
@@ -2194,35 +2327,7 @@ impl App {
         }
         // Home is put together from several pages and the listening history.
         if let Route::Home = route {
-            self.api.run(move || {
-                let parts = home::fetch(&client);
-                on_ui(move |app| {
-                    let page = home::compose(parts, &mut app.taste.borrow_mut()).map(|mut page| {
-                        page.shelves.retain(|s| !home::in_quick_access(&s.title));
-                        page
-                    });
-                    // While Tonearm Mixes makes today's mixes Home isn't kept:
-                    // it is fetched again once they're made.
-                    let making = page.as_ref().is_ok_and(|p| p.shelves.iter().any(|s| s.items.iter().any(is_dj_making_now)));
-                    let card = page.as_ref().is_ok_and(|p| p.shelves.iter().any(|s| s.items.iter().any(is_dj_making)));
-                    if let (Ok(page), false) = (&page, making) {
-                        keep_home_page(String::new(), page);
-                    }
-                    if home_behind {
-                        return;
-                    }
-                    // The very first picks: later ones wait for the next
-                    // time Home opens, never changing under you.
-                    if !app.has_home_tiles() && app.page.borrow().generation == generation {
-                        app.fill_home_tiles();
-                        app.page.borrow().rows.set_row_data(0, app.home_top_row());
-                    }
-                    app.show(generation, page);
-                    if card {
-                        app.tick_dj_card();
-                    }
-                });
-            });
+            self.fetch_home(generation, home_behind);
             return;
         }
         if let Some(key) = home_key {
@@ -3065,6 +3170,10 @@ impl App {
             return;
         }
         self.ui.set_loading(false);
+        if self.ui.get_page_title_bones() {
+            self.ui.set_page_title("".into());
+            self.ui.set_page_title_bones(false);
+        }
         self.page.borrow_mut().loading_more = false;
         match result {
             Ok(mut page) => {
@@ -3152,7 +3261,8 @@ impl App {
                 self.append(page);
             }
             Err(message) => {
-                // An empty page keeps no hero, or the skeleton would stay.
+                // An empty page keeps no hero, or what stood in for it would
+                // stay.
                 // One whose header came, an empty playlist's, keeps it: the
                 // failure was only at more of it.
                 let nothing = {
@@ -3232,6 +3342,10 @@ impl App {
                 data.dj_deep = slint::Color::from_rgb_u8((hex >> 16) as u8, (hex >> 8) as u8, hex as u8);
             }
             data.label = dj.eyebrow.as_str().into();
+        }
+        // One with no picture to take a colour from has the plain page's own.
+        if header.thumb.is_empty() {
+            self.ui.set_page_tint(slint::Color::from_rgb_u8(0x2b, 0x24, 0x40));
         }
         let art = if header.banner {
             self.wide_thumb(&header.thumb, 1280, Target::Hero { generation })
@@ -3332,8 +3446,7 @@ impl App {
     fn tally_rows(&self) {
         let rows = self.page.borrow().rows.clone();
         let mut t = RowTally::default();
-        // Home's top, and what stands in under it.
-        let home_height = |row: &RowData| self.ui.global::<HomeTop>().invoke_height(row.kind, row.style);
+        let home_height = |row: &RowData| self.ui.global::<HomeTop>().invoke_height(row.style);
         // The list's own songs are a line each in the Compact view.
         let dense = self.ui.get_list_dense();
         // Where Popular's heading starts, for how tall it is beside an
@@ -3392,7 +3505,7 @@ impl App {
                 4 | 13 | 20 => 0.0,
                 // A row taken off in place, as yesterday's Tonearm Mixes.
                 19 => 0.0,
-                home_top::TOP | home_top::BONES => home_height(&row),
+                home_top::TOP => home_height(&row),
                 _ => 120.0,
             };
             match row.kind {
@@ -3430,7 +3543,7 @@ impl App {
                     self.ui.set_aside_beside(top - aside_top);
                 }
                 19 => {}
-                home_top::TOP | home_top::BONES => t.home += home_height(&row),
+                home_top::TOP => t.home += home_height(&row),
                 _ => t.others += 1,
             }
         }
@@ -3438,60 +3551,37 @@ impl App {
     }
 
     fn append(self: &Rc<Self>, new: Page) {
-        let (rows, generation, mut next_id) = {
+        let (rows, generation) = {
             let page = self.page.borrow();
-            (page.rows.clone(), page.generation, page.items.len())
+            (page.rows.clone(), page.generation)
         };
         let last = rows.row_count().wrapping_sub(1);
         if rows.row_data(last).is_some_and(|r| r.kind == 3) {
             rows.remove(last);
         }
-        let mut places = Vec::new();
-        let mut items = Vec::new();
-        let (kind, byline, mut numbered, mut mores) = {
+        let (kind, byline) = {
             let page = self.page.borrow();
             let header = page.header.as_ref();
-            (
-                header.map(|h| h.kind),
-                header.map(|h| h.byline.clone()).unwrap_or_default(),
-                page.numbered,
-                page.mores.len(),
-            )
+            (header.map(|h| h.kind), header.map(|h| h.byline.clone()).unwrap_or_default())
         };
-        // The page's first chunk: nothing on it yet, or on Home its top and
-        // what stands in for the rest, which this takes the place of.
-        let last = rows.row_count().wrapping_sub(1);
-        let stood_in = rows.row_data(last).is_some_and(|r| r.kind == home_top::BONES);
-        if stood_in {
-            rows.remove(last);
-        }
+        // The page's first chunk: nothing on it yet but Home's top and what
+        // stands in for the rest, which this takes the place of. Home that
+        // filled in section by section has had its first.
+        let by_section = !self.page.borrow().sections.is_empty();
+        let stood_in = !by_section && bones::clear(&rows);
         let first = rows.row_count() == 0 || stood_in;
         // A chart's numbers carry up and down marks, in a wider column.
         if first {
+            self.ui.set_list_plays(false);
+            self.ui.set_list_albums(false);
             let chart = new.shelves.iter().flat_map(|s| &s.items).any(|i| i.trend != Trend::None);
             self.ui.set_chart(chart);
         }
-        // How the track list of this kind of page looks: 1 numbered with
-        // no art for albums, 2 numbered with art for playlists.
-        let track_style = match kind {
-            Some(PageKind::Album | PageKind::Single) => 1,
-            Some(PageKind::Playlist | PageKind::Other) => 2,
-            _ => 0,
-        };
-        let mut new_mores = Vec::new();
-        if first && kind.is_some() {
-            rows.push(RowData {
-                kind: 4,
-                ..RowData::default()
-            });
-            // A single has a track or two, which need no column titles.
-            let listed = new.shelves.first().is_some_and(|s| !s.carousel);
-            if listed && matches!(kind, Some(PageKind::Album | PageKind::Playlist)) {
-                rows.push(RowData {
-                    kind: 6,
-                    style: track_style,
-                    ..RowData::default()
-                });
+        if let Some(kind) = kind.filter(|_| first) {
+            let head = head_rows(kind, new.shelves.first().is_some_and(|s| !s.carousel));
+            let listed = head.len() > 1;
+            rows.extend(head);
+            if listed {
                 let mut data = self.ui.get_header();
                 data.has_list = true;
                 self.ui.set_header(data);
@@ -3524,224 +3614,14 @@ impl App {
         // A page that is one row of cards, as "Show all" opens: the cards
         // wrap onto as many lines as they need instead of scrolling sideways.
         let wrap = first && new.shelves.len() == 1;
-        let searching = self.page.borrow().query.is_some();
+        let how = ShelfKind { kind, byline, wrap, first, searching: self.page.borrow().query.is_some(), blank: false };
+        let mut made = self.made();
+        let at = rows.row_count();
         for shelf in new.shelves {
-            // Where its heading goes: an artist's Popular has their column
-            // beside it from there.
-            let heading = rows.row_count();
-            // Library's sign in cards (Connect Spotify, Sign in to YouTube
-            // Music) are a short strip each, under no heading: the card
-            // names the service itself.
-            let sign_in = shelf.items.len() == 1
-                && matches!(shelf.items[0].browse_id.as_deref(), Some(spotify::CONNECT) | Some(YTM_SIGN_IN));
-            if !shelf.title.is_empty() && !sign_in {
-                // A grid of songs with no "Show all", like Song mixes, gets
-                // "Play all", as on the phone. Its items take the next ids.
-                let play_all = matches!(shelf.layout, Layout::Grid)
-                    && shelf.more.is_none()
-                    && shelf.items.iter().any(|i| i.video_id.is_some());
-                rows.push(RowData {
-                    kind: 0,
-                    title: shelf.title.as_str().into(),
-                    more: shelf.more.is_some(),
-                    more_id: mores as i32,
-                    play_from: next_id as i32,
-                    play_count: if play_all { shelf.items.len() as i32 } else { 0 },
-                    ..RowData::default()
-                });
-                if let Some(more) = shelf.more.clone() {
-                    new_mores.push(more);
-                    mores += 1;
-                }
-            }
-            // Tonearm Mixes' card, a row of its own across the page, nothing to
-            // click, above the mixes: making today's, or (style 3) the strip
-            // counting down to the next. Style 2 is the card shrinking to it.
-            let mut shelf = shelf;
-            if let Some(at) = shelf.items.iter().position(is_dj_making) {
-                let item = shelf.items.remove(at);
-                places.push(Place::Row(rows.row_count()));
-                rows.push(RowData {
-                    kind: 18,
-                    style: if is_dj_making_now(&item) { 0 } else { 3 },
-                    title: item.title.as_str().into(),
-                    ..RowData::default()
-                });
-                items.push(item);
-                next_id += 1;
-                if shelf.items.is_empty() {
-                    // An empty row under it, for today's mixes once made.
-                    rows.push(RowData { kind: 19, ..RowData::default() });
-                    continue;
-                }
-            }
-            // The artist's top songs are numbered like a chart.
-            let style = match kind {
-                Some(PageKind::Artist) if shelf.title == innertube::POPULAR => 2,
-                Some(PageKind::Artist) => 0,
-                // Explore's chart, listed by `chart_top_songs`.
-                None if tonearm_core::explore::is_chart(&shelf) => 2,
-                _ => track_style,
-            };
-            if shelf.carousel {
-                // More of a wrapping grid with no title of its own, straight
-                // after one (Library's later parts): its cards go on in the
-                // same grid, rather than a new one under a half full row.
-                let wide = shelf.layout == Layout::Wide;
-                let carry_on = ((shelf.layout == Layout::Wrapped || wide) && shelf.title.is_empty() && !first)
-                    .then(|| {
-                        let last = rows.row_count().checked_sub(1)?;
-                        let row = rows.row_data(last)?;
-                        // Videos go on only in a grid of videos, cards in one of cards.
-                        if row.kind != 13 || (row.style == 1) != wide {
-                            return None;
-                        }
-                        let page = self.page.borrow();
-                        page.places.iter().rev().find_map(|p| match p {
-                            Place::Card(model, _) => Some(model.clone()),
-                            _ => None,
-                        })
-                    })
-                    .flatten();
-                let joined = carry_on.is_some();
-                let cards = carry_on.unwrap_or_default();
-                let start = cards.row_count();
-                for (index, item) in shelf.items.into_iter().enumerate() {
-                    let index = start + index;
-                    let target = Target::Page {
-                        generation,
-                        id: next_id,
-                    };
-                    let data = match shelf.layout {
-                        // Small art beside each song.
-                        Layout::Grid => self.list_data(&item, next_id, target),
-                        // A video's own wide frame, not a square cut of it.
-                        Layout::Wide => {
-                            let mut data = self.item_data(&item, next_id, 0, target.clone());
-                            if let Some(art) = self.wide_thumb(&item.thumb, 320, target) {
-                                data.art = art;
-                                data.has_art = true;
-                            }
-                            data
-                        }
-                        Layout::Cards | Layout::Wrapped | Layout::Feature => {
-                            self.item_data(&item, next_id, 192, target)
-                        }
-                    };
-                    cards.push(data);
-                    places.push(Place::Card(cards.clone(), index));
-                    items.push(item);
-                    next_id += 1;
-                }
-                if !joined { rows.push(RowData {
-                    kind: match shelf.layout {
-                        _ if sign_in => 17,
-                        Layout::Grid => 10,
-                        Layout::Wide | Layout::Cards if wrap => 13,
-                        Layout::Wide => 11,
-                        Layout::Wrapped => 13,
-                        // The phone's big cards; here, cards as any shelf's.
-                        Layout::Cards | Layout::Feature => 2,
-                    },
-                    // Wrapped videos keep their wide frames.
-                    style: i32::from(wrap && shelf.layout == Layout::Wide),
-                    cards: ModelRc::from(cards),
-                    ..RowData::default()
-                }); }
-            } else {
-                // Videos show their frame 16:9, in search and in playlists,
-                // as on the phone. In search's Videos group they are videos
-                // whatever their line says; elsewhere their line or their
-                // picture tells. Numbered album rows draw no art.
-                let videos = searching && shelf.title == "Videos";
-                for (index, item) in shelf.items.into_iter().enumerate() {
-                    // A podcast's episode: a row of its own, its picture 16:9.
-                    if item.episode {
-                        let target = Target::Page { generation, id: next_id };
-                        let mut data = self.item_data(&item, next_id, 0, target.clone());
-                        data.has_art = false;
-                        data.art = Image::default();
-                        if let Some(art) = self.wide_thumb(&item.thumb, 128, target) {
-                            data.art = art;
-                            data.has_art = true;
-                        }
-                        places.push(Place::Row(rows.row_count()));
-                        rows.push(RowData { kind: 21, item: data, ..RowData::default() });
-                        items.push(item);
-                        next_id += 1;
-                        continue;
-                    }
-                    // YouTube Music's pick gets a card of its own, with big art.
-                    let top = shelf.title == search_results::TOP && index == 0;
-                    let wide = item.video_id.is_some()
-                        && (videos || (searching && innertube::is_video(&item)) || (style != 1 && innertube::wide_art(&item)));
-                    // Numbered album rows draw no art, so fetch none.
-                    let px = if top { 128 } else if style == 1 { 0 } else { 64 };
-                    let target = Target::Page {
-                        generation,
-                        id: next_id,
-                    };
-                    let mut data = self.item_data(&item, next_id, if wide { 0 } else { px }, target.clone());
-                    if wide {
-                        data.wide = true;
-                        data.has_art = false;
-                        data.art = Image::default();
-                        if let Some(art) = self.wide_thumb(&item.thumb, if top { 224 } else { 80 }, target) {
-                            data.art = art;
-                            data.has_art = true;
-                        }
-                    }
-                    let backdrop = if top && data.has_art { backdrop_of(&data.art) } else { Image::default() };
-                    // An album's songs and an artist's Popular ones show
-                    // their plays in a column of their own, YouTube Music's
-                    // count as it words it.
-                    let plays_column = style == 1 || (style == 2 && kind == Some(PageKind::Artist));
-                    if let Some(plays) = item.plays().filter(|_| plays_column) {
-                        let line = item.line_without_plays();
-                        let (runs, short) = detail::link_runs(&line, &item);
-                        data.plays = plays.into();
-                        data.subtitle = line.into();
-                        data.runs = ModelRc::new(VecModel::from(runs));
-                        data.short_runs = ModelRc::new(VecModel::from(short));
-                        self.ui.set_list_plays(true);
-                    }
-                    if style >= 2 && !data.album.is_empty() {
-                        self.ui.set_list_albums(true);
-                    }
-                    // On an album every track is by the album's artist.
-                    // Saying so on each row is noise, so only other artists show.
-                    if style == 1 && detail::only_by(&item, &byline) {
-                        data.subtitle = "".into();
-                    }
-                    let number = match style {
-                        0 => 0,
-                        _ if kind == Some(PageKind::Artist) => index + 1,
-                        _ => {
-                            numbered += 1;
-                            numbered
-                        }
-                    };
-                    places.push(Place::Row(rows.row_count()));
-                    rows.push(RowData {
-                        kind: if top { 7 } else { 1 },
-                        item: data,
-                        style,
-                        number: number as i32,
-                        backdrop,
-                        ..RowData::default()
-                    });
-                    items.push(item);
-                    next_id += 1;
-                }
-                // The artist's column stands beside their Popular songs, and
-                // under them on a narrow page, in this row.
-                if kind == Some(PageKind::Artist) && style == 2 && heading < rows.row_count() {
-                    self.ui.set_aside_row(heading as i32);
-                    self.ui.set_aside_rows((rows.row_count() - heading) as i32);
-                    rows.push(RowData { kind: 20, ..RowData::default() });
-                }
-            }
+            self.shelf_rows(shelf, at, &how, &mut made);
         }
+        let numbered = made.numbered;
+        self.keep_made(at, made);
         if let Some(about) = about {
             rows.push(RowData {
                 kind: 0,
@@ -3755,20 +3635,10 @@ impl App {
             });
         }
         if new.continuation.is_some() {
-            // Under a grid of cards, its bones are cards too.
-            let cards = rows.row_count() > 0 && rows.row_data(rows.row_count() - 1).is_some_and(|r| r.kind == 13);
-            rows.push(RowData {
-                kind: 3,
-                style: cards as i32,
-                ..RowData::default()
-            });
+            rows.push(more_row(rows.iter().last(), kind, numbered));
         }
         let mut page = self.page.borrow_mut();
-        page.places.extend(places);
-        page.items.extend(items);
         page.continuation = new.continuation;
-        page.numbered = numbered;
-        page.mores.extend(new_mores);
         let playable = !page.radio_on_click
             && page
                 .items
@@ -3788,7 +3658,7 @@ impl App {
             }
             self.apply_find();
             self.load_more();
-        } else if kind.is_some() && !searching {
+        } else if kind.is_some() && !how.searching {
             // A playlist or album doesn't wait for its end to scroll into
             // view: each next batch is fetched as soon as the one before is
             // in, as on the phone, so a fast scroll to the bottom finds the
@@ -3820,6 +3690,249 @@ impl App {
             data.can_shuffle = (playable && !podcast) || artist_shuffle;
             self.ui.set_header(data);
             self.show_download_header();
+        }
+    }
+
+    /// What the rows made next go after: the page's items and songs so far.
+    fn made(&self) -> Made {
+        let page = self.page.borrow();
+        Made { next_id: page.items.len(), numbered: page.numbered, ..Made::default() }
+    }
+
+    /// Puts rows made for `at` on the page: past its end, or over the ones
+    /// kept there for them (`home_parts`).
+    fn keep_made(&self, at: usize, made: Made) {
+        let mut page = self.page.borrow_mut();
+        let rows = page.rows.clone();
+        page.places.extend(made.places);
+        page.items.extend(made.items);
+        page.numbered = made.numbered;
+        page.mores.extend(made.mores);
+        drop(page);
+        let mut made = made.rows.into_iter();
+        for (row, data) in (at..rows.row_count()).zip(made.by_ref()) {
+            rows.set_row_data(row, data);
+        }
+        rows.extend(made);
+    }
+
+    /// Makes a shelf's rows, the first of what was made going at `at`.
+    fn shelf_rows(self: &Rc<Self>, shelf: Shelf, at: usize, how: &ShelfKind, made: &mut Made) {
+        let &ShelfKind { kind, ref byline, wrap, first, searching, .. } = how;
+        let generation = self.page.borrow().generation;
+        let track_style = track_style(kind);
+        // Where its heading goes: an artist's Popular has their column
+        // beside it from there.
+        let heading = at + made.rows.len();
+        // Library's sign in cards (Connect Spotify, Sign in to YouTube
+        // Music) are a short strip each, under no heading: the card
+        // names the service itself.
+        let sign_in = shelf.items.len() == 1
+            && matches!(shelf.items[0].browse_id.as_deref(), Some(spotify::CONNECT) | Some(YTM_SIGN_IN));
+        if !shelf.title.is_empty() && !sign_in {
+            // A grid of songs with no "Show all", like Song mixes, gets
+            // "Play all", as on the phone. Its items take the next ids.
+            let play_all = matches!(shelf.layout, Layout::Grid)
+                && shelf.more.is_none()
+                && shelf.items.iter().any(|i| i.video_id.is_some());
+            made.rows.push(RowData {
+                kind: 0,
+                title: shelf.title.as_str().into(),
+                more: shelf.more.is_some(),
+                more_id: (self.page.borrow().mores.len() + made.mores.len()) as i32,
+                play_from: made.next_id as i32,
+                play_count: if play_all { shelf.items.len() as i32 } else { 0 },
+                ..RowData::default()
+            });
+            if let Some(more) = shelf.more.clone() {
+                made.mores.push(more);
+            }
+        }
+        // Tonearm Mixes' card, a row of its own across the page, nothing to
+        // click, above the mixes: making today's, or (style 3) the strip
+        // counting down to the next. Style 2 is the card shrinking to it.
+        let mut shelf = shelf;
+        if let Some(making) = shelf.items.iter().position(is_dj_making) {
+            let item = shelf.items.remove(making);
+            made.places.push(Place::Row(at + made.rows.len()));
+            made.rows.push(RowData {
+                kind: 18,
+                style: if is_dj_making_now(&item) { 0 } else { 3 },
+                title: item.title.as_str().into(),
+                ..RowData::default()
+            });
+            made.items.push(item);
+            made.next_id += 1;
+            if shelf.items.is_empty() {
+                // An empty row under it, for today's mixes once made.
+                made.rows.push(RowData { kind: 19, ..RowData::default() });
+                return;
+            }
+        }
+        // The artist's top songs are numbered like a chart.
+        let style = match kind {
+            Some(PageKind::Artist) if shelf.title == innertube::POPULAR => 2,
+            Some(PageKind::Artist) => 0,
+            // Explore's chart, listed by `chart_top_songs`.
+            None if tonearm_core::explore::is_chart(&shelf) => 2,
+            _ => track_style,
+        };
+        if shelf.carousel {
+            // More of a wrapping grid with no title of its own, straight
+            // after one (Library's later parts): its cards go on in the
+            // same grid, rather than a new one under a half full row.
+            let wide = shelf.layout == Layout::Wide;
+            let carry_on = ((shelf.layout == Layout::Wrapped || wide) && shelf.title.is_empty() && !first)
+                .then(|| {
+                    let page = self.page.borrow();
+                    let row = made.rows.last().cloned().or_else(|| page.rows.row_data(at.checked_sub(1)?))?;
+                    // Videos go on only in a grid of videos, cards in one of cards.
+                    if row.kind != 13 || (row.style == 1) != wide {
+                        return None;
+                    }
+                    made.places.iter().rev().chain(page.places.iter().rev()).find_map(|p| match p {
+                        Place::Card(model, _) => Some(model.clone()),
+                        _ => None,
+                    })
+                })
+                .flatten();
+            let joined = carry_on.is_some();
+            let cards = carry_on.unwrap_or_default();
+            let start = cards.row_count();
+            for (index, item) in shelf.items.into_iter().enumerate() {
+                let index = start + index;
+                let target = Target::Page {
+                    generation,
+                    id: made.next_id,
+                };
+                let data = match shelf.layout {
+                    // Small art beside each song.
+                    Layout::Grid => self.list_data(&item, made.next_id, target),
+                    // A video's own wide frame, not a square cut of it.
+                    Layout::Wide => {
+                        let mut data = self.item_data(&item, made.next_id, 0, target.clone());
+                        if let Some(art) = self.wide_thumb(&item.thumb, 320, target) {
+                            data.art = art;
+                            data.has_art = true;
+                        }
+                        data
+                    }
+                    Layout::Cards | Layout::Wrapped | Layout::Feature => {
+                        self.item_data(&item, made.next_id, 192, target)
+                    }
+                };
+                cards.push(data);
+                made.places.push(Place::Card(cards.clone(), index));
+                made.items.push(item);
+                made.next_id += 1;
+            }
+            if !joined { made.rows.push(RowData {
+                kind: match shelf.layout {
+                    _ if sign_in => 17,
+                    Layout::Grid => 10,
+                    Layout::Wide | Layout::Cards if wrap => 13,
+                    Layout::Wide => 11,
+                    Layout::Wrapped => 13,
+                    // The phone's big cards; here, cards as any shelf's.
+                    Layout::Cards | Layout::Feature => 2,
+                },
+                // Wrapped videos keep their wide frames.
+                style: i32::from(wrap && shelf.layout == Layout::Wide),
+                cards: ModelRc::from(cards),
+                ..RowData::default()
+            }); }
+        } else {
+            // Videos show their frame 16:9, in search and in playlists,
+            // as on the phone. In search's Videos group they are videos
+            // whatever their line says; elsewhere their line or their
+            // picture tells. Numbered album rows draw no art.
+            let videos = searching && shelf.title == "Videos";
+            for (index, item) in shelf.items.into_iter().enumerate() {
+                // A podcast's episode: a row of its own, its picture 16:9.
+                if item.episode {
+                    let target = Target::Page { generation, id: made.next_id };
+                    let mut data = self.item_data(&item, made.next_id, 0, target.clone());
+                    data.has_art = false;
+                    data.art = Image::default();
+                    if let Some(art) = self.wide_thumb(&item.thumb, 128, target) {
+                        data.art = art;
+                        data.has_art = true;
+                    }
+                    made.places.push(Place::Row(at + made.rows.len()));
+                    made.rows.push(RowData { kind: 21, item: data, ..RowData::default() });
+                    made.items.push(item);
+                    made.next_id += 1;
+                    continue;
+                }
+                // YouTube Music's pick gets a card of its own, with big art.
+                let top = shelf.title == search_results::TOP && index == 0;
+                let wide = item.video_id.is_some()
+                    && (videos || (searching && innertube::is_video(&item)) || (style != 1 && innertube::wide_art(&item)));
+                // Numbered album rows draw no art, so fetch none.
+                let px = if top { 128 } else if style == 1 { 0 } else { 64 };
+                let target = Target::Page {
+                    generation,
+                    id: made.next_id,
+                };
+                let mut data = self.item_data(&item, made.next_id, if wide { 0 } else { px }, target.clone());
+                if wide {
+                    data.wide = true;
+                    data.has_art = false;
+                    data.art = Image::default();
+                    if let Some(art) = self.wide_thumb(&item.thumb, if top { 224 } else { 80 }, target) {
+                        data.art = art;
+                        data.has_art = true;
+                    }
+                }
+                let backdrop = if top && data.has_art { backdrop_of(&data.art) } else { Image::default() };
+                // An album's songs and an artist's Popular ones show
+                // their plays in a column of their own, YouTube Music's
+                // count as it words it.
+                let plays_column = style == 1 || (style == 2 && kind == Some(PageKind::Artist));
+                if let Some(plays) = item.plays().filter(|_| plays_column) {
+                    let line = item.line_without_plays();
+                    let (runs, short) = detail::link_runs(&line, &item);
+                    data.plays = plays.into();
+                    data.subtitle = line.into();
+                    data.runs = ModelRc::new(VecModel::from(runs));
+                    data.short_runs = ModelRc::new(VecModel::from(short));
+                    self.ui.set_list_plays(true);
+                }
+                if style >= 2 && !data.album.is_empty() {
+                    self.ui.set_list_albums(true);
+                }
+                // On an album every track is by the album's artist.
+                // Saying so on each row is noise, so only other artists show.
+                if style == 1 && detail::only_by(&item, byline) {
+                    data.subtitle = "".into();
+                }
+                let number = match style {
+                    0 => 0,
+                    _ if kind == Some(PageKind::Artist) => index + 1,
+                    _ => {
+                        made.numbered += 1;
+                        made.numbered
+                    }
+                };
+                made.places.push(Place::Row(at + made.rows.len()));
+                made.rows.push(RowData {
+                    kind: if top { 7 } else { 1 },
+                    item: data,
+                    style,
+                    number: number as i32,
+                    backdrop,
+                    ..RowData::default()
+                });
+                made.items.push(item);
+                made.next_id += 1;
+            }
+            // The artist's column stands beside their Popular songs, and
+            // under them on a narrow page, in this row.
+            if !how.blank && kind == Some(PageKind::Artist) && style == 2 && heading < at + made.rows.len() {
+                self.ui.set_aside_row(heading as i32);
+                self.ui.set_aside_rows((at + made.rows.len() - heading) as i32);
+                made.rows.push(RowData { kind: 20, ..RowData::default() });
+            }
         }
     }
 
@@ -3912,8 +4025,12 @@ impl App {
         };
         let last = rows.row_count().wrapping_sub(1);
         if rows.row_data(last).is_some_and(|r| r.kind == 14) {
-            let cards = last > 0 && rows.row_data(last - 1).is_some_and(|r| r.kind == 13);
-            rows.set_row_data(last, RowData { kind: 3, style: cards as i32, ..RowData::default() });
+            let (kind, numbered) = {
+                let page = self.page.borrow();
+                (page.header.as_ref().map(|h| h.kind), page.numbered)
+            };
+            let before = last.checked_sub(1).and_then(|row| rows.row_data(row));
+            rows.set_row_data(last, more_row(before, kind, numbered));
         }
         self.load_more();
     }
@@ -11269,6 +11386,7 @@ fn main() -> Result<(), slint::PlatformError> {
         taste: RefCell::new(history::History::load()),
         quick_access: RefCell::new(quick_access::QuickAccess::load()),
         pinned_rows: RefCell::default(),
+        home_parts: RefCell::default(),
         home_top: RefCell::default(),
         chip_picked: Cell::new(false),
         profile: RefCell::default(),

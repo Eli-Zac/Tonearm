@@ -11,22 +11,27 @@ use std::sync::{Mutex, OnceLock};
 /// How many cards each of our own shelves shows.
 const SHELF: usize = 12;
 
-/// What the Home page is built from, fetched together off the UI thread.
-pub struct Parts {
-    home: Result<Page, String>,
-    releases: Option<Page>,
+/// A piece of what Home is built from, sent as soon as it is here.
+pub enum Part {
+    /// YouTube Music's own home as far as it is read, sent again as more of
+    /// it is; `true` once that is all that is read before it scrolls.
+    Home(Result<Page, String>, bool),
+    Releases(Option<Page>),
     /// The account's play history. Only when signed in.
-    played: Option<Page>,
+    Played(Option<Page>),
     /// Today's Tonearm Mixes.
-    dj: Vec<crate::dj::Mix>,
+    Dj(Vec<crate::dj::Mix>),
     /// Folded names of the artists the account follows.
-    followed: Vec<String>,
+    Followed(Vec<String>),
     /// Each daily discover song's radio, by its video id, to say which of
     /// your songs it sounds like.
-    radios: HashMap<String, Vec<Item>>,
+    Radios(HashMap<String, Vec<Item>>),
     /// The pages of albums opened lately that were kept without their artist.
-    unnamed: Vec<(String, Header)>,
+    Unnamed(Vec<(String, Header)>),
 }
+
+/// Every part, for a page put together in one go (`compose`).
+pub struct Parts(Vec<Part>);
 
 /// Albums for Jump back in that were kept as an artist's page used to list
 /// them, by their year alone: their own pages, which say whose they are.
@@ -47,6 +52,7 @@ fn nameless(item: &Item) -> bool {
 
 /// The daily discover shelf's title.
 const DISCOVER: &str = "Your daily discover";
+const LISTEN_AGAIN: &str = "Listen again";
 
 /// The radios read for daily discover songs, kept for the day's later
 /// home loads (the songs change once a day).
@@ -138,81 +144,64 @@ fn because(song: &Item, radio: &[Item], taste: &History, played: &HashSet<String
     }
 }
 
-/// Fetches YouTube Music's home and the pages our shelves come from, side
-/// by side. Blocks. Only the home itself has to arrive.
+/// Every part of Home, for `compose`. Blocks.
 pub fn fetch(client: &Client) -> Parts {
+    let parts = Mutex::new(Vec::new());
+    fetch_each(client, &|part| parts.lock().unwrap().push(part));
+    Parts(parts.into_inner().unwrap())
+}
+
+/// Fetches YouTube Music's home and the pages our shelves come from, side by
+/// side, handing each to `got` as it arrives. Blocks until all have.
+pub fn fetch_each(client: &Client, got: &(dyn Fn(Part) + Sync)) {
     let signed_in = client.signed_in();
     std::thread::scope(|scope| {
-        let releases = scope.spawn(|| client.browse("FEmusic_new_releases", None).ok());
-        let dj = scope.spawn(|| crate::dj::mixes(client));
-        let played = scope.spawn(|| {
-            signed_in
-                .then(|| client.browse("FEmusic_history", None).ok())
-                .flatten()
+        scope.spawn(|| got(Part::Releases(client.browse("FEmusic_new_releases", None).ok())));
+        scope.spawn(|| got(Part::Dj(crate::dj::mixes(client))));
+        scope.spawn(|| got(Part::Played(signed_in.then(|| client.browse("FEmusic_history", None).ok()).flatten())));
+        scope.spawn(|| got(Part::Unnamed(unnamed(client))));
+        scope.spawn(|| {
+            let page = signed_in.then(|| client.browse("FEmusic_library_corpus_artists", None).ok()).flatten();
+            let names = page.into_iter().flat_map(|p| p.shelves).flat_map(|s| s.items).map(|i| history::fold(&i.title));
+            got(Part::Followed(names.collect()));
         });
-        let unnamed = scope.spawn(|| unnamed(client));
-        let followed = scope.spawn(|| {
-            signed_in
-                .then(|| client.browse("FEmusic_library_corpus_artists", None).ok())
-                .flatten()
-                .map(|page| {
-                    page.shelves
-                        .into_iter()
-                        .flat_map(|s| s.items)
-                        .map(|i| history::fold(&i.title))
-                        .collect()
-                })
-                .unwrap_or_default()
-        });
-        let home = client.browse("FEmusic_home", None).map(|mut page| {
-            follow(client, &mut page);
-            page
-        });
-        let radios = home.as_ref().map(|page| radios(client, page)).unwrap_or_default();
-        Parts {
-            home,
-            radios,
-            releases: releases.join().ok().flatten(),
-            dj: dj.join().unwrap_or_default(),
-            played: played.join().ok().flatten(),
-            followed: followed.join().unwrap_or_default(),
-            unnamed: unnamed.join().unwrap_or_default(),
+        let mut page = match client.browse("FEmusic_home", None) {
+            Ok(page) => page,
+            Err(why) => return got(Part::Home(Err(why), true)),
+        };
+        // The songs' radios are read while the rest of home still is.
+        let mut asked = false;
+        for step in 0..=LOOK_AHEAD {
+            if !asked && find(&page, DISCOVER).is_some() {
+                asked = true;
+                let page = page.clone();
+                scope.spawn(move || got(Part::Radios(radios(client, &page))));
+            }
+            let whole = step == LOOK_AHEAD || LEAD.iter().all(|title| find(&page, title).is_some());
+            let next = page.continuation.clone().filter(|_| !whole).and_then(|token| {
+                got(Part::Home(Ok(page.clone()), false));
+                client.more(&token).ok()
+            });
+            let Some(next) = next else { break };
+            page.shelves.extend(next.shelves);
+            page.continuation = next.continuation;
         }
-    })
+        got(Part::Home(Ok(page), true));
+    });
 }
 
 /// YouTube Music's shelves that lead the page, under Quick access, in this
 /// order. Further down its home, they come up only after a scroll or two.
-const LEAD: [&str; 2] = ["Song mixes", "Your daily discover"];
+const LEAD: [&str; 2] = ["Song mixes", DISCOVER];
 
-/// How many more of home's pages to read looking for the `LEAD` shelves.
-/// Each takes about half a second; the rest still come as the page scrolls.
+/// How many more of home's pages to read, at most, looking for the `LEAD`
+/// shelves. Each takes about half a second; the rest still come as the page
+/// scrolls.
 const LOOK_AHEAD: usize = 4;
 
-/// Reads on down home's pages until it has every `LEAD` shelf, or has read
-/// `LOOK_AHEAD` more.
-fn follow(client: &Client, page: &mut Page) {
-    for _ in 0..LOOK_AHEAD {
-        let found = LEAD
-            .iter()
-            .all(|title| page.shelves.iter().any(|s| s.title.eq_ignore_ascii_case(title)));
-        let Some(token) = page.continuation.clone().filter(|_| !found) else {
-            return;
-        };
-        match client.more(&token) {
-            Ok(next) => {
-                page.shelves.extend(next.shelves);
-                page.continuation = next.continuation;
-            }
-            Err(_) => return,
-        }
-    }
-}
-
-/// Takes the shelf called `title` out of the page.
-fn take(page: &mut Page, title: &str) -> Option<Shelf> {
-    let at = page.shelves.iter().position(|s| s.title.eq_ignore_ascii_case(title))?;
-    Some(page.shelves.remove(at))
+/// Where the shelf called `title` is on the page.
+fn find(page: &Page, title: &str) -> Option<usize> {
+    page.shelves.iter().position(|s| s.title.eq_ignore_ascii_case(title))
 }
 
 /// A mix YouTube Music made for the listener, such as "My Mix 1",
@@ -259,153 +248,301 @@ fn shelf(title: &str, items: Vec<Item>) -> Option<Shelf> {
 /// Whether this shelf fills Quick access at Home's top (`quick_access::picks`)
 /// and so has no row of its own there, as YouTube Music's app has it.
 pub fn in_quick_access(shelf: &str) -> bool {
-    shelf.eq_ignore_ascii_case("Listen again")
+    shelf.eq_ignore_ascii_case(LISTEN_AGAIN)
 }
 
-/// Puts the Home page together from what `fetch` got and the listening
-/// history kept on this computer, which learns the artists found for it (and
-/// is saved with the next song played or page opened).
-pub fn compose(parts: Parts, taste: &mut History) -> Result<Page, String> {
-    let mut home = parts.home?;
-    for (id, header) in &parts.unnamed {
-        taste.freshen(id, header);
-    }
-    // Songs the account played, for saying what a discover song sounds like.
-    let played_keys: HashSet<String> = parts
-        .played
-        .iter()
-        .flat_map(|page| &page.shelves)
-        .flat_map(|s| &s.items)
-        .filter_map(history::key_of)
-        .collect();
-    let radios = parts.radios;
+/// Home's own sections, in the order the page has them; YouTube Music's other
+/// shelves follow (`Builder::rest`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Section {
+    TonearmMixes,
+    SongMixes,
+    Discover,
+    JumpBackIn,
+    ListenAgain,
+    MadeForYou,
+    RecentlyPlayed,
+    NewReleases,
+}
 
-    // Song mixes and Your daily discover lead the page, laid out as
-    // YouTube Music's app has them. Taken out first, so the Discover Mix
-    // stays in its own shelf rather than going to Made for you.
-    let lead: Vec<Shelf> = LEAD
-        .iter()
-        .filter_map(|title| take(&mut home, title))
-        .map(|mut shelf| {
-            shelf.carousel = true;
-            if shelf.title.eq_ignore_ascii_case(DISCOVER) {
-                shelf.layout = Layout::Feature;
-                for item in &mut shelf.items {
-                    if let Some(radio) = item.video_id.as_ref().and_then(|id| radios.get(id)) {
-                        item.because = because(item, radio, taste, &played_keys);
+impl Section {
+    pub const ALL: [Section; 8] = [
+        Section::TonearmMixes,
+        Section::SongMixes,
+        Section::Discover,
+        Section::JumpBackIn,
+        Section::ListenAgain,
+        Section::MadeForYou,
+        Section::RecentlyPlayed,
+        Section::NewReleases,
+    ];
+
+    /// How its shelf is laid out, for what stands in for it.
+    pub fn layout(self) -> Layout {
+        match self {
+            Section::SongMixes => Layout::Grid,
+            Section::Discover => Layout::Feature,
+            _ => Layout::Cards,
+        }
+    }
+
+    /// Whether it is likely to have something in it, before it is here.
+    pub fn likely(self, signed_in: bool, taste: &History) -> bool {
+        match self {
+            Section::TonearmMixes | Section::NewReleases => true,
+            Section::JumpBackIn => !taste.recent(false, 1).is_empty(),
+            Section::RecentlyPlayed => signed_in || !taste.recent(true, 1).is_empty(),
+            Section::SongMixes | Section::Discover | Section::ListenAgain | Section::MadeForYou => signed_in,
+        }
+    }
+}
+
+/// Puts Home together as its parts come in: each section is settled, for
+/// good, as soon as the parts it needs are here.
+#[derive(Default)]
+pub struct Builder {
+    home: Option<Result<Page, String>>,
+    whole: bool,
+    releases: Option<Option<Page>>,
+    played: Option<Option<Page>>,
+    dj: Option<Vec<crate::dj::Mix>>,
+    followed: Option<Vec<String>>,
+    radios: Option<HashMap<String, Vec<Item>>>,
+    unnamed: bool,
+    settled: [Option<Option<Shelf>>; Section::ALL.len()],
+}
+
+impl Builder {
+    /// Takes in a part, and gives the sections it settled. `taste`, the
+    /// listening history kept on this computer, learns the artists found for
+    /// it (and is saved with the next song played or page opened).
+    pub fn take(&mut self, part: Part, taste: &mut History) -> Vec<Section> {
+        match part {
+            Part::Home(page, whole) => {
+                self.home = Some(page);
+                self.whole = whole;
+            }
+            Part::Releases(page) => self.releases = Some(page),
+            Part::Played(page) => self.played = Some(page),
+            Part::Dj(mixes) => self.dj = Some(mixes),
+            Part::Followed(names) => self.followed = Some(names),
+            Part::Radios(radios) => self.radios = Some(radios),
+            Part::Unnamed(pages) => {
+                for (id, header) in &pages {
+                    taste.freshen(id, header);
+                }
+                self.unnamed = true;
+            }
+        }
+        let mut new = Vec::new();
+        for section in Section::ALL {
+            if self.settled[section as usize].is_some() {
+                continue;
+            }
+            if let Some(shelf) = self.settle(section, taste) {
+                self.settled[section as usize] = Some(shelf.filter(|s| !s.items.is_empty()));
+                new.push(section);
+            }
+        }
+        new
+    }
+
+    /// Its shelf, once settled and with something in it.
+    pub fn shelf(&self, section: Section) -> Option<&Shelf> {
+        self.settled[section as usize].as_ref()?.as_ref()
+    }
+
+    /// YouTube Music's home as read so far, or why there is none.
+    pub fn home(&self) -> Option<&Result<Page, String>> {
+        self.home.as_ref()
+    }
+
+    /// Everything Home waits for is here.
+    pub fn done(&self) -> bool {
+        match self.home {
+            Some(Err(_)) => true,
+            _ => self.whole && self.settled.iter().all(Option::is_some),
+        }
+    }
+
+    /// YouTube Music's shelves after our own sections, once all are here.
+    pub fn rest(&self) -> Option<Vec<Shelf>> {
+        let Some(Ok(home)) = self.home.as_ref().filter(|_| self.whole) else { return None };
+        let rest = self.others(home).map(|shelf| Shelf {
+            items: shelf.items.iter().filter(|i| !is_mix(i)).cloned().collect(),
+            ..shelf.clone()
+        });
+        Some(rest.filter(|s| !s.items.is_empty()).collect())
+    }
+
+    /// The whole page, once `done`.
+    pub fn page(&self) -> Result<Page, String> {
+        let home = self.home.clone().unwrap_or_else(|| Err("Home didn't load".into()))?;
+        let sections = self.settled.iter().flatten().flatten().cloned();
+        Ok(Page { shelves: sections.chain(self.rest().unwrap_or_default()).collect(), ..home })
+    }
+
+    /// The shelves that aren't sections of their own.
+    fn others<'a>(&self, home: &'a Page) -> impl Iterator<Item = &'a Shelf> {
+        let own: Vec<usize> = LEAD.iter().chain(&[LISTEN_AGAIN]).filter_map(|title| find(home, title)).collect();
+        home.shelves.iter().enumerate().filter(move |(i, _)| !own.contains(i)).map(|(_, shelf)| shelf)
+    }
+
+    /// One of home's shelves as a carousel: `None` while it could still come.
+    fn from_home(&self, title: &str) -> Option<Option<Shelf>> {
+        let home = self.home.as_ref()?.as_ref().ok()?;
+        match find(home, title) {
+            Some(at) => Some(Some(Shelf { carousel: true, ..home.shelves[at].clone() })),
+            None => self.whole.then_some(None),
+        }
+    }
+
+    /// The section's shelf, or `None` while what it needs is on its way.
+    fn settle(&self, section: Section, taste: &mut History) -> Option<Option<Shelf>> {
+        Some(match section {
+            Section::TonearmMixes => crate::dj::shelf(self.dj.as_ref()?),
+            Section::SongMixes => self.from_home(LEAD[0])?,
+            Section::Discover => {
+                let mut found = self.from_home(DISCOVER)?;
+                if let Some(shelf) = &mut found {
+                    let (radios, played) = (self.radios.as_ref()?, self.played.as_ref()?);
+                    // Songs the account played, for saying what it sounds like.
+                    let played = played.iter().flat_map(|p| &p.shelves).flat_map(|s| &s.items);
+                    let played: HashSet<String> = played.filter_map(history::key_of).collect();
+                    shelf.layout = Layout::Feature;
+                    for item in &mut shelf.items {
+                        if let Some(radio) = item.video_id.as_ref().and_then(|id| radios.get(id)) {
+                            item.because = because(item, radio, taste, &played);
+                        }
                     }
                 }
+                found
             }
-            shelf
-        })
-        .filter(|shelf| !shelf.items.is_empty())
-        .collect();
-
-    // YouTube Music's "Listen again" stays a shelf of its own, as it is on
-    // its mood pages, whole: taken out before the mixes are gathered, so the
-    // mixes in it stay where it put them.
-    let listen_again = take(&mut home, "Listen again").map(|mut shelf| {
-        shelf.title = "Listen again".into();
-        shelf.carousel = true;
-        shelf
-    });
-    // The same picks fill the phone's Quick access after its pins, as
-    // YouTube Music's app fills its Speed dial.
-    if let Some(shelf) = &listen_again {
-        crate::quick_access::set_suggested(&shelf.items);
-    }
-
-    // Made for you: every mix, pulled out of whichever shelf it was in.
-    let mut mixes = Vec::new();
-    for shelf in &mut home.shelves {
-        let items = std::mem::take(&mut shelf.items);
-        for item in items {
-            if is_mix(&item) {
-                add(&mut mixes, item);
-            } else {
-                shelf.items.push(item);
+            // YouTube Music's "Listen again" stays whole, as it is on its
+            // mood pages: the mixes in it stay where it put them.
+            Section::ListenAgain => {
+                let found = self.from_home(LISTEN_AGAIN)?.map(|s| Shelf { title: LISTEN_AGAIN.into(), ..s });
+                // The same picks fill the phone's Quick access after its
+                // pins, as YouTube Music's app fills its Speed dial.
+                if let Some(shelf) = &found {
+                    crate::quick_access::set_suggested(&shelf.items);
+                }
+                found
             }
-        }
-    }
-
-    // Jump back in: what you opened here last, less what Listen again
-    // shows already.
-    let shown: HashSet<String> = listen_again
-        .iter()
-        .flat_map(|s| &s.items)
-        .filter_map(history::key_of)
-        .collect();
-    let mut jump = Vec::new();
-    for item in taste.recent(false, SHELF) {
-        if history::key_of(&item).is_none_or(|key| !shown.contains(&key)) {
-            add(&mut jump, item);
-        }
-    }
-    jump.truncate(SHELF);
-    home.shelves.retain(|s| !s.items.is_empty());
-
-    // Recently played: the account's history, or this computer's.
-    let mut played: Vec<Item> = parts
-        .played
-        .map(|page| {
-            page.shelves
-                .into_iter()
-                .flat_map(|s| s.items)
-                .filter(|i| i.video_id.is_some())
-                .collect()
+            // What you opened here last, less what Listen again shows.
+            Section::JumpBackIn => {
+                let again = self.from_home(LISTEN_AGAIN).filter(|_| self.unnamed)?;
+                let shown: HashSet<String> = again.iter().flat_map(|s| &s.items).filter_map(history::key_of).collect();
+                let mut jump = Vec::new();
+                for item in taste.recent(false, SHELF) {
+                    if history::key_of(&item).is_none_or(|key| !shown.contains(&key)) {
+                        add(&mut jump, item);
+                    }
+                }
+                shelf("Jump back in", jump)
+            }
+            // Every mix, pulled out of whichever shelf it was in.
+            Section::MadeForYou => {
+                let home = self.home.as_ref().filter(|_| self.whole)?.as_ref().ok()?;
+                let mut mixes = Vec::new();
+                for item in self.others(home).flat_map(|s| &s.items).filter(|i| is_mix(i)) {
+                    add(&mut mixes, item.clone());
+                }
+                shelf("Made for you", mixes)
+            }
+            // The account's history, or this computer's.
+            Section::RecentlyPlayed => {
+                let played = self.played.as_ref()?.iter().flat_map(|p| &p.shelves).flat_map(|s| &s.items);
+                let mut played: Vec<Item> = played.filter(|i| i.video_id.is_some()).cloned().collect();
+                if played.is_empty() {
+                    played = taste.recent(true, SHELF);
+                }
+                let mut recent = Vec::new();
+                for item in played {
+                    add(&mut recent, item);
+                }
+                recent.truncate(SHELF);
+                shelf("Recently played", recent)
+            }
+            // From the artists you follow or play most when any of them has
+            // one. Otherwise just what is new.
+            Section::NewReleases => {
+                let (releases, followed) = (self.releases.as_ref()?, self.followed.as_ref()?);
+                let new: Vec<&Item> = releases.iter().flat_map(|p| &p.shelves).flat_map(|s| &s.items).collect();
+                let yours: HashSet<String> =
+                    followed.iter().cloned().chain(taste.top_artists(60)).filter(|n| !n.is_empty()).collect();
+                let mine: Vec<&Item> =
+                    new.iter().copied().filter(|i| makers(i).iter().any(|m| yours.contains(m))).collect();
+                let (title, items) = match (mine.is_empty(), followed.is_empty()) {
+                    (true, _) => ("New releases", new),
+                    (false, false) => ("New from artists you follow", mine),
+                    (false, true) => ("New from artists you play", mine),
+                };
+                shelf(title, items.into_iter().take(SHELF).cloned().collect())
+            }
         })
-        .unwrap_or_default();
-    if played.is_empty() {
-        played = taste.recent(true, SHELF);
     }
-    let mut recent = Vec::new();
-    for item in played {
-        add(&mut recent, item);
+}
+
+/// Puts the Home page together from all of its parts at once.
+pub fn compose(parts: Parts, taste: &mut History) -> Result<Page, String> {
+    let mut builder = Builder::default();
+    for part in parts.0 {
+        builder.take(part, taste);
     }
-    recent.truncate(SHELF);
+    builder.page()
+}
 
-    // New releases, from the artists you follow or play most when any
-    // of them has one. Otherwise just what is new.
-    let followed = !parts.followed.is_empty();
-    let yours: HashSet<String> = parts
-        .followed
-        .into_iter()
-        .chain(taste.top_artists(60))
-        .filter(|n| !n.is_empty())
-        .collect();
-    let new: Vec<Item> = parts
-        .releases
-        .map(|page| page.shelves.into_iter().flat_map(|s| s.items).collect())
-        .unwrap_or_default();
-    let (new_title, new) = {
-        let mine: Vec<Item> = new
-            .iter()
-            .filter(|i| makers(i).iter().any(|m| yours.contains(m)))
-            .cloned()
-            .collect();
-        if mine.is_empty() {
-            ("New releases", new.into_iter().take(SHELF).collect())
-        } else if followed {
-            ("New from artists you follow", mine.into_iter().take(SHELF).collect())
-        } else {
-            ("New from artists you play", mine.into_iter().take(SHELF).collect())
-        }
-    };
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    let ours = [
-        shelf("Jump back in", jump),
-        listen_again.filter(|s| !s.items.is_empty()),
-        shelf("Made for you", mixes),
-        shelf("Recently played", recent),
-        shelf(new_title, new),
-    ];
-    let rest = std::mem::take(&mut home.shelves);
-    // Tonearm Mixes first: on the phone right under Quick access.
-    home.shelves = crate::dj::shelf(&parts.dj)
-        .into_iter()
-        .chain(lead)
-        .chain(ours.into_iter().flatten())
-        .chain(rest)
-        .collect();
-    Ok(home)
+    fn song(id: &str) -> Item {
+        Item { title: id.into(), video_id: Some(id.into()), ..Item::default() }
+    }
+
+    fn mix(id: &str) -> Item {
+        Item { title: format!("My Mix {id}"), browse_id: Some(id.into()), ..Item::default() }
+    }
+
+    fn of(title: &str, items: Vec<Item>) -> Shelf {
+        Shelf { title: title.into(), items, ..Shelf::default() }
+    }
+
+    fn titles(page: &Page) -> Vec<&str> {
+        page.shelves.iter().map(|s| s.title.as_str()).collect()
+    }
+
+    #[test]
+    fn settles_each_section_as_its_parts_come() {
+        let mut taste = History::default();
+        let mut home = Builder::default();
+        assert_eq!(home.take(Part::Played(Some(Page { shelves: vec![of("Today", vec![song("a")])], ..Page::default() })), &mut taste), [Section::RecentlyPlayed]);
+        assert_eq!(home.take(Part::Releases(None), &mut taste), []);
+        assert_eq!(home.take(Part::Followed(Vec::new()), &mut taste), [Section::NewReleases]);
+        let first = Page { shelves: vec![of("Song mixes", vec![song("b")]), of("Quick picks", vec![song("c"), mix("1")])], ..Page::default() };
+        // Listen again could still come, and Jump back in leaves out what it has.
+        assert_eq!(home.take(Part::Home(Ok(first.clone()), false), &mut taste), [Section::SongMixes]);
+        assert!(home.rest().is_none());
+        let mut all = first;
+        all.shelves.push(of("Your daily discover", vec![song("d")]));
+        assert_eq!(home.take(Part::Home(Ok(all), true), &mut taste), [Section::ListenAgain, Section::MadeForYou]);
+        assert!(!home.done());
+        assert_eq!(home.take(Part::Unnamed(Vec::new()), &mut taste), [Section::JumpBackIn]);
+        assert_eq!(home.take(Part::Radios(HashMap::new()), &mut taste), [Section::Discover]);
+        home.dj = Some(Vec::new());
+        home.settled[0] = Some(None);
+        assert!(home.done());
+        let page = home.page().unwrap();
+        assert_eq!(titles(&page), ["Song mixes", "Your daily discover", "Made for you", "Recently played", "Quick picks"]);
+        assert_eq!(page.shelves[4].items, [song("c")]);
+    }
+
+    #[test]
+    fn says_why_there_is_no_home() {
+        let mut home = Builder::default();
+        home.take(Part::Home(Err("offline".into()), true), &mut History::default());
+        assert!(home.done());
+        assert_eq!(home.page().unwrap_err(), "offline");
+    }
 }
