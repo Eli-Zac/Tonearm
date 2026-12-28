@@ -270,6 +270,9 @@ fn list_item(r: &Value) -> Item {
             .and_then(|c| c.get("text"))
         {
             take_links(t, &mut item);
+            if let Some(show) = linked_show(t).filter(|_| item.video_id.is_some()) {
+                name_show(&mut item, show);
+            }
         }
     }
     if item.video_id.is_none() {
@@ -391,6 +394,23 @@ fn panel_item(r: &Value) -> Item {
     item
 }
 
+/// Names an episode's show first in its line, where the artist of a song is.
+fn name_show(item: &mut Item, show: &str) {
+    let show = show.trim();
+    if show.is_empty() {
+        return;
+    }
+    let rest = item.subtitle.split(" • ").map(str::trim).filter(|p| !p.is_empty() && *p != "Episode" && *p != show);
+    item.subtitle = ["Episode", show].into_iter().chain(rest).collect::<Vec<_>>().join(" • ");
+}
+
+/// The show a line of text links to, if it does.
+fn linked_show(v: &Value) -> Option<&str> {
+    let runs = v.get("runs")?.as_array()?;
+    let run = runs.iter().find(|r| run_link(r).is_some_and(|(_, page)| page == "MUSIC_PAGE_TYPE_PODCAST_SHOW_DETAIL_PAGE"))?;
+    run.get("text")?.as_str()
+}
+
 /// An episode on a podcast's page: its title, "Episode" and the date or
 /// views as search names one, and its length from the progress line.
 fn episode_item(r: &Value) -> Item {
@@ -419,6 +439,10 @@ fn episode_item(r: &Value) -> Item {
     };
     if let Some(ep) = r.get("onTap") {
         apply_endpoint(ep, &mut item);
+    }
+    // Its show, where episodes of several are listed.
+    if let Some(show) = r.get("secondTitle") {
+        name_show(&mut item, &text(show));
     }
     item
 }
@@ -851,6 +875,13 @@ pub fn page(v: &Value) -> Page {
     // same one either way.
     for shelf in page.shelves.iter_mut().filter(|s| s.more.is_none() && s.title == "Listen again") {
         shelf.more = Some(("FEmusic_listen_again".into(), None));
+    }
+    // A show's own page leaves its name out of the episodes' lines.
+    if let Some(show) = page.header.as_ref().map(|h| h.title.clone()) {
+        let episodes = page.shelves.iter_mut().flat_map(|s| s.items.iter_mut());
+        for item in episodes.filter(|i| i.episode && !i.subtitle.contains(&show)) {
+            name_show(item, &show);
+        }
     }
     // Home's picture, at the top of the response, a new one for each chip.
     // Only a wide one: without a picture for the page, YouTube Music sends
@@ -1302,6 +1333,29 @@ mod tests {
         assert!(episode.episode);
         assert_eq!(episode.about, "Roger and Mat discuss the news.");
         assert_eq!(episode.episode_line(), "1.9K views • 44 min");
+    }
+
+    #[test]
+    fn an_episode_names_its_show_where_a_song_names_its_artist() {
+        let show = json!({"runs": [{"text": "Smosh Mouth", "navigationEndpoint": {"browseEndpoint": {"browseId": "MPSPPL0",
+            "browseEndpointContextSupportedConfigs": {"browseEndpointContextMusicConfig": {"pageType": "MUSIC_PAGE_TYPE_PODCAST_SHOW_DETAIL_PAGE"}}}}}]});
+        let home = json!({"musicShelfRenderer": {"contents": [{"musicMultiRowListItemRenderer": {
+            "title": {"runs": [{"text": "Meet Eli!"}]},
+            "subtitle": {"runs": [{"text": "343K views"}, {"text": " • "}, {"text": "Nov 7"}]},
+            "secondTitle": show,
+            "onTap": {"watchEndpoint": {"videoId": "e1"}}
+        }}]}});
+        assert_eq!(page(&home).shelves[0].items[0].subtitle, "Episode • Smosh Mouth • 343K views • Nov 7");
+        let mut runs = vec![json!({"text": "Nov 7"}), json!({"text": " • "})];
+        runs.extend(show["runs"].as_array().unwrap().iter().cloned());
+        let search = list_item(&json!({
+            "flexColumns": [
+                {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Meet Eli!"}]}}},
+                {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": runs}}}
+            ],
+            "playlistItemData": {"videoId": "e1"}
+        }));
+        assert_eq!(search.subtitle, "Episode • Smosh Mouth • Nov 7");
     }
 
     #[test]

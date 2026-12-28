@@ -84,7 +84,7 @@ pub fn artist_of(item: &Item) -> String {
             !p.is_empty()
                 && !LABELS.contains(p)
                 && !COUNTS.iter().any(|c| p.ends_with(c))
-                && !p.contains(':')
+                && !(p.contains(':') && p.chars().all(|c| c.is_ascii_digit() || c == ':'))
         })
         .unwrap_or("")
         .to_string()
@@ -99,10 +99,11 @@ pub fn key_of(item: &Item) -> Option<String> {
         .filter(|key| !is_prompt(key))
 }
 
-/// Cards that only ask you to sign in or connect something: opening one
-/// is not something to jump back in to.
+/// Cards that only ask you to sign in or connect something, and YouTube
+/// Music's own pages, as Charts: opening one is not something to jump back
+/// in to.
 fn is_prompt(key: &str) -> bool {
-    matches!(key, "tonearm:ytm-sign-in" | crate::spotify::CONNECT)
+    matches!(key, "tonearm:ytm-sign-in" | crate::spotify::CONNECT) || key.starts_with("FEmusic_")
 }
 
 struct Entry {
@@ -533,11 +534,11 @@ impl History {
         })
     }
 
-    /// How many songs, artists, and albums, playlists and artist pages
-    /// the history holds.
+    /// How many songs, artists, and albums and playlists the history holds.
     pub fn counts(&self) -> (usize, usize, usize) {
         let songs = self.entries.values().filter(|e| e.item.video_id.is_some()).count();
-        (songs, self.artists.len(), self.entries.len() - songs)
+        let pages = self.entries.values().filter(|e| e.item.video_id.is_none() && e.item.kind != Kind::Artist).count();
+        (songs, self.artists.len(), pages)
     }
 
     /// How many listens of a song still count: each fades with time, and one

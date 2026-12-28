@@ -21,7 +21,7 @@ pub struct Profile {
     pub artists: Vec<TopArtist>,
     pub songs: u32,
     pub artist_count: u32,
-    /// Albums, playlists and artist pages opened.
+    /// Albums and playlists opened.
     pub opened: u32,
 }
 
