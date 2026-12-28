@@ -155,6 +155,9 @@ private fun FilePopup(player: ExoPlayer, fileName: String, onClose: () -> Unit) 
             }
         }
         player.addListener(listener)
+        // A file that can't be read fails before the listener is there.
+        player.playerError?.let { listener.onPlayerError(it) }
+        playing = player.playWhenReady
         try {
             while (true) {
                 position = player.currentPosition.coerceAtLeast(0)
