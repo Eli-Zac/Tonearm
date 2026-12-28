@@ -4433,21 +4433,28 @@ component PageTitle inherits VerticalLayout {
     @children
 }
 
-// The heading of a part of such a page, its controls at the right. Small for
-// a part of a part.
-component PageHeading inherits HorizontalLayout {
+// A heading's words, in one of two sizes: a page's, or `small`, a side
+// panel's or a part of a part's.
+component HeadingText inherits Text {
+    in property <bool> small;
+    color: Theme.text;
+    font-size: root.small ? 16px : 24px;
+    font-weight: 700;
+    vertical-alignment: center;
+    overflow: elide;
+}
+
+// A heading with its buttons at the right, ending on its right edge: small
+// `PillButton`s, whichever size the heading is.
+component Heading inherits HorizontalLayout {
     in property <string> title;
     in property <bool> small;
     height: 32px;
     spacing: 8px;
-    Text {
+    HeadingText {
         horizontal-stretch: 1;
         text: root.title;
-        color: Theme.text;
-        font-size: root.small ? 16px : 22px;
-        font-weight: root.small ? 700 : 800;
-        vertical-alignment: center;
-        overflow: elide;
+        small: root.small;
     }
     @children
 }
@@ -4465,11 +4472,9 @@ component LastfmTop inherits VerticalLayout {
     min-width: 0;
     preferred-width: 0;
     spacing: 6px;
-    Text {
+    HeadingText {
         text: root.title;
-        color: Theme.text;
-        font-size: 16px;
-        font-weight: 700;
+        small: true;
     }
     Rectangle {
         height: 5 * 44px;
@@ -4671,7 +4676,7 @@ component LastfmStatsBlock inherits VerticalLayout {
     in-out property <int> period: 1;
     callback period-changed(int);
     spacing: 12px;
-    PageHeading {
+    Heading {
         title: root.title;
         PeriodChips {
             period <=> root.period;
@@ -5276,12 +5281,7 @@ component SettingsHeading inherits VerticalLayout {
     max-width: 880px;
     spacing: 4px;
     padding-top: 8px;
-    Text {
-        text: root.title;
-        color: Theme.text;
-        font-size: 22px;
-        font-weight: 800;
-    }
+    HeadingText { text: root.title; }
     if root.about != "": Text {
         text: root.about;
         color: Theme.dim;
@@ -6770,32 +6770,22 @@ component PlayDisc inherits Rectangle {
     }
 }
 
-// The top line of a Now playing card: its title, and at the right a quiet
-// link that brightens under the mouse.
+// The top line of a Now playing card: its title, and a button at the right.
 component CardHeader inherits Rectangle {
     in property <string> title;
-    in property <string> link;
-    callback link-clicked;
+    in property <string> action;
+    callback acted;
     height: 42px;
-    Text {
+    Heading {
         x: 2 * Edge.row;
-        y: 14px;
-        text: root.title;
-        color: Theme.text;
-        font-size: 14px;
-        font-weight: 700;
-    }
-    if root.link != "": Text {
-        x: parent.width - self.width - 2 * Edge.row;
-        y: 14px;
-        text: root.link;
-        color: (link-touch.has-hover && !Scroll.active) ? Theme.text : Theme.dim;
-        animate color { duration: Fade.hover; }
-        font-size: 14px;
-        font-weight: 600;
-        link-touch := TouchArea {
-            mouse-cursor: Scroll.active ? default : pointer;
-            clicked => { root.link-clicked(); }
+        y: 6px;
+        width: parent.width - 4 * Edge.row;
+        title: root.title;
+        small: true;
+        if root.action != "": PillButton {
+            small: true;
+            text: root.action;
+            clicked => { root.acted(); }
         }
     }
 }
@@ -7559,7 +7549,7 @@ component StatList inherits VerticalLayout {
     preferred-width: 0;
     alignment: start;
     spacing: 8px;
-    PageHeading { title: root.title; }
+    Heading { title: root.title; }
     Rectangle {
         height: root.rows.length * 60px;
         for row[i] in root.rows: StatRow {
@@ -7726,7 +7716,7 @@ component LabSection inherits VerticalLayout {
     spacing: 20px;
     VerticalLayout {
         spacing: 4px;
-        PageHeading {
+        Heading {
             title: root.title;
             if root.action != "": PillButton {
                 text: root.action;
@@ -7766,7 +7756,7 @@ component LabList inherits VerticalLayout {
     property <int> shown: root.all ? root.songs.length : min(root.few, root.songs.length);
     alignment: start;
     spacing: 8px;
-    PageHeading {
+    Heading {
         title: root.title + (root.songs.length > 0 ? " • " + root.songs.length : "");
         small: true;
         if root.songs.length > root.few: PillButton {
@@ -8819,12 +8809,9 @@ component SyncRowView inherits Rectangle {
 }
 
 // A small bold heading inside a side panel, such as "Next up".
-component SectionLabel inherits Text {
+component SectionLabel inherits HeadingText {
+    small: true;
     height: 24px;
-    color: Theme.text;
-    font-size: 16px;
-    font-weight: 700;
-    vertical-alignment: center;
 }
 
 // A song in the queue panel. Click plays it, a right click opens its menu,
@@ -11079,55 +11066,29 @@ component Appear inherits Rectangle {
     init => { root.appeared(); }
 }
 
-// The title above a shelf. `more` adds a quiet "Show all" button on the right.
+// The heading above a shelf, with "Play all" and "Show all" when it has them.
 component SectionHeader inherits Rectangle {
     in property <string> title;
     in property <bool> more;
-    // "Play all", at the right, or left of Show all.
     in property <bool> play-all;
     callback more-clicked;
     callback play-all-clicked;
     height: 56px;
-    Text {
-        x: 8px;
-        y: 18px;
-        height: 34px;
-        width: parent.width - 16px - (root.more ? 96px : 0px) - (root.play-all ? 104px : 0px);
-        text: root.title;
-        color: Theme.text;
-        font-size: 24px;
-        font-weight: 700;
-        vertical-alignment: center;
-        overflow: elide;
-    }
-    if root.more: Rectangle {
-        x: parent.width - 92px;
-        y: 21px;
-        width: 88px;
-        height: 28px;
-        border-radius: self.height / 4;
-        background: (all.has-hover && !Scroll.active) ? Theme.hover : transparent;
-        animate background { duration: Fade.hover; }
-        Text {
-            text: "Show all";
-            color: (all.has-hover && !Scroll.active) ? Theme.text : Theme.dim;
-            animate color { duration: Fade.hover; }
-            font-size: 14px;
-            font-weight: 600;
-            horizontal-alignment: center;
-            vertical-alignment: center;
+    Heading {
+        x: Edge.row;
+        y: 19px;
+        width: parent.width - 2 * Edge.row;
+        title: root.title;
+        if root.play-all: PillButton {
+            small: true;
+            text: "Play all";
+            clicked => { root.play-all-clicked(); }
         }
-        all := TouchArea {
-            mouse-cursor: Scroll.active ? default : pointer;
+        if root.more: PillButton {
+            small: true;
+            text: "Show all";
             clicked => { root.more-clicked(); }
         }
-    }
-    // The app's worded button, centred on the title's line.
-    if root.play-all: PillButton {
-        x: parent.width - (root.more ? 96px : 4px) - self.width;
-        y: 17px;
-        text: "Play all";
-        clicked => { root.play-all-clicked(); }
     }
 }
 
@@ -16559,13 +16520,7 @@ export component AppWindow inherits Window {
                                     width: parent.width - 2 * Edge.page;
                                     padding-top: 40px;
                                     spacing: 4px;
-                                    Text {
-                                        text: row.title;
-                                        color: Theme.text;
-                                        font-size: 24px;
-                                        font-weight: 700;
-                                        overflow: elide;
-                                    }
+                                    HeadingText { text: row.title; }
                                     Text {
                                         text: row.subtitle;
                                         color: Theme.dim;
@@ -16573,28 +16528,13 @@ export component AppWindow inherits Window {
                                         overflow: elide;
                                     }
                                 }
-                                if row.kind == 9: Rectangle {
+                                if row.kind == 9: PillButton {
                                     x: parent.width - Edge.page - self.width;
                                     y: 16px;
-                                    width: refresh-label.preferred-width + 28px;
-                                    height: 36px;
-                                    border-radius: self.height / 4;
-                                    background: (refresh-touch.has-hover && !Scroll.active) && !row.more ? #ffffff14 : transparent;
-                                    animate background { duration: Fade.hover; }
-                                    refresh-label := Text {
-                                        text: row.more ? "Finding songs…" : "Refresh";
-                                        color: (refresh-touch.has-hover && !Scroll.active) && !row.more ? Theme.text : Theme.dim;
-                                        animate color { duration: Fade.hover; }
-                                        font-size: 14px;
-                                        font-weight: 700;
-                                        horizontal-alignment: center;
-                                        vertical-alignment: center;
-                                    }
-                                    refresh-touch := TouchArea {
-                                        enabled: !row.more;
-                                        mouse-cursor: Scroll.active ? default : pointer;
-                                        clicked => { root.recommend-refresh(); }
-                                    }
+                                    small: true;
+                                    enabled: !row.more;
+                                    text: row.more ? "Finding songs…" : "Refresh";
+                                    clicked => { root.recommend-refresh(); }
                                 }
                                 if row.kind == 6: TrackColumns {
                                     wide-number: root.chart;
@@ -17142,7 +17082,7 @@ export component AppWindow inherits Window {
 
                     VerticalLayout {
                         spacing: 12px;
-                        PageHeading { title: "On this computer"; }
+                        Heading { title: "On this computer"; }
                         HorizontalLayout {
                             max-width: 880px;
                             spacing: 12px;
@@ -17202,7 +17142,7 @@ export component AppWindow inherits Window {
 
                     if root.profile-artists.length > 0: VerticalLayout {
                         spacing: 8px;
-                        PageHeading { title: "Your top artists"; }
+                        Heading { title: "Your top artists"; }
                         Rectangle {
                             max-width: 880px;
                             height: root.profile-artists.length * 48px;
@@ -17219,7 +17159,7 @@ export component AppWindow inherits Window {
 
                     if root.profile-played.length > 0: VerticalLayout {
                         spacing: 8px;
-                        PageHeading { title: "Played lately"; }
+                        Heading { title: "Played lately"; }
                         Rectangle {
                             height: played-lately.height;
                             played-lately := Carousel {
@@ -17238,7 +17178,7 @@ export component AppWindow inherits Window {
 
                     VerticalLayout {
                         spacing: 12px;
-                        PageHeading { title: "Connections"; }
+                        Heading { title: "Connections"; }
                         SubpageRow {
                             logo: @image-url("spotify.svg");
                             brand: #1db954;
@@ -19976,8 +19916,8 @@ export component AppWindow inherits Window {
                         y: 0;
                         width: parent.width;
                         title: "Next in queue";
-                        link: "Open queue";
-                        link-clicked => { root.show-panel(1); }
+                        action: "Open queue";
+                        acted => { root.show-panel(1); }
                     }
                     if root.up-next.length > 1 && root.up-next-at[1] == -2: DjRow {
                         x: Edge.row;
@@ -20017,8 +19957,8 @@ export component AppWindow inherits Window {
                         width: parent.width;
                         CardHeader {
                             title: "Credits";
-                            link: root.credits-extra == 0 ? "" : root.credits-open ? "Show less" : "Show " + root.credits-extra + " more";
-                            link-clicked => { root.credits-open = !root.credits-open; }
+                            action: root.credits-extra == 0 ? "" : root.credits-open ? "Show less" : "Show " + root.credits-extra + " more";
+                            acted => { root.credits-open = !root.credits-open; }
                         }
                         for credit[i] in root.track-credits: credit-row := Rectangle {
                             property <bool> shown: !credit.person || i < 3 || root.credits-open;
@@ -20381,26 +20321,23 @@ export component AppWindow inherits Window {
                     width: next-list.width;
                 }
             }
-            SectionLabel {
-                x: 20px;
-                y: 0;
-                text: "Now playing";
-            }
-            if root.party-skip != "": PillButton {
-                x: parent.width - self.width - Edge.thumb - Edge.row;
+            Heading {
+                x: Edge.panel + Edge.row;
                 y: -4px;
+                width: parent.width - self.x - Edge.thumb - Edge.row;
+                title: "Now playing";
                 small: true;
-                primary: root.party-skip-voted;
-                text: "Vote to skip • " + root.party-skip;
-                clicked => { root.party-vote-skip(); }
-            }
-            // Never in a Party, so never beside the vote.
-            if root.queue-back: PillButton {
-                x: parent.width - self.width - Edge.thumb - Edge.row;
-                y: -4px;
-                small: true;
-                text: "Restore queue";
-                clicked => { root.queue-put-back(); }
+                if root.party-skip != "": PillButton {
+                    small: true;
+                    primary: root.party-skip-voted;
+                    text: "Vote to skip • " + root.party-skip;
+                    clicked => { root.party-vote-skip(); }
+                }
+                if root.queue-back: PillButton {
+                    small: true;
+                    text: "Restore queue";
+                    clicked => { root.queue-put-back(); }
+                }
             }
             QueueRow {
                 x: Edge.panel;
@@ -20430,19 +20367,17 @@ export component AppWindow inherits Window {
                 // as it steps past a song.
                 for entry[index] in root.up-next: Rectangle {
                     height: 60px;
-                    if root.up-next-at[index] == -1: SectionLabel {
+                    if root.up-next-at[index] == -1: Heading {
                         x: Edge.row;
-                        y: parent.height - self.height - 4px;
-                        width: parent.width - 2 * Edge.row - (root.party-clears && index == 0 ? 72px : 0px);
-                        overflow: elide;
-                        text: entry.title;
-                    }
-                    if index == 0 && root.party-clears && root.up-next-at[index] == -1 && root.up-next-at[1] != -2: PillButton {
-                        x: parent.width - self.width - Edge.row;
-                        y: parent.height - self.height - 4px;
-                        text: "Clear";
+                        y: parent.height - self.height;
+                        width: parent.width - 2 * Edge.row;
+                        title: entry.title;
                         small: true;
-                        clicked => { root.party-clear(); }
+                        if index == 0 && root.party-clears && root.up-next-at[1] != -2: PillButton {
+                            small: true;
+                            text: "Clear";
+                            clicked => { root.party-clear(); }
+                        }
                     }
                     if root.up-next-at[index] == -2: DjRow {
                         x: 0;
