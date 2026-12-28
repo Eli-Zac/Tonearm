@@ -23,7 +23,20 @@ pub fn set_home(dir: PathBuf) {
 
 /// A folder holding both, if one was given.
 fn home() -> Option<PathBuf> {
-    HOME.get().cloned().or_else(|| std::env::var_os("TONEARM_PROFILE").map(PathBuf::from))
+    HOME.get().cloned().or_else(|| std::env::var_os("TONEARM_PROFILE").map(PathBuf::from)).or_else(test_home)
+}
+
+#[cfg(not(test))]
+fn test_home() -> Option<PathBuf> {
+    None
+}
+
+/// The tests keep to a folder of their own: one saved over the setup steps
+/// of whoever ran them. `TONEARM_REAL_PROFILE` lets the ignored tests that
+/// look at real data see it.
+#[cfg(test)]
+fn test_home() -> Option<PathBuf> {
+    std::env::var_os("TONEARM_REAL_PROFILE").is_none().then(|| std::env::temp_dir().join("tonearm-tests"))
 }
 
 /// Where Tonearm keeps its settings and sign in. `TONEARM_PROFILE` points a
