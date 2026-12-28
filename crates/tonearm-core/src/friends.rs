@@ -87,6 +87,24 @@ pub struct Friend {
     pub lastfm: Option<String>,
 }
 
+impl Friend {
+    /// Whether they are in the Party this device is in, whose code and
+    /// members these are: its host, or a guest, who is known only by the
+    /// name they joined with.
+    ///
+    /// The apps join under the first name alone, which counts when none of
+    /// the other `friends` has it too.
+    pub fn is_beside(&self, code: &str, members: &[crate::party::Member], friends: &[Friend]) -> bool {
+        let first = |f: &Friend| f.profile.display_name.split_whitespace().next().unwrap_or_default().to_string();
+        let mine = first(self);
+        let shared = friends.iter().any(|f| f.profile.account_id != self.profile.account_id && first(f) == mine);
+        match &self.party {
+            Some(party) => party.code == code,
+            None => members.iter().any(|m| !m.host && (m.name == self.profile.display_name || (!shared && m.name == mine))),
+        }
+    }
+}
+
 /// How this account stands with another.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Standing {
@@ -452,6 +470,16 @@ pub fn remove(account_id: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Takes back this account's request, or declines theirs, unless it was
+/// accepted meanwhile: that stays a friendship. How the two stand after.
+pub fn take_back(account_id: &str) -> Result<Standing, String> {
+    if list()?.friends.iter().any(|f| f.profile.account_id == account_id) {
+        return Ok(Standing::Friends);
+    }
+    remove(account_id)?;
+    Ok(Standing::None)
+}
+
 /// Declines their request, if it still waits: one already accepted on
 /// another device (a notification left over) stays a friendship. How the
 /// two stand after.
@@ -482,8 +510,11 @@ pub fn answer(ask: &Ask, let_in: bool) -> Result<(), String> {
         (AskKind::Invite, true) => "join",
         (AskKind::Invite, false) => "dismiss",
     };
-    call("POST", &format!("/v1/asks/{}", ask.id), Some(json!({ "answer": answer }))).map_err(sentence)?;
-    Ok(())
+    match call("POST", &format!("/v1/asks/{}", ask.id), Some(json!({ "answer": answer }))).map_err(sentence) {
+        // Saying no to one that ended meanwhile: nothing is left to do.
+        Err(e) if !let_in && e == "That has gone" => Ok(()),
+        said => said.map(|_| ()),
+    }
 }
 
 /// Something for the app to show the person: a popup for a request, an
@@ -498,6 +529,31 @@ pub enum Notice {
     Gone(String),
     /// Fetch [`list`] again and hand it to [`Book::set_list`].
     Refetch,
+}
+
+/// The friends asked to join their Party, or invited to this one, each until
+/// the ask runs out on the server (ASK_LIFE_MS there).
+#[derive(Clone, Debug, Default)]
+pub struct Asked(std::collections::HashMap<String, std::time::Instant>);
+
+impl Asked {
+    const LIFE: Duration = Duration::from_secs(30 * 60);
+
+    pub fn insert(&mut self, account_id: String) {
+        self.0.insert(account_id, std::time::Instant::now());
+    }
+
+    pub fn has(&self, account_id: &str) -> bool {
+        self.0.get(account_id).is_some_and(|at| at.elapsed() < Self::LIFE)
+    }
+
+    pub fn remove(&mut self, account_id: &str) {
+        self.0.remove(account_id);
+    }
+
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
 }
 
 /// What an app keeps of Friends, shared by the computer and the phone: the
@@ -717,6 +773,40 @@ mod tests {
         assert_eq!(list.friends[1].activity, None);
         assert_eq!(list.incoming[0].username, "eli");
         assert_eq!(list.asks[0].kind, AskKind::Ask);
+    }
+
+    #[test]
+    fn a_friend_in_this_devices_party_is_known() {
+        let friend = |party: Value| list_from(&json!({ "friends": [{ "account_id": "a2", "username": "sam", "display_name": "Sam", "party": party }] })).friends.remove(0);
+        let member = |name: &str, host| crate::party::Member { id: name.into(), name: name.into(), host, added: 0, online: true };
+        let hosts = friend(json!({ "code": "K7Q-M4P", "name": "P", "link": "l" }));
+        assert!(hosts.is_beside("K7Q-M4P", &[], &[]));
+        assert!(!hosts.is_beside("AAA-AAA", &[], &[]));
+        let guest = friend(Value::Null);
+        assert!(guest.is_beside("K7Q-M4P", &[member("Eli", true), member("Sam", false)], &[]));
+        assert!(!guest.is_beside("K7Q-M4P", &[member("Eli", true)], &[]));
+        // Joined under the first name alone.
+        let mut full = guest.clone();
+        full.profile.display_name = "Sam Lee".into();
+        assert!(full.is_beside("K7Q-M4P", &[member("Sam", false)], std::slice::from_ref(&full)));
+        // Two friends called Sam: which one is there isn't known.
+        let mut other = full.clone();
+        other.profile.account_id = "someone-else".into();
+        assert!(!full.is_beside("K7Q-M4P", &[member("Sam", false)], &[full.clone(), other]));
+    }
+
+    #[test]
+    fn an_ask_can_be_sent_again_once_it_ran_out() {
+        let mut asked = Asked::default();
+        asked.insert("a".into());
+        assert!(asked.has("a") && !asked.has("b"));
+        if let Some(long_ago) = std::time::Instant::now().checked_sub(Asked::LIFE) {
+            asked.0.insert("a".into(), long_ago);
+            assert!(!asked.has("a"));
+        }
+        asked.insert("a".into());
+        asked.remove("a");
+        assert!(!asked.has("a"));
     }
 
     #[test]

@@ -589,6 +589,8 @@ export struct FriendRow {
     party: string,
     asked: bool,
     invited: bool,
+    // In the Party this computer is in.
+    beside: bool,
     // Their Last.fm name, when they show their stats to friends.
     lastfm: string,
 }
@@ -13287,8 +13289,9 @@ component FriendActivityLine inherits Rectangle {
         // Their picture, name and song: the shared row, its right end left
         // for the bars, the time or the menu.
         ArtRow {
+            y: 0;
             width: parent.width;
-            height: 70px; // centred
+            height: 70px;
             small: true;
             art-x: 10px;
             end: 96px;
@@ -13335,14 +13338,14 @@ component FriendActivityLine inherits Rectangle {
             y: 54px;
             height: 28px;
             width: parent.width - 62px - party-button.width - 20px;
-            text: root.friend.party != "" ? "Hosting " + root.friend.party : "Not in your Party";
+            text: root.friend.party != "" ? "Hosting " + root.friend.party : root.friend.beside ? "In your Party" : "Not in your Party";
             color: Theme.dim;
             font-size: 12px;
             vertical-alignment: center;
             overflow: elide;
         }
         party-button := Rectangle {
-            visible: root.party-line;
+            visible: root.party-line && !root.friend.beside;
             x: parent.width - self.width - 10px;
             y: 54px;
             height: 28px;
@@ -14985,6 +14988,8 @@ export component AppWindow inherits Window {
     callback friends-add(string);
     // Declines a request, takes one back or ends a friendship, by account id.
     callback friends-remove(string);
+    /// Takes a request back or declines one, never ending a friendship.
+    callback friends-take-back(string);
     // A request turned down: only while it waits (one accepted on another
     // device meanwhile stays a friendship).
     callback friends-decline(string);
@@ -18770,7 +18775,10 @@ export component AppWindow inherits Window {
                         tonearm-mail := Field {
                             text <=> root.setup-mail-text;
                             placeholder: "Email address";
-                            accepted(text) => { root.tonearm-request-code(text); }
+                            accepted(text) => {
+                                // A code is on its way: Send again asks for another.
+                                if !root.tonearm-code-sent { root.tonearm-request-code(text); }
+                            }
                         }
                         if !root.tonearm-code-sent: HorizontalLayout {
                             alignment: start;
@@ -18783,6 +18791,7 @@ export component AppWindow inherits Window {
                         if root.tonearm-code-sent: VerticalLayout {
                             spacing: 10px;
                             tonearm-code := Field {
+                                init => { self.take-focus(); }
                                 placeholder: "6 digit code";
                                 accepted(text) => { root.tonearm-sign-in(tonearm-mail.text, text); }
                             }
@@ -20344,6 +20353,8 @@ export component AppWindow inherits Window {
                     if root.up-next-at[index] == -1: SectionLabel {
                         x: Edge.row;
                         y: parent.height - self.height - 4px;
+                        width: parent.width - 2 * Edge.row - (root.party-clears && index == 0 ? 72px : 0px);
+                        overflow: elide;
                         text: entry.title;
                     }
                     if index == 0 && root.party-clears && root.up-next-at[index] == -1 && root.up-next-at[1] != -2: PillButton {
@@ -21038,7 +21049,7 @@ export component AppWindow inherits Window {
                             FriendUserLine {
                                 user: user;
                                 add => { root.friends-add(user.username); }
-                                remove => { root.friends-remove(user.id); }
+                                remove => { root.friends-take-back(user.id); }
                             }
                         }
                         if root.friends-query != "" && root.friends-results.length == 0: HorizontalLayout {
@@ -21059,7 +21070,7 @@ export component AppWindow inherits Window {
                             padding-right: 8px;
                             FriendUserLine {
                                 user: user;
-                                remove => { root.friends-remove(user.id); }
+                                remove => { root.friends-take-back(user.id); }
                             }
                         }
                         HorizontalLayout {
@@ -25993,7 +26004,10 @@ export component AppWindow inherits Window {
                                             setup-mail := Field {
                                                 text <=> root.setup-mail-text;
                                                 placeholder: "Email address";
-                                                accepted(text) => { root.tonearm-request-code(text); }
+                                                accepted(text) => {
+                                // A code is on its way: Send again asks for another.
+                                if !root.tonearm-code-sent { root.tonearm-request-code(text); }
+                            }
                                             }
                                             if !root.tonearm-code-sent: HorizontalLayout {
                                                 alignment: start;
@@ -26006,6 +26020,7 @@ export component AppWindow inherits Window {
                                             if root.tonearm-code-sent: VerticalLayout {
                                                 spacing: 10px;
                                                 setup-code := Field {
+                                                    init => { self.take-focus(); }
                                                     placeholder: "6 digit code";
                                                     accepted(text) => { root.tonearm-sign-in(setup-mail.text, text); }
                                                 }

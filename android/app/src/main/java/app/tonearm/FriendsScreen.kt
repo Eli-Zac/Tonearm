@@ -181,6 +181,9 @@ fun FriendsScreen(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val view = rememberFriends(core)
+    // Joining, leaving or being let go while this shows.
+    remember { partyUi.refresh(core) }
+    LaunchedEffect(partyUi) { partyUi.follow(core) }
     var adding by remember { mutableStateOf(false) }
     BackHandler(enabled = adding) { adding = false }
     var query by remember { mutableStateOf("") }
@@ -197,7 +200,9 @@ fun FriendsScreen(
     }
     var searched by remember { mutableStateOf<String?>(null) }
     var searchFailed by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(query, Connection.online) {
+    // Read again as requests are sent, taken back and answered.
+    val standings = view?.run { listOf(friends.map { it.person.id }.toSet(), requests.map { it.person.id }, outgoing.map { it.person.id }) }
+    LaunchedEffect(query, Connection.online, standings) {
         searched = null
         searchFailed = null
         val typed = query.trim()
@@ -261,7 +266,7 @@ fun FriendsScreen(
                         v.me?.let { me -> LinkCard(core, me.person.username, me.link, onToast) }
                     }
                     else -> {
-                        if (partyUi.party == null && core.party() == null && !cardClosed) {
+                        if (partyUi.party == null && !cardClosed) {
                             PartyCard(onClose = { cardClosed = true }) {
                                 scope.launch {
                                     val name = v.me?.person?.name?.split(" ")?.firstOrNull() ?: android.os.Build.MODEL
@@ -374,9 +379,9 @@ private fun FriendRow(friend: FriendLine, hosting: Boolean, scope: CoroutineScop
             if (party || hosting) {
                 Spacer(Modifier.height(6.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Dim(if (party) "Hosting ${friend.party}" else "Not in your Party", 12.sp, modifier = Modifier.weight(1f))
+                    Dim(if (party) "Hosting ${friend.party}" else if (friend.beside) "In your Party" else "Not in your Party", 12.sp, modifier = Modifier.weight(1f).padding(end = 8.dp))
                     val done = if (party) friend.asked else friend.invited
-                    SmallPill(if (party) (if (friend.asked) "Asked" else "Ask to join") else (if (friend.invited) "Invited" else "Invite"), !done) {
+                    if (!friend.beside) SmallPill(if (party) (if (friend.asked) "Asked" else "Ask to join") else (if (friend.invited) "Invited" else "Invite"), !done) {
                         if (done) return@SmallPill
                         scope.call(onToast) { if (party) core.friendsAsk(friend.person.id) else core.friendsInvite(friend.person.id) }
                     }
@@ -459,7 +464,8 @@ internal fun InviteFriends(core: Core) {
             Row(Modifier.fillMaxWidth().height(52.dp), verticalAlignment = Alignment.CenterVertically) {
                 Face(friend.person, 36.dp)
                 Title(friend.person.name, size = 15.sp, modifier = Modifier.weight(1f).padding(horizontal = 12.dp))
-                SmallPill(if (friend.invited) "Invited" else "Invite", !friend.invited) {
+                if (friend.beside) Dim("In your Party", 12.sp)
+                else SmallPill(if (friend.invited) "Invited" else "Invite", !friend.invited) {
                     if (friend.invited) return@SmallPill
                     scope.call({ android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_SHORT).show() }) {
                         core.friendsInvite(friend.person.id)
@@ -502,7 +508,7 @@ private fun UserLine(user: FriendUser, scope: CoroutineScope, core: Core, onToas
             0u -> PillButton("Add", primary = true) {
                 scope.call(onToast) { core.friendsAdd(user.person.username).also { scope.launch { onAdded() } } }
             }
-            2u -> PillButton("Cancel") { scope.call(onToast) { core.friendsRemove(user.person.id); null } }
+            2u -> PillButton("Cancel") { scope.call(onToast) { core.friendsTakeBack(user.person.id).ifEmpty { null } } }
             3u -> Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 PillButton("Accept", primary = true) { scope.call(onToast) { core.friendsAdd(user.person.username) } }
                 PillButton("Decline") { scope.call(onToast) { core.friendsDecline(user.person.id).ifEmpty { null } } }

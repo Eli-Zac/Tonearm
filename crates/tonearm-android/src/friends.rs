@@ -13,7 +13,6 @@
 
 use crate::account::QrMatrix;
 use crate::{Tonearm, TonearmError};
-use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -50,6 +49,8 @@ pub struct FriendLine {
     pub asked: bool,
     /// This phone invited them to its own.
     pub invited: bool,
+    /// They are in the Party this phone is in.
+    pub beside: bool,
     /// Their Last.fm name, when they show their stats to friends; empty otherwise.
     pub lastfm: String,
 }
@@ -152,8 +153,8 @@ struct State {
     loaded: bool,
     note: String,
     popups: Vec<Popup>,
-    asked: HashSet<String>,
-    invited: HashSet<String>,
+    asked: friends::Asked,
+    invited: friends::Asked,
     /// Popups not yet handed to the app for a notification.
     alerts: Vec<FriendPopup>,
     /// A Party to join, from a host letting this account in.
@@ -314,10 +315,22 @@ fn notice_of(notice: Notice) {
             crate::party::note(format!("{} let you in", from.display_name));
             with(|state| state.join = Some(party.link));
         }
-        Notice::Answered { from, .. } => crate::party::note(format!("{} can't let you in right now", from.display_name)),
+        Notice::Answered { from, .. } => {
+            with(|state| state.asked.remove(&from.account_id));
+            crate::party::note(format!("{} can't let you in right now", from.display_name));
+        }
         Notice::Gone(id) => with(|state| state.popups.retain(|p| p.id != id)),
         Notice::Refetch => refresh(),
     }
+}
+
+/// Into a Party or out of one: invites and asks start afresh.
+pub(crate) fn party_changed() {
+    with(|state| {
+        state.asked.clear();
+        state.invited.clear();
+    });
+    bump();
 }
 
 fn add_popup(popup: Popup) {
@@ -381,8 +394,9 @@ impl Tonearm {
                             ago: activity.map(|a| friends::ago(a, now)).unwrap_or_default(),
                             playing: activity.is_some_and(|a| a.playing),
                             party: f.party.as_ref().map(|p| p.name.clone()).unwrap_or_default(),
-                            asked: state.asked.contains(&f.profile.account_id),
-                            invited: state.invited.contains(&f.profile.account_id),
+                            asked: state.asked.has(&f.profile.account_id),
+                            invited: state.invited.has(&f.profile.account_id),
+                            beside: crate::party::has(f, &list.friends),
                             lastfm: f.lastfm.clone().unwrap_or_default(),
                         }
                     })
@@ -590,6 +604,14 @@ impl Tonearm {
         bump();
         refresh();
         Ok(())
+    }
+
+    /// Takes back this account's request, unless it was accepted meanwhile.
+    /// What to tell the user, if anything. Blocks.
+    pub fn friends_take_back(&self, id: String) -> Result<String, TonearmError> {
+        let standing = friends::take_back(&id).map_err(failed)?;
+        refresh();
+        Ok(if standing == Standing::Friends { "You're already friends".into() } else { String::new() })
     }
 
     /// Asks to join the Party a friend hosts. What to tell the user. Blocks.

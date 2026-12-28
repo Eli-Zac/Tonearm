@@ -714,6 +714,7 @@ pub fn start(ui: &AppWindow, showing: impl Fn() -> bool + 'static, covered: impl
                 g.set_step(if finished { STEP_NAMES.len() as i32 } else { step as i32 });
                 g.set_fill(card.step_fill(now));
                 let label = match card.progress {
+                    _ if finished && !tonearm_core::dj::any_made() => String::new(),
                     _ if finished => "Ready".to_string(),
                     Some((4, done, of)) if of > 0 => format!("Covers {done} of {of}"),
                     _ => STEP_NAMES[step].to_string(),

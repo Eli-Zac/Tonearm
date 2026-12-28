@@ -1362,6 +1362,8 @@ fn credits_with_album(item: &Item) -> (String, String, f32) {
     };
     let album = names
         .next()
+        // After an episode's show comes its date.
+        .filter(|_| !parts.contains(&"Episode"))
         .filter(|p| {
             let count = [" views", " plays", " likes"].iter().any(|w| p.ends_with(w));
             let year = p.len() == 4 && p.chars().all(|c| c.is_ascii_digit());
@@ -4945,6 +4947,11 @@ impl App {
         true
     }
 
+    /// Whether the queue shown was started here, not a Party's or another device's.
+    fn queue_is_own(&self) -> bool {
+        !self.party_showing() && self.connect_from().is_none()
+    }
+
     /// Tells every play button what is playing.
     fn show_now(&self) {
         let now = self.ui.global::<Now>();
@@ -4955,8 +4962,7 @@ impl App {
         let from = self.shown_from();
         // Named only for a queue started here; a Party's or another
         // device's shows "Now playing".
-        let own = !self.party_showing() && self.connect_from().is_none();
-        let name = if own { self.playing_from.borrow().name.clone() } else { String::new() };
+        let name = if self.queue_is_own() { self.playing_from.borrow().name.clone() } else { String::new() };
         now.set_from_page(page_of_key(&from).filter(|_| !name.is_empty()).unwrap_or_default().into());
         now.set_from_name(name.into());
         now.set_song(song.into());
@@ -5213,9 +5219,10 @@ impl App {
     fn sync_up_next(&self) {
         let player = self.player.borrow();
         let from = self.playing_from.borrow();
+        let name = Some(from.name.as_str()).filter(|_| self.queue_is_own());
         let (mut rows, mut at, mut adders) = (Vec::new(), Vec::new(), Vec::new());
         for (part, places) in player.queue.parts() {
-            rows.push(ItemData { title: part.heading(Some(from.name.as_str())).into(), ..Default::default() });
+            rows.push(ItemData { title: part.heading(name).into(), ..Default::default() });
             at.push(-1);
             adders.push(PartyAdder::default());
             if part == Part::Dj {
@@ -11575,6 +11582,7 @@ translate: Cell::new(load_translate()),
     on!(on_friends_search, |app, text| app.friends_search(text.to_string()));
     on!(on_friends_add, |app, username| app.friends_add(username.to_string()));
     on!(on_friends_remove, |app, id| app.friends_remove(id.to_string()));
+    on!(on_friends_take_back, |app, id| app.friends_take_back(id.to_string()));
     on!(on_friends_decline, |app, id| app.friends_decline_request(id.to_string()));
     on!(on_friends_play, |app, id| app.friends_play(&id));
     on!(on_friends_ask, |app, id| app.friends_ask(id.to_string()));

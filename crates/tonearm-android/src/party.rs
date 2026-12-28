@@ -468,6 +468,11 @@ fn songs_key(here: &Here) -> String {
     format!("{} {}", party::queued(&here.state), songs.join(","))
 }
 
+/// Whether `friend` is in the Party this phone is in.
+pub(crate) fn has(friend: &tonearm_core::friends::Friend, friends: &[tonearm_core::friends::Friend]) -> bool {
+    PARTY.lock().unwrap().as_ref().is_some_and(|h| friend.is_beside(&h.ticket.code, &h.members, friends))
+}
+
 #[uniffi::export]
 impl Tonearm {
     /// Starts a Party with this phone as host, shown to guests as `name`.
@@ -1541,6 +1546,7 @@ impl Tonearm {
             stop.store(true, Ordering::SeqCst);
         }
         ADDERS.lock().unwrap().take();
+        crate::friends::party_changed();
         bump();
         self.cast_parts_changed();
         Some(here)
@@ -1552,6 +1558,7 @@ impl Tonearm {
         if !from_account {
             crate::connect::set_party(Some(&ticket));
         }
+        crate::friends::party_changed();
         if !ticket.host {
             // A preview's pair isn't the guest's own queue, which waits.
             self.put_held_back();

@@ -17,7 +17,7 @@ mod swap;
 
 use crate::{on_ui, App};
 use serde_json::{json, Value};
-use slint::{ComponentHandle, Image, ModelRc, Timer, TimerMode, VecModel};
+use slint::{ComponentHandle, Image, Model, ModelRc, Timer, TimerMode, VecModel};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
@@ -490,6 +490,7 @@ impl App {
         self.show_party_tv();
         self.cast_parts_changed();
         self.ui.set_party_members(ModelRc::default());
+        on_ui(|app| app.show_friends());
         self.ui.set_party_note("".into());
         self.ui.set_party_invite_open(false);
         self.ui.set_party_members_open(false);
@@ -1203,6 +1204,11 @@ impl App {
         Some((here.ticket.name.clone(), here.ticket.code.clone(), members))
     }
 
+    /// Whether `friend` is in the Party this computer is in.
+    pub(crate) fn party_has(&self, friend: &tonearm_core::friends::Friend, friends: &[tonearm_core::friends::Friend]) -> bool {
+        self.party.borrow().as_ref().is_some_and(|h| friend.is_beside(&h.ticket.code, &h.members, friends))
+    }
+
     fn party_show_members(&self) {
         let party = self.party.borrow();
         let Some(here) = party.as_ref() else { return };
@@ -1219,6 +1225,11 @@ impl App {
                 host: m.host,
             })
             .collect();
+        // Friend activity says who is in it.
+        let before = self.ui.get_party_members();
+        if !before.iter().map(|m| m.name).eq(rows.iter().map(|m| m.name.clone())) {
+            on_ui(|app| app.show_friends());
+        }
         self.ui.set_party_members(ModelRc::new(VecModel::from(rows)));
         self.ui.set_party_can_order(here.ticket.host && here.mode.takes_turns());
     }

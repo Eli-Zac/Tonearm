@@ -43,8 +43,8 @@ pub(crate) struct Friends {
     search_generation: u64,
     popups: Vec<Popup>,
     /// Friends asked to join, and invited, since the Party started.
-    asked: HashSet<String>,
-    invited: HashSet<String>,
+    asked: friends::Asked,
+    invited: friends::Asked,
     /// A fetch is under way.
     fetching: bool,
     /// The Last.fm name whose stats the friend overlay shows.
@@ -241,7 +241,11 @@ impl App {
                 self.toast(format!("{} let you in", from.display_name));
                 self.friends_join(&party.link);
             }
-            Notice::Answered { from, .. } => self.toast(format!("{} can't let you in right now", from.display_name)),
+            Notice::Answered { from, .. } => {
+                self.friends.borrow_mut().asked.remove(&from.account_id);
+                self.show_friends();
+                self.toast(format!("{} can't let you in right now", from.display_name));
+            }
             Notice::Gone(id) => self.friends_drop_popup(&id),
             Notice::Refetch => self.friends_refresh(),
         }
@@ -415,8 +419,9 @@ impl App {
                     when: activity.map(|a| friends::ago(a, now)).unwrap_or_default().into(),
                     playing: activity.is_some_and(|a| a.playing),
                     party: f.party.as_ref().map(|p| p.name.clone()).unwrap_or_default().into(),
-                    asked: asked.contains(&f.profile.account_id),
-                    invited: invited.contains(&f.profile.account_id),
+                    asked: asked.has(&f.profile.account_id),
+                    invited: invited.has(&f.profile.account_id),
+                    beside: self.party_has(f, &list.friends),
                     lastfm: f.lastfm.clone().unwrap_or_default().into(),
                 }
             })
@@ -683,6 +688,31 @@ impl App {
                 if let Err(message) = result {
                     app.toast(message);
                 }
+                app.friends_refresh();
+            });
+        });
+    }
+
+    /// Takes a request back, or declines one: neither ends a friendship that
+    /// began meanwhile.
+    pub(crate) fn friends_take_back(self: &Rc<Self>, account_id: String) {
+        std::thread::spawn(move || {
+            let result = friends::take_back(&account_id);
+            on_ui(move |app| {
+                match result {
+                    Ok(standing) => {
+                        let mut name = String::new();
+                        for user in app.friends.borrow_mut().results.iter_mut().filter(|u| u.profile.account_id == account_id) {
+                            user.standing = standing;
+                            name = user.profile.display_name.clone();
+                        }
+                        if standing == Standing::Friends && !name.is_empty() {
+                            app.toast(format!("You and {name} are already friends"));
+                        }
+                    }
+                    Err(message) => app.toast_problem(message),
+                }
+                app.show_friends();
                 app.friends_refresh();
             });
         });
