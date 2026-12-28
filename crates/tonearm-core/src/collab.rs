@@ -446,11 +446,28 @@ impl Client {
     }
 }
 
+/// Whether a playlist's songs show who added them: only where that could be
+/// more than one person. `adders`: who added each song, by name or picture.
+pub fn shows_adders<'a>(members: usize, listeners: usize, mut adders: impl Iterator<Item = &'a str>) -> bool {
+    adders.next().is_some_and(|first| members > 1 || listeners > 1 || adders.any(|other| other != first))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     /// Run by hand: it goes to YouTube Music.
+    #[test]
+    fn faces_show_only_where_more_than_one_person_adds() {
+        assert!(!shows_adders(2, 0, [].into_iter()));
+        assert!(!shows_adders(1, 0, ["Me", "Me"].into_iter()));
+        assert!(!shows_adders(0, 1, ["Me"].into_iter()));
+        assert!(shows_adders(2, 0, ["Me", "Me"].into_iter()));
+        assert!(shows_adders(0, 2, ["Me"].into_iter()));
+        // Someone who has left, but whose songs are still in it.
+        assert!(shows_adders(1, 0, ["Me", "Me", "Sam"].into_iter()));
+    }
+
     #[test]
     #[ignore]
     fn a_link_to_a_deleted_playlist_says_so() {

@@ -66,6 +66,13 @@ pub struct Item {
 }
 
 impl Item {
+    /// Who added it, by name, or by picture where no name came.
+    pub fn adders(&self) -> impl Iterator<Item = &str> {
+        self.added_by.iter().enumerate().map(|(n, picture)| {
+            self.added_by_names.get(n).filter(|name| !name.is_empty()).unwrap_or(picture).as_str()
+        })
+    }
+
     /// YouTube Music's count of its plays, as its line has it: "10M plays".
     pub fn plays(&self) -> Option<&str> {
         self.subtitle.split(" \u{2022} ").map(str::trim).find(|part| part.ends_with(" plays"))

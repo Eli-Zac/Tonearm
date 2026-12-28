@@ -69,6 +69,13 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.animation.core.Animatable
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.first
+import kotlin.math.roundToInt
+import androidx.compose.ui.geometry.Size
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
@@ -471,9 +478,11 @@ fun ItemRow(
      *  in the line under the title, who added it (or who a Blend or Taste
      *  match has it for) at the right, then ⋮ opening [onMenu]. */
     onMenu: (() -> Unit)? = null,
+    /** Whether that row shows who added it (`showsAdders`). */
+    adders: Boolean = true,
 ) {
     if (onMenu != null) {
-        PlaylistSongRow(item, playing, onClick, onPlay, onMenu, rank)
+        PlaylistSongRow(item, playing, onClick, onPlay, onMenu, rank, adders)
         return
     }
     ArtRow(
@@ -542,7 +551,7 @@ object ExplicitSongs : ExplicitFound {
 @Composable
 private fun PlaylistSongRow(
     item: Item, playing: Boolean, onClick: () -> Unit, onPlay: (() -> Unit)?, onMenu: () -> Unit,
-    rank: Int,
+    rank: Int, adders: Boolean,
 ) {
     ArtRow(
         item.title,
@@ -561,7 +570,7 @@ private fun PlaylistSongRow(
             item.videoId?.let { InlineDownloadMark(it) }
         },
     ) {
-        if (item.addedBy.isNotEmpty()) {
+        if (adders && item.addedBy.isNotEmpty()) {
             // The faces open who they are, as Spotify's card.
             var showPeople by remember { mutableStateOf(false) }
             AvatarStack(
@@ -1077,6 +1086,9 @@ fun LazyListScope.shelf(
     shelf: Shelf,
     actions: Actions,
     mixing: Boolean = false,
+    /** How far mix mode is on, eased, as the rows open and close the room for
+     *  their transitions; [mixing] until they are closed. */
+    mixLevel: () -> Float = { 1f },
     /** By the pair they are for, as a song can be in a list twice. */
     mixRows: Map<Pair<String, String?>, MixRow> = emptyMap(),
     /** The song after the shelf's last, when the list runs on in another. */
@@ -1095,6 +1107,8 @@ fun LazyListScope.shelf(
     artist: Boolean = false,
     /** The page's only shelf: its cards wrap down the page. */
     wrap: Boolean = false,
+    /** Whether its songs show who added them (`showsAdders`). */
+    adders: Boolean = true,
 ) {
     // Tonearm Mixes making today's mixes: a card of its own across the page,
     // nothing to tap, above the mixes there were.
@@ -1168,12 +1182,14 @@ fun LazyListScope.shelf(
             // the row's own background hides the line drawn above it.
             val prev = shelf.items.getOrNull(i - 1)?.videoId
             val joinAbove = mixing && item.videoId != null && prev != null && mixRows[prev to item.videoId] != null
+            val join by animateFloatAsState(if (joinAbove) 1f else 0f, tween(MIX_ROW_MS), label = "join")
             Bones(shelf.blank) { Column(
                 Modifier.drawWithContent {
                     drawContent()
-                    if (joinAbove) {
+                    val line = if (mixing) join * mixLevel() else 0f
+                    if (line > 0f) {
                         val x = 41.dp.toPx()
-                        drawLine(Color(0x33FFFFFF), Offset(x, 0f), Offset(x, 7.dp.toPx()), 1.dp.toPx())
+                        drawLine(Color.White.copy(alpha = 0.2f * line), Offset(x, 0f), Offset(x, 7.dp.toPx()), 1.dp.toPx())
                     }
                 },
             ) {
@@ -1213,6 +1229,7 @@ fun LazyListScope.shelf(
                         viewOnly -> ({ actions.notify("Still finding ${item.title} on YouTube Music") })
                         else -> ({ actions.menu(item) })
                     },
+                    adders = adders,
                 )
                 }
                 if (mixing && (shelf.blank || item.videoId != null)) {
@@ -1220,6 +1237,7 @@ fun LazyListScope.shelf(
                     MixRowLine(
                         mixRows[item.videoId to following],
                         starting = actions.mixStarting == item.videoId,
+                        level = mixLevel,
                         onPreview = { row ->
                             row.toVideoId?.let { next ->
                                 val from = mixItems[row.fromVideoId]
@@ -2066,87 +2084,147 @@ private fun MixButton(mixing: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun MixRowLine(row: MixRow?, starting: Boolean, onPreview: (MixRow) -> Unit, onEdit: (MixRow) -> Unit) {
+private fun MixRowLine(row: MixRow?, starting: Boolean, level: () -> Float, onPreview: (MixRow) -> Unit, onEdit: (MixRow) -> Unit) {
     // Between the two songs' covers, as the desktop's list: a line from one
     // cover down to the next with the transition's chip on it under the
     // covers, and the song's tempo and key at the right.
-    Box(Modifier.fillMaxWidth().height(36.dp)) {
-        // Down the middle of the covers (16 in, 50 wide).
-        // It runs on over the rows' own 7 dp margins, cover to cover.
-        // Not while on its way: it would show through the bone.
-        if (row?.toVideoId != null) Box(Modifier.offset(x = 40.5.dp, y = (-7).dp).width(1.dp).height(50.dp).background(Color(0x33FFFFFF)))
-        Row(
-            Modifier.fillMaxSize().padding(start = 16.dp, end = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (row == null) {
-                Bone(Modifier.width(84.dp).height(28.dp), Tonearm.iconShape)
-            } else if (row.toVideoId != null) {
-                // Plays the transition, the chip's height so the two line up.
-                Box(
-                    Modifier.size(28.dp).clip(Tonearm.iconShape)
-                        .background(Color(0xFF26262C))
-                        .border(1.dp, Color(0x14FFFFFF), Tonearm.iconShape)
-                        .clickable { onPreview(row) },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (starting) {
-                        CircularProgressIndicator(color = Tonearm.text, strokeWidth = 1.5.dp, modifier = Modifier.size(13.dp))
-                    } else {
-                        Icon(Icons.play, role = IconRole.Mark, filled = true, tone = IconTone.Strong)
-                    }
-                }
-                Spacer(Modifier.width(6.dp))
-                Row(
-                    Modifier.height(28.dp).clip(Tonearm.iconShape)
-                        .background(Color(0xFF26262C))
-                        .border(1.dp, Color(0x14FFFFFF), Tonearm.iconShape)
-                        .clickable(
-                            interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
-                            indication = null,
-                        ) { onEdit(row) }
-                        .padding(start = 10.dp, end = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (row.transition == "Auto") Icon(Icons.mix, role = IconRole.Mark, tone = IconTone.On)
-                    else WaveMark(Tonearm.text)
-                    Spacer(Modifier.width(6.dp))
-                    Title(row.transition, size = 13.sp, weight = FontWeight.SemiBold, color = Tonearm.text)
-                    // A mix the correction library has for the pair: a bullet,
-                    // then the seal and its word in the accent.
-                    if (row.verified) {
-                        Bullet(13.sp)
-                        // A step up from the mark before the label, which fills
-                        // its size, as the seal's glyph does not.
-                        Icon(Icons.sealCheck, role = IconRole.Small, filled = true, tone = IconTone.On)
-                        Spacer(Modifier.width(6.dp))
-                        Title("Verified", size = 13.sp, weight = FontWeight.SemiBold, color = Tonearm.accent)
+    // Its bones fade into it once it has come.
+    val came by animateFloatAsState(if (row != null) 1f else 0f, tween(MIX_ROW_MS), label = "mix row")
+    Box(
+        Modifier.fillMaxWidth()
+            // The room for it opens and closes with mix mode. It shows only
+            // once there is room for the chip, so it is never over a cover.
+            .layout { measurable, constraints ->
+                val whole = MIX_ROW.roundToPx()
+                val placed = measurable.measure(constraints.copy(minHeight = whole, maxHeight = whole))
+                val height = (whole * level()).roundToInt()
+                layout(placed.width, height) {
+                    placed.placeWithLayer(0, (height - whole) / 2) {
+                        alpha = ((level() - 0.4f) / 0.6f).coerceIn(0f, 1f)
+                        // Or the line would be cut at the room's edges while it fades.
+                        compositingStrategy = CompositingStrategy.ModulateAlpha
                     }
                 }
             }
-            Spacer(Modifier.weight(1f))
-            if (row == null) {
+            // Down the middle of the covers (16 in, 50 wide), and on over the
+            // rows' own 7 dp margins, cover to cover.
+            .drawBehind {
+                if (row?.toVideoId == null) return@drawBehind
+                val hidden = MIX_ROW.toPx() * (1f - level()) / 2
+                drawRect(
+                    Color.White.copy(alpha = 0.2f * came), Offset(40.5.dp.toPx(), hidden - 7.dp.toPx()),
+                    Size(1.dp.toPx(), size.height - 2 * hidden + 7.dp.toPx()),
+                )
+            },
+    ) {
+        if (came < 1f) {
+            Row(
+                Modifier.fillMaxSize().graphicsLayer { alpha = 1f - came }.padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Bone(Modifier.width(84.dp).height(28.dp), Tonearm.iconShape)
+                Spacer(Modifier.weight(1f))
                 Bone(Modifier.width(28.dp).height(12.dp))
                 Spacer(Modifier.width(10.dp))
                 Bone(Modifier.width(26.dp).height(12.dp))
-            } else if (row.analysisState.toInt() != 0) {
-                // No tempo or key yet: say why, as the desktop's playlist does.
-                // The words and the bar take the same room whichever shows, so
-                // the row doesn't move as the analysis goes on.
-                when (val state = row.analysisState.toInt()) {
-                    Analysis.WORKING, Analysis.FETCHING ->
-                        AnalysisPill(fetching = state == Analysis.FETCHING, fraction = row.analysisFraction)
-                    else -> Box(Modifier.width(100.dp)) {
-                        Dim(if (state == Analysis.QUEUED) "Queued" else "After a play", 12.sp, lines = 1)
-                    }
-                }
-            } else {
-                Dim(row.bpm, 12.sp, modifier = Modifier.widthIn(min = 28.dp))
-                Spacer(Modifier.width(10.dp))
-                if (row.key.isNotEmpty()) {
-                    KeyChip(row.key, row.keyColor)
-                } else Spacer(Modifier.width(26.dp))
             }
+        }
+        if (row != null) {
+            // It fades in whole, so nothing in it does so again.
+            Stayed(true) {
+                Row(
+                    Modifier.fillMaxSize().graphicsLayer { alpha = came }.padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (row.toVideoId != null) MixChip(row, starting, onPreview, onEdit)
+                    Spacer(Modifier.weight(1f))
+                    // From what is being worked out to the tempo and key.
+                    AnimatedContent(
+                        row,
+                        transitionSpec = { fadeIn(tween(MIX_ROW_MS)).togetherWith(fadeOut(tween(MIX_ROW_MS))).using(null) },
+                        contentAlignment = Alignment.CenterEnd,
+                        contentKey = { it.analysisState },
+                        label = "analysis",
+                    ) { MixRowEnd(it) }
+                }
+            }
+        }
+    }
+}
+
+/** How long mix mode takes to turn on or off: the rows, Play and the button. */
+private const val MIX_MS = 300
+/** The room between two songs in mix mode. */
+private val MIX_ROW = 36.dp
+private const val MIX_ROW_MS = 220
+
+/** Plays the transition, and opens it to be edited. */
+@Composable
+private fun MixChip(row: MixRow, starting: Boolean, onPreview: (MixRow) -> Unit, onEdit: (MixRow) -> Unit) {
+    // Plays the transition, the chip's height so the two line up.
+    Box(
+        Modifier.size(28.dp).clip(Tonearm.iconShape)
+            .background(Color(0xFF26262C))
+            .border(1.dp, Color(0x14FFFFFF), Tonearm.iconShape)
+            .clickable { onPreview(row) },
+        contentAlignment = Alignment.Center,
+    ) {
+        if (starting) {
+            CircularProgressIndicator(color = Tonearm.text, strokeWidth = 1.5.dp, modifier = Modifier.size(13.dp))
+        } else {
+            Icon(Icons.play, role = IconRole.Mark, filled = true, tone = IconTone.Strong)
+        }
+    }
+    Spacer(Modifier.width(6.dp))
+    Row(
+        Modifier.height(28.dp).clip(Tonearm.iconShape)
+            .background(Color(0xFF26262C))
+            .border(1.dp, Color(0x14FFFFFF), Tonearm.iconShape)
+            .clickable(
+                interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                indication = null,
+            ) { onEdit(row) }
+            .padding(start = 10.dp, end = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (row.transition == "Auto") Icon(Icons.mix, role = IconRole.Mark, tone = IconTone.On)
+        else WaveMark(Tonearm.text)
+        Spacer(Modifier.width(6.dp))
+        Title(row.transition, size = 13.sp, weight = FontWeight.SemiBold, color = Tonearm.text)
+        // A mix the correction library has for the pair: a bullet,
+        // then the seal and its word in the accent.
+        if (row.verified) {
+            Bullet(13.sp)
+            // A step up from the mark before the label, which fills
+            // its size, as the seal's glyph does not.
+            Icon(Icons.sealCheck, role = IconRole.Small, filled = true, tone = IconTone.On)
+            Spacer(Modifier.width(6.dp))
+            Title("Verified", size = 13.sp, weight = FontWeight.SemiBold, color = Tonearm.accent)
+        }
+    }
+}
+
+/** The song's tempo and key, or why there are none yet. */
+@Composable
+private fun MixRowEnd(row: MixRow) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        if (row.analysisState.toInt() != 0) {
+            // No tempo or key yet: say why, as the desktop's playlist does.
+            // The words and the bar take the same room whichever shows, so
+            // the row doesn't move as the analysis goes on.
+            when (val state = row.analysisState.toInt()) {
+                Analysis.WORKING, Analysis.FETCHING ->
+                    AnalysisPill(fetching = state == Analysis.FETCHING, fraction = row.analysisFraction)
+                else -> Box(Modifier.width(100.dp)) {
+                    Dim(if (state == Analysis.QUEUED) "Queued" else "After a play", 12.sp, lines = 1)
+                }
+            }
+        } else {
+            Dim(row.bpm, 12.sp, modifier = Modifier.widthIn(min = 28.dp))
+            Spacer(Modifier.width(10.dp))
+            if (row.key.isNotEmpty()) {
+                KeyChip(row.key, row.keyColor)
+            } else Spacer(Modifier.width(26.dp))
         }
     }
 }
@@ -2410,8 +2488,9 @@ fun MixedMark(
             .apply { fillType = androidx.compose.ui.graphics.PathFillType.EvenOdd }
     }
     val box = if (sliders) Shapes.mixBox else Shapes.mixedBox
+    val color by androidx.compose.animation.animateColorAsState(tone.color, tween(MIX_MS), label = "mix mark")
     Canvas(modifier.size(role.size)) {
-        scale(size.width / box, pivot = Offset.Zero) { drawPath(mark, tone.color) }
+        scale(size.width / box, pivot = Offset.Zero) { drawPath(mark, color) }
     }
 }
 
@@ -2549,7 +2628,7 @@ private fun SlimGround(cover: String) {
  */
 @Composable
 fun PlayDisc(mixed: Boolean, size: Dp = PLAY, face: Int = 0, onClick: () -> Unit) {
-    val level by animateFloatAsState(if (mixed) 1f else 0f, tween(300, easing = FastOutSlowInEasing), label = "mix")
+    val level by animateFloatAsState(if (mixed) 1f else 0f, tween(MIX_MS, easing = FastOutSlowInEasing), label = "mix")
     Box(Modifier.size(size).coming(corner = size / 2), contentAlignment = Alignment.Center) {
         if (level < 0.99f) {
             Box(
@@ -3305,9 +3384,13 @@ private fun PageViewBody(
             }
             val scope = rememberCoroutineScope()
             var mixing by remember(key, mixId) { mutableStateOf<Boolean?>(canMix && (mixLocked || actions.playlistMixes(mixId))) }
+            val mixLevel = remember(key, mixId) { Animatable(if (mixing == true) 1f else 0f) }
+            LaunchedEffect(mixLevel, mixing) { mixLevel.animateTo(if (mixing == true) 1f else 0f, tween(MIX_MS, easing = FastOutSlowInEasing)) }
+            val mixShown by remember(mixLevel) { derivedStateOf { mixLevel.value > 0f } }
             var mixRefresh by remember(key) { mutableIntStateOf(0) }
             var mixRows by remember(key) { mutableStateOf<Map<Pair<String, String?>, MixRow>>(emptyMap()) }
             val songs = remember(shown) { shown.songs() }
+            val adders = remember(shown) { uniffi.tonearm_android.showsAdders(shown) }
             val songIds = remember(songs) { songs.mapNotNull { it.videoId } }
             // In the order shown, which is the order they play and mix in.
             val mixSongs = remember(listed) { listed.songs().filter { it.videoId != null } }
@@ -3339,6 +3422,8 @@ private fun PageViewBody(
             }
             LaunchedEffect(canMix, mixId, mixing, mixSongs, mixRefresh, MixSaves.count) {
                 if (!canMix || mixing != true) {
+                    // Kept while they fold away.
+                    snapshotFlow { mixLevel.value }.first { it == 0f }
                     mixRows = emptyMap()
                     return@LaunchedEffect
                 }
@@ -3648,9 +3733,9 @@ private fun PageViewBody(
                     }
                     val follows = listed.asSequence().drop(n + 1).filter { later -> later.layout == ShelfLayout.LIST }
                         .flatMap { later -> later.items }.firstNotNullOfOrNull { song -> song.videoId }
-                    shelf(part, actions, mixing == true, mixRows, follows, sortedPlaylist, mixItems, spotifyId, spotifySongs,
+                    shelf(part, actions, mixing == true || mixShown, { mixLevel.value }, mixRows, follows, sortedPlaylist, mixItems, spotifyId, spotifySongs,
                         onRemove = if (canRemove) ({ removing = it }) else null,
-                        artist = shown.header?.label == "Artist" && spotifyId == null, wrap = wrap)
+                        artist = shown.header?.label == "Artist" && spotifyId == null, wrap = wrap, adders = adders)
                 }
                 // The next shelves on their way: rows of bones, as the
                 // desktop shows under a list still loading.

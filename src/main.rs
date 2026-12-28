@@ -3227,19 +3227,13 @@ impl App {
                                 data.voting = true;
                                 self.ui.set_header(data);
                             }
-                            // People on its songs (a Blend's listeners, who
-                            // added each): a column for their faces.
-                            if page.shelves.iter().flat_map(|s| &s.items).any(|i| !i.added_by.is_empty()) {
-                                let mut data = self.ui.get_header();
-                                data.people = true;
-                                self.ui.set_header(data);
-                            }
                         }
                         None => {
                             self.ui.set_header(PageHeader::default());
                         }
                     }
                 }
+                self.people_column(&page);
                 let detail = self.page.borrow().header.is_some();
                 // A playlist with no songs still says there is more, which
                 // then fails: there is nothing more. Without it, the page is

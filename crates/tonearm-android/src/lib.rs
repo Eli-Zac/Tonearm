@@ -2600,6 +2600,14 @@ pub fn more_retry_after_ms(failures: u32) -> Option<u64> {
     tonearm_core::innertube::more_retry_after(failures).map(|d| d.as_millis() as u64)
 }
 
+/// Whether a page's songs show who added them (`collab::shows_adders`).
+#[uniffi::export]
+pub fn shows_adders(page: Page) -> bool {
+    let (members, listeners) = page.header.as_ref().map_or((0, 0), |h| (h.members.len(), h.listeners.len()));
+    let items: Vec<_> = page.shelves.iter().flat_map(|s| &s.items).map(pages::core_item).collect();
+    tonearm_core::collab::shows_adders(members, listeners, items.iter().flat_map(|i| i.adders()))
+}
+
 /// A place or length in a song as "m:ss", as the desktop shows it.
 #[uniffi::export]
 pub fn clock_text(ms: i64) -> String {

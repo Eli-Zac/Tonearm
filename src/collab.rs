@@ -3,7 +3,7 @@
 //! votes on songs. The calls are the core's (`tonearm_core::collab`); see
 //! docs/collab-playlists.md.
 
-use crate::innertube::model::{Header, Item, Vote, VoteMine};
+use crate::innertube::model::{Header, Item, Page, Vote, VoteMine};
 use crate::{on_ui, App, CollabMember, Place, Route, SongPerson, Target};
 use slint::{Image, Model, ModelRc, SharedString, VecModel};
 use std::rc::Rc;
@@ -80,6 +80,22 @@ impl App {
             data.has_added_by = true;
             data.added_by = faces.first().cloned().unwrap_or_default();
             data.faces = ModelRc::new(VecModel::from(faces));
+        }
+    }
+
+    /// Whether the page's songs have a column for who added them, with
+    /// `more` just come: other people's songs may only be further down.
+    pub(crate) fn people_column(&self, more: &Page) {
+        let shown = {
+            let page = self.page.borrow();
+            let Some(header) = page.header.as_ref() else { return };
+            let items = page.items.iter().chain(more.shelves.iter().flat_map(|s| &s.items));
+            collab::shows_adders(header.members.len(), header.listeners.len(), items.flat_map(|i| i.adders()))
+        };
+        let mut data = self.ui.get_header();
+        if data.people != shown {
+            data.people = shown;
+            self.ui.set_header(data);
         }
     }
 
