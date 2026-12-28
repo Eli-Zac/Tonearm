@@ -27,7 +27,7 @@ use crate::party_mode::Mode;
 use crate::party::{self, Clock, Pacer, Ticket};
 use crate::party_turns::Turns;
 use crate::party_votes::Vote;
-use crate::session::{Repeat, Session};
+use crate::session::{fitting, Repeat, Session};
 use crate::transition::Settings;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -356,9 +356,6 @@ fn list_from(args: &Value) -> Option<Command> {
 
 /// The most of a list that is sent: the hub takes messages up to 64 KB.
 const MAX_LIST_BYTES: usize = 56 * 1024;
-/// Songs before the picked one that are sent ahead of those after it, for
-/// the previous button.
-const LIST_BEFORE: usize = 20;
 
 /// The part of `items` around `index` that fits one message: a few songs
 /// before, as many after as fit, then more before with any room left. Also
@@ -366,21 +363,9 @@ const LIST_BEFORE: usize = 20;
 fn list_window(items: &[Item], index: usize) -> (Vec<Value>, usize) {
     let songs: Vec<Value> = items.iter().map(party::song_json).collect();
     let sizes: Vec<usize> = songs.iter().map(|s| s.to_string().len() + 1).collect();
-    let mut room = MAX_LIST_BYTES.saturating_sub(sizes[index]);
-    let (mut start, mut end) = (index, index + 1);
-    while start > 0 && index - start < LIST_BEFORE && sizes[start - 1] <= room {
-        start -= 1;
-        room -= sizes[start];
-    }
-    while end < songs.len() && sizes[end] <= room {
-        room -= sizes[end];
-        end += 1;
-    }
-    while start > 0 && sizes[start - 1] <= room {
-        start -= 1;
-        room -= sizes[start];
-    }
-    (songs[start..end].to_vec(), index - start)
+    let fits = fitting(&sizes, index, MAX_LIST_BYTES);
+    let at = index - fits.start;
+    (songs[fits].to_vec(), at)
 }
 
 /// What a device plays, as it tells the others: the song, playing or not,
@@ -706,6 +691,9 @@ pub struct Link {
     remote: Option<Remote>,
     /// A move away is under way: whether it played when asked.
     giving_up: Option<bool>,
+    /// What was handed over, to send again with fewer songs if the server
+    /// finds it too long.
+    handed: Option<(Session, bool, u64)>,
     /// The Party the account is in, as far as this device knows.
     party: Option<Seat>,
     /// The seat's device while it is offline, and since when.
@@ -829,6 +817,7 @@ impl Link {
             idle: true,
             remote: None,
             giving_up: None,
+            handed: None,
             party: None,
             seat_gone: None,
             kept_adds: KeptAdds::default(),
@@ -1082,6 +1071,10 @@ impl Link {
                     if self.stealth_unsent {
                         self.stealth_unsent = false;
                         self.live.send_stealth(self.stealth);
+                    } else if self.stealth && !stealth && self.devices.iter().all(|d| d.id == self.you) {
+                        // The server lets go of it with the last device, so a
+                        // dropped connection isn't someone turning it off.
+                        self.live.send_stealth(true);
                     } else {
                         self.stealth_from_hub(stealth, &mut todo);
                     }
@@ -1129,14 +1122,23 @@ impl Link {
                 Event::TakeOverCancelled => todo.push(Todo::TakeOverCancelled),
                 Event::Released { .. } => {
                     self.giving_up = None;
+                    self.handed = None;
                     self.since = None;
                     self.paused_at = None;
                     clear_hold();
                     self.was_playing = false;
                     todo.push(Todo::Released);
                 }
-                Event::CarryOn => todo.push(Todo::CarryOn { play: self.giving_up.take() == Some(true) }),
+                Event::CarryOn => {
+                    self.handed = None;
+                    todo.push(Todo::CarryOn { play: self.giving_up.take() == Some(true) });
+                }
                 // The server's own limits say nothing the user can act on.
+                Event::Refused(message) if message == "message too large" && self.handed.is_some() => {
+                    if let Some((session, playing, position_ms)) = self.handed.take() {
+                        self.live.hand_off(&session.fitted(MAX_LIST_BYTES), playing, position_ms);
+                    }
+                }
                 Event::Refused(message) if message == "slow down" || message == "message too large" => {
                     crate::audio::note(&format!("Tonearm Connect refused a message: {message}"));
                 }
@@ -1645,6 +1647,7 @@ impl Link {
     /// The answer to [`Todo::GiveUp`]: what this device played, for the new one.
     pub fn give_up(&mut self, session: &Session, playing: bool, position_ms: u64) {
         self.giving_up = Some(playing);
+        self.handed = Some((session.clone(), playing, position_ms));
         self.live.hand_off(session, playing, position_ms);
     }
 
@@ -1700,6 +1703,7 @@ fn clear_hold() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session::LIST_BEFORE;
 
     #[test]
     fn commands_are_read_from_their_names_and_arguments() {

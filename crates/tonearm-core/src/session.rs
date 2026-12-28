@@ -44,6 +44,30 @@ const FILE: &str = "playback";
 const BEFORE: usize = 50;
 const AFTER: usize = 200;
 
+/// Songs before the picked one a cut list always keeps, for the previous
+/// button.
+pub(crate) const LIST_BEFORE: usize = 20;
+
+/// Which songs of `sizes` bytes around `index` fit in `most`: a few before,
+/// as many after as fit, then more before with any room left.
+pub(crate) fn fitting(sizes: &[usize], index: usize, most: usize) -> std::ops::Range<usize> {
+    let mut room = most.saturating_sub(sizes[index]);
+    let (mut start, mut end) = (index, index + 1);
+    while start > 0 && index - start < LIST_BEFORE && sizes[start - 1] <= room {
+        start -= 1;
+        room -= sizes[start];
+    }
+    while end < sizes.len() && sizes[end] <= room {
+        room -= sizes[end];
+        end += 1;
+    }
+    while start > 0 && sizes[start - 1] <= room {
+        start -= 1;
+        room -= sizes[start];
+    }
+    start..end
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct Session {
     pub queue: Vec<Item>,
@@ -99,6 +123,19 @@ impl Session {
             "queued": self.queued,
         })
         .to_string()
+    }
+
+    /// The session with no more songs around the playing one than fit
+    /// `most` bytes, written down.
+    pub fn fitted(&self, most: usize) -> Session {
+        if self.index >= self.queue.len() {
+            return self.clone();
+        }
+        let sizes: Vec<usize> = self.queue.iter().map(|song| song.to_json().to_string().len() + 1).collect();
+        let fits = fitting(&sizes, self.index, most);
+        let index = self.index - fits.start;
+        let queued = self.queued.min(fits.end - self.index - 1);
+        Session { queue: self.queue[fits].to_vec(), index, queued, ..self.clone() }
     }
 
     pub fn parse(text: &str) -> Option<Session> {
@@ -173,6 +210,20 @@ mod tests {
             artists: vec![("Wisp".into(), Some("UC1".into()))],
             ..Item::default()
         }
+    }
+
+    #[test]
+    fn a_long_queue_is_cut_to_fit_around_the_playing_song() {
+        let queue: Vec<Item> = (0..600).map(song).collect();
+        let long = Session { queue, index: 300, queued: 290, mix: true, ..Session::default() };
+        let cut = long.fitted(20_000);
+        assert_eq!(cut.queue[cut.index].video_id.as_deref(), Some("v300"));
+        assert!(cut.index == LIST_BEFORE && cut.queue.len() > 60 && cut.mix);
+        assert_eq!(cut.queued, cut.queue.len() - cut.index - 1);
+        let bytes = |s: &Session| s.queue.iter().map(|i| i.to_json().to_string().len() + 1).sum::<usize>();
+        assert!(bytes(&cut) <= 20_000);
+        assert_eq!(long.fitted(usize::MAX).queue.len(), 600);
+        assert!(Session::default().fitted(10).queue.is_empty());
     }
 
     #[test]
