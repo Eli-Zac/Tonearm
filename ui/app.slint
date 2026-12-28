@@ -14079,6 +14079,8 @@ export component AppWindow inherits Window {
     // nothing in it links anywhere.
     in property <[Run]> track-runs;
     in property <image> track-art;
+    // The cover, small, for the player bar.
+    in property <image> track-thumb;
     in property <bool> track-has-art;
     // The big cover crossfades when the song changes: each new cover goes
     // into whichever of two places isn't showing, and the top one, b,
@@ -14191,6 +14193,7 @@ export component AppWindow inherits Window {
     in property <string> fade-title;
     in property <string> fade-artist;
     in property <image> fade-art;
+    in property <image> fade-thumb;
     in property <bool> fade-has-art;
     // Its Canvas or moving cover, which keeps playing as it fades out.
     in property <image> fade-motion;
@@ -15634,7 +15637,7 @@ export component AppWindow inherits Window {
         VerticalLayout {
             padding: Edge.panel;
             // Folded to its icons, the menu keeps them centred.
-            padding-right: root.menu-collapsed ? Edge.panel : Edge.thumb;
+            padding-right: root.menu-folded ? Edge.panel : Edge.thumb;
             // Room under Quick access for the collapse button.
             padding-bottom: 56px;
             spacing: 4px;
@@ -23156,13 +23159,13 @@ export component AppWindow inherits Window {
                 height: 56px;
                 corner: 6px;
                 // Always the still cover. The animated one plays in Now playing.
-                source: root.track-art;
+                source: root.track-thumb;
                 has: root.track-has-art;
                 // The song going out, fading off the new one's cover.
                 if root.cover-fade < 1 && root.fade-has-art: Image {
                     width: 100%;
                     height: 100%;
-                    source: root.fade-art;
+                    source: root.fade-thumb;
                     image-fit: cover;
                     opacity: 1 - root.cover-fade-eased;
                 }

@@ -225,6 +225,20 @@ fn larger_frames(url: &str, px: u32) -> Vec<String> {
         .collect()
 }
 
+/// A picture shrunk to about `px` across its short side, every pixel of it
+/// counted: drawn that small from the large one, it comes out grainy.
+pub fn small(image: &slint::Image, px: u32) -> slint::Image {
+    let Some(pixels) = image.to_rgba8() else { return image.clone() };
+    let (w, h) = (pixels.width(), pixels.height());
+    let short = w.min(h);
+    if short <= px {
+        return image.clone();
+    }
+    let Some(large) = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(w, h, pixels.as_bytes()) else { return image.clone() };
+    let small = image::imageops::thumbnail(&large, w * px / short, h * px / short);
+    slint::Image::from_rgba8(Pixels::clone_from_slice(small.as_raw(), small.width(), small.height()))
+}
+
 pub fn fetch(http: &ureq::Agent, url: &str, px: u32) -> Option<Pixels> {
     let gone = tonearm_core::offline::gone_cover(url);
     let url = gone.as_deref().unwrap_or(url);

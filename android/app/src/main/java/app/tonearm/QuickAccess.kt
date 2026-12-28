@@ -19,12 +19,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil3.compose.AsyncImage
 import coil3.request.allowHardware
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateOffsetAsState
@@ -583,7 +581,7 @@ private fun FolderCard(folder: QuickFolder, modifier: Modifier, onOpen: () -> Un
                         val cover = covers.getOrNull(r * 2 + c)
                         Box(Modifier.weight(1f).fillMaxHeight().background(Tonearm.island)) {
                             if (cover != null) {
-                                AsyncImage(model = cover, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                                Picture(cover)
                             }
                         }
                     }
@@ -679,20 +677,14 @@ private fun QuickCard(
                 if (round) allowHardware(false)
             }.build()
         }
-        AsyncImage(
-            model = request,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            onState = {
-                if (it is coil3.compose.AsyncImagePainter.State.Success || it is coil3.compose.AsyncImagePainter.State.Error) {
-                    loading = false
-                }
-                if (round && it is coil3.compose.AsyncImagePainter.State.Success) {
-                    rim = rimColour(it.result.image)
-                }
-            },
-            modifier = Modifier.fillMaxSize().then(if (round) Modifier.clip(CircleShape) else Modifier),
-        )
+        Picture(request, Modifier.fillMaxSize().then(if (round) Modifier.clip(CircleShape) else Modifier)) {
+            if (it is coil3.compose.AsyncImagePainter.State.Success || it is coil3.compose.AsyncImagePainter.State.Error) {
+                loading = false
+            }
+            if (round && it is coil3.compose.AsyncImagePainter.State.Success) {
+                rim = rimColour(it.result.image)
+            }
+        }
         // Dark from about halfway down, so white words read on any cover.
         Box(
             Modifier.fillMaxSize().background(

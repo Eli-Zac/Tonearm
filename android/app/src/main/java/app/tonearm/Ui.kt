@@ -258,7 +258,34 @@ fun Title(text: String, size: TextUnit = 16.sp, color: Color = Tonearm.text, wei
 @Composable
 fun Dim(text: String, size: TextUnit = 14.sp, lines: Int = 1, modifier: Modifier = Modifier) {
     Text(text, modifier = modifier, color = Tonearm.dim, fontFamily = Tonearm.font, fontSize = size,
-        maxLines = lines, overflow = TextOverflow.Ellipsis, lineHeight = size * 1.3f)
+        maxLines = linesFor(lines), overflow = TextOverflow.Ellipsis, lineHeight = size * 1.3f)
+}
+
+/** What was given three lines or more is a sentence, to be read to its end:
+ *  it gets as many more as a larger text size takes. */
+@Composable
+private fun linesFor(lines: Int): Int =
+    if (lines < 3) lines else kotlin.math.ceil(lines * LocalDensity.current.fontScale.coerceAtLeast(1f)).toInt()
+
+/** A picture that fills its box. One that couldn't come loads again once the
+ *  phone is back online. */
+@Composable
+fun Picture(model: Any?, modifier: Modifier = Modifier.fillMaxSize(), onState: (coil3.compose.AsyncImagePainter.State) -> Unit = {}) {
+    var failed by remember(model) { mutableStateOf(false) }
+    var attempt by remember(model) { mutableIntStateOf(0) }
+    RetryOnline(failed) { failed = false; attempt++ }
+    key(attempt) {
+        AsyncImage(
+            model = model,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            onState = {
+                failed = model != null && it is coil3.compose.AsyncImagePainter.State.Error
+                onState(it)
+            },
+            modifier = modifier,
+        )
+    }
 }
 
 @Composable
@@ -277,17 +304,8 @@ fun Art(url: String?, size: Dp, shape: Shape = Tonearm.artShape(size), modifier:
     }
     Box(modifier.size(width, size).clip(shape).background(Tonearm.raised)) {
         if (loading) Bone(Modifier.matchParentSize(), androidx.compose.ui.graphics.RectangleShape)
-        key(attempt) {
-            AsyncImage(
-                model = model,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                onState = {
-                    failed = model != null && it is coil3.compose.AsyncImagePainter.State.Error
-                    if (failed || it is coil3.compose.AsyncImagePainter.State.Success) loading = false
-                },
-                modifier = Modifier.matchParentSize(),
-            )
+        Picture(model, Modifier.matchParentSize()) {
+            if (it is coil3.compose.AsyncImagePainter.State.Error || it is coil3.compose.AsyncImagePainter.State.Success) loading = false
         }
     }
 }
@@ -793,12 +811,7 @@ fun FeatureCard(item: Item, size: Dp, actions: Actions) {
         Modifier.size(size).clip(Tonearm.panelShape).background(Tonearm.raised)
             .combinedClickable(onClick = { actions.tap(item) }, onLongClick = { actions.menu(item) }),
     ) {
-        AsyncImage(
-            model = item.thumb.ifEmpty { null },
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize(),
-        )
+        Picture(item.thumb.ifEmpty { null })
         // The words stay readable over any art.
         Box(
             Modifier.fillMaxWidth().fillMaxHeight(0.5f)
@@ -855,12 +868,7 @@ fun ItemCard(item: Item, width: Dp, wide: Boolean, actions: Actions) {
         ),
     ) {
         Box {
-            AsyncImage(
-                model = item.thumb.ifEmpty { null },
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.width(width).height(artHeight).clip(shape).background(Tonearm.raised),
-            )
+            Picture(item.thumb.ifEmpty { null }, Modifier.width(width).height(artHeight).clip(shape).background(Tonearm.raised))
             // Albums, playlists and mixes play from the card, as on desktop.
             if (item.videoId == null && !item.round() && item.browseId != DJ_MAKING) {
                 Box(
@@ -2186,11 +2194,9 @@ fun DjHeaderArt(dj: DjHeader, still: String, actions: Actions, over: @Composable
                     -1f + 2f * e
                 } else 0f
                 Box(Modifier.weight(1f).fillMaxHeight().clipToBounds()) {
-                    AsyncImage(
-                        model = strip,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
+                    Picture(
+                        strip,
+                        Modifier
                             .fillMaxWidth()
                             .requiredHeight(side * 1.15f)
                             .align(Alignment.Center)
@@ -2376,12 +2382,7 @@ fun TopResultCard(
     ) {
         // The cover, blurred and dimmed, as a wash behind the card.
         if (item.thumb.isNotEmpty()) {
-            AsyncImage(
-                model = item.thumb,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.matchParentSize().blur(40.dp).graphicsLayer { alpha = 0.55f },
-            )
+            Picture(item.thumb, Modifier.matchParentSize().blur(40.dp).graphicsLayer { alpha = 0.55f })
             Box(
                 Modifier.matchParentSize().background(
                     Brush.horizontalGradient(0f to Color(0x66000000), 1f to Color(0xB3000000)),
@@ -2808,7 +2809,9 @@ object PageCache {
 
     /** Just loaded: kept as new, at the top. */
     fun loaded(key: Any, page: Page) {
-        entries[key] = Entry(page, System.currentTimeMillis())
+        // Opened offline, it may be only what is downloaded: loaded again
+        // the next time.
+        entries[key] = Entry(page, if (Connection.online) System.currentTimeMillis() else 0L)
     }
 
     /** The same page grown by more shelves: as old as it was. */
@@ -2968,9 +2971,10 @@ private fun PageViewBody(
         }
     }
     // Failed offline: loads by itself once there is a connection again.
+    // So does one opened offline, which may be only what is downloaded.
     val online = Connection.online
     LaunchedEffect(online) {
-        if (online && error != null && page == null) {
+        if (online && (page?.let { PageCache.get(key)?.at == 0L } ?: (error != null))) {
             error = null
             attempt++
         }

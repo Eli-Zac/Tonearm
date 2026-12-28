@@ -39,12 +39,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.input.pointer.util.VelocityTracker
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.media3.session.MediaController
-import coil3.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -587,13 +585,9 @@ private fun SteadyImage(model: String?) {
     val request = remember(model) {
         coil3.request.ImageRequest.Builder(context).data(model).placeholderMemoryCacheKey(shown).build()
     }
-    AsyncImage(
-        model = request,
-        contentDescription = null,
-        contentScale = ContentScale.Crop,
-        modifier = Modifier.fillMaxSize(),
-        onSuccess = { shown = it.result.memoryCacheKey },
-    )
+    Picture(request) {
+        if (it is coil3.compose.AsyncImagePainter.State.Success) shown = it.result.memoryCacheKey
+    }
 }
 
 /** One cover: the still image, with the album's moving cover over it once

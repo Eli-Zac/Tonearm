@@ -1532,6 +1532,13 @@ impl App {
         // does Home's picture, which otherwise came after every card on
         // the page, often once the page had been left.
         let urgent = matches!(target, Target::Track { .. } | Target::HomeBackdrop { .. });
+        // The page showing goes before those left behind, whose covers can be
+        // hundreds; what is only loaded ahead goes last.
+        let group = match &target {
+            Target::Page { generation, .. } => *generation,
+            Target::Warm => 0,
+            _ => self.page.try_borrow().map_or(0, |page| page.generation),
+        };
         pending.insert(key.clone(), vec![target]);
         let (http, url) = (self.http.clone(), url.to_string());
         let local = url.starts_with("file:");
@@ -1569,7 +1576,7 @@ impl App {
         } else if local {
             self.local_art.run(job);
         } else {
-            self.art.run(job);
+            self.art.run_in(group, job);
         }
         None
     }
@@ -1680,7 +1687,7 @@ impl App {
                     if !self.ui.get_track_motion_on() {
                         self.backdrop_of(&image);
                     }
-                    self.ui.set_track_art(image);
+                    self.show_song_cover(image);
                     self.ui.set_track_has_art(true);
                 }
             }
@@ -1769,6 +1776,14 @@ impl App {
 
     /// Tints the player and side panel with the cover's average colour,
     /// pulled toward a mid brightness so text stays readable on top.
+    /// The song's cover, and the small one the player bar and the mini
+    /// player show.
+    fn show_song_cover(&self, image: Image) {
+        let px = (120.0 * self.ui.window().scale_factor()) as u32;
+        self.ui.set_track_thumb(images::small(&image, px));
+        self.ui.set_track_art(image);
+    }
+
     fn set_tint(&self, image: &Image) {
         if let Some(colour) = tint_of(image, 150.0) {
             self.ui.set_tint(colour);
@@ -1846,7 +1861,10 @@ impl App {
     }
 
     fn item_data(self: &Rc<Self>, item: &Item, id: usize, px: u32, target: Target) -> ItemData {
-        let art = self.thumb(&item.thumb, px, target);
+        let art = match item.color.filter(|_| item.thumb.is_empty()) {
+            Some(color) => Some(mood_art(color)),
+            None => self.thumb(&item.thumb, px, target),
+        };
         let mixed = tonearm_core::dj::mixed_subtitle(item);
         let subtitle = mixed.clone().unwrap_or_else(|| item.subtitle.clone());
         let (runs, short) = detail::link_runs(&subtitle, item);
@@ -5851,7 +5869,7 @@ impl App {
         if let Some(image) = &art {
             self.backdrop_of(image);
         }
-        ui.set_track_art(art.unwrap_or_default());
+        self.show_song_cover(art.unwrap_or_default());
         self.warm_next_cover();
         self.load_cover(&item.title, &artist, generation);
         ui.set_video_held(ui.get_track_video() || (ui.get_video_held() && ui.get_video_coming()));
@@ -7012,6 +7030,7 @@ impl App {
         ui.set_fade_title(ui.get_track_title());
         ui.set_fade_artist(ui.get_track_artist());
         ui.set_fade_art(ui.get_track_art());
+        ui.set_fade_thumb(ui.get_track_thumb());
         ui.set_fade_has_art(ui.get_track_has_art());
         // Shown as it is now, whole on black or filling the cover.
         ui.set_fade_square(ui.get_video_square() && ui.get_track_video());
@@ -7192,7 +7211,7 @@ impl App {
             return;
         };
         let http = self.http.clone();
-        self.art.run(move || {
+        self.art.run_in(u64::MAX, move || {
             let Some(frames) = motion::fetch(&http, &url) else {
                 return;
             };
@@ -11132,7 +11151,7 @@ fn main() -> Result<(), slint::PlatformError> {
         ui,
         client,
         api: pool::Pool::new("api", 3),
-        art: pool::Pool::new("art", 2),
+        art: pool::Pool::new("art", 4),
         local_art: pool::Pool::new("local-art", 2),
         http: innertube::agent(Duration::from_secs(15)),
         resolver,

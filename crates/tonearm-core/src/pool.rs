@@ -1,18 +1,25 @@
 //! A tiny fixed thread pool for blocking network work.
 
-use std::sync::mpsc::{channel, Sender};
-use std::sync::{Arc, Mutex};
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::{Arc, Condvar, Mutex};
 
 type Job = Box<dyn FnOnce() + Send>;
 
-pub struct Pool(Sender<Job>);
+/// Jobs waiting, by the group they were asked for in, and whether the pool
+/// is gone.
+#[derive(Default)]
+struct Waiting {
+    groups: BTreeMap<u64, VecDeque<Job>>,
+    closed: bool,
+}
+
+pub struct Pool(Arc<(Mutex<Waiting>, Condvar)>);
 
 impl Pool {
     pub fn new(name: &str, threads: usize) -> Self {
-        let (tx, rx) = channel::<Job>();
-        let rx = Arc::new(Mutex::new(rx));
+        let shared = Arc::<(Mutex<Waiting>, Condvar)>::default();
         for i in 0..threads {
-            let rx = rx.clone();
+            let shared = shared.clone();
             std::thread::Builder::new()
                 .name(format!("{name}{i}"))
                 .stack_size(1024 * 1024)
@@ -21,7 +28,7 @@ impl Pool {
                 })
                 .expect("cannot start a worker thread");
         }
-        Pool(tx)
+        Pool(shared)
     }
 
     pub fn run(&self, job: impl FnOnce() + Send + 'static) {
