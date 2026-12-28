@@ -2183,7 +2183,7 @@ fun Header.asItem(saved: Boolean?, pageId: String? = null, pageParams: String? =
         label in ALBUM_LABELS -> ItemKind.ALBUM
         else -> ItemKind.PLAYLIST
     },
-    title = title, subtitle = listOf(label, byline).filter { it.isNotEmpty() }.joinToString(" • "),
+    title = title, subtitle = listOf(label, byline).filter { it.isNotEmpty() }.joinToString(" • ").ifEmpty { meta },
     thumb = thumb, duration = "", videoId = null,
     // The page's own id, so the menu can pin it to Quick access.
     browseId = if (banner) channelId else pageId, playlistId = playlistId, params = if (banner) null else pageParams,
@@ -2552,7 +2552,8 @@ fun PlayDisc(mixed: Boolean, size: Dp = PLAY, face: Int = 0, onClick: () -> Unit
                     .clip(CircleShape).background(Tonearm.accent).clickable(onClick = onClick),
                 contentAlignment = Alignment.Center,
             ) {
-                PlaySign(face, IconTone.Dark)
+                // The Windows build's share of the disc.
+                PlaySign(face, IconTone.Dark, IconRole.Secondary)
             }
         }
         if (level > 0.01f) {
@@ -2604,7 +2605,7 @@ fun PlayDisc(mixed: Boolean, size: Dp = PLAY, face: Int = 0, onClick: () -> Unit
                     },
                 contentAlignment = Alignment.Center,
             ) {
-                PlaySign(face, IconTone.Art)
+                PlaySign(face, IconTone.Art, IconRole.Secondary)
             }
         }
     }
