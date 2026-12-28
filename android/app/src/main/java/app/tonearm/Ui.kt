@@ -2555,7 +2555,9 @@ val LocalPinnedHeight = androidx.compose.runtime.compositionLocalOf { 0.dp }
  *  starts with it, so the page begins under the header. */
 @Composable
 fun PinnedSpace() {
-    Spacer(Modifier.height(LocalPinnedHeight.current))
+    // Never nothing: a list skips a first item with no height, and opens
+    // past this one once the header is measured.
+    Spacer(Modifier.height(LocalPinnedHeight.current.coerceAtLeast(1.dp)))
 }
 
 /** Heights last measured, by page, so a page shown again has its room
