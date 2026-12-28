@@ -6431,6 +6431,89 @@ component FitImage inherits Rectangle {
     }
 }
 
+// The playing song's cover, fading from each song's to the next. The last
+// one stays until the next has come, or for a moment when there is none,
+// and a fade always finishes before another starts, so skipping through
+// songs never cuts either.
+component SongCover inherits Rectangle {
+    in property <image> source;
+    in property <bool> has;
+    // Which song it is of: a sharper copy of the same one just takes over.
+    in property <int> song;
+    in property <float> whole;
+    property <image> none;
+    // Two places, b over a. Each new cover goes into the one not showing.
+    property <image> a;
+    property <image> b;
+    property <bool> has-a;
+    property <bool> has-b;
+    property <bool> on-b;
+    property <bool> has-shown: root.on-b ? root.has-b : root.has-a;
+    property <int> shown-song;
+    property <float> t: root.on-b ? 1 : 0;
+    animate t { duration: 450ms; easing: ease-in-out; }
+    function put() {
+        if root.on-b {
+            root.b = root.source;
+            root.has-b = root.has;
+        } else {
+            root.a = root.source;
+            root.has-a = root.has;
+        }
+        root.shown-song = root.song;
+    }
+    function fade() {
+        root.on-b = !root.on-b;
+        root.put();
+        fading.running = true;
+    }
+    function look() {
+        if root.has {
+            if root.has-shown && (root.song == root.shown-song || root.source == (root.on-b ? root.b : root.a)) {
+                root.put();
+            } else if !fading.running {
+                root.fade();
+            }
+        }
+    }
+    init => { root.put(); }
+    changed source => { root.look(); }
+    changed has => { root.look(); }
+    changed song => { root.look(); }
+    fading := Timer {
+        interval: 480ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            if root.on-b {
+                root.a = root.none;
+                root.has-a = false;
+            } else {
+                root.b = root.none;
+                root.has-b = false;
+            }
+            root.look();
+        }
+    }
+    Timer {
+        interval: 350ms;
+        running: !root.has && root.has-shown && !fading.running;
+        triggered => { root.fade(); }
+    }
+    FitImage {
+        source: root.a;
+        whole: root.whole;
+        opacity: root.has-b ? 1 : 1 - root.t;
+        visible: root.has-a && root.t < 1;
+    }
+    FitImage {
+        source: root.b;
+        whole: root.whole;
+        opacity: root.t;
+        visible: root.t > 0 && root.has-b;
+    }
+}
+
 component ArtPending inherits Rectangle {
     in property <bool> waiting;
     property <bool> gave-up;
@@ -6462,6 +6545,9 @@ component Art inherits Rectangle {
     // An animated cover laid over the still one, and how far it has faded in.
     in property <image> motion;
     in property <float> motion-t;
+    // The playing song's: fades from one song's cover to the next.
+    in property <bool> fades;
+    in property <int> song;
     background: has || motion-t > 0 ? transparent
         : tile == 1 ? @linear-gradient(135deg, #ff4f7b 0%, #ff9a3c 100%)
         : tile == 2 ? @linear-gradient(135deg, #2f7dff 0%, #22c7b8 100%)
@@ -6500,11 +6586,16 @@ component Art inherits Rectangle {
             ? "M 5 20 L 5 13 M 12 20 L 12 4 M 19 20 L 19 9"
             : "M 12 2.5 A 9.5 9.5 0 1 0 12.01 2.5 M 7.5 14 Q 12 19 16.5 14 M 8.8 9.2 L 8.8 9.8 M 15.2 9.2 L 15.2 9.8";
     }
-    if has: Image {
+    if has && !root.fades: Image {
         source: root.source;
         width: 100%;
         height: 100%;
         image-fit: cover;
+    }
+    if root.fades: SongCover {
+        source: root.source;
+        has: root.has;
+        song: root.song;
     }
     if motion-t > 0: Image {
         source: root.motion;
@@ -14283,22 +14374,8 @@ export component AppWindow inherits Window {
     // The cover, small, for the player bar.
     in property <image> track-thumb;
     in property <bool> track-has-art;
-    // The big cover crossfades when the song changes: each new cover goes
-    // into whichever of two places isn't showing, and the top one, b,
-    // fades in or out over the other.
-    property <image> art-a;
-    property <image> art-b;
-    property <bool> art-on-b;
-    property <float> art-b-t: art-on-b ? 1 : 0;
-    animate art-b-t { duration: 450ms; easing: ease-in-out; }
-    changed track-art => {
-        if art-on-b {
-            art-a = track-art;
-        } else {
-            art-b = track-art;
-        }
-        art-on-b = !art-on-b;
-    }
+    // Which song the cover is of, for its fade (`SongCover`).
+    in property <int> track-song;
     // The moving cover or Spotify Canvas. It fades in over the still
     // cover, which stays underneath, and fades out to it again.
     in property <image> track-motion;
@@ -19786,8 +19863,10 @@ export component AppWindow inherits Window {
                         background: black;
                         opacity: root.square-t;
                     }
-                    if root.track-has-art && !root.mix-anim: FitImage {
+                    if !root.mix-anim: SongCover {
                         source: root.track-art;
+                        has: root.track-has-art;
+                        song: root.track-song;
                         whole: root.square-t;
                     }
                     // Under the mix it is hidden by the pair, which carry
@@ -22546,20 +22625,16 @@ export component AppWindow inherits Window {
             ArtPending {
                 waiting: !root.track-has-art && root.motion-t <= 0;
             }
-            // The last cover and the new one, crossfading; through a mix,
-            // the pair below instead.
+            // Through a mix, the pair below instead.
             if root.square-t > 0 && !root.mix-anim: Rectangle {
                 background: black;
                 opacity: root.square-t;
             }
-            if !root.mix-anim: FitImage {
-                source: root.art-a;
+            if !root.mix-anim: SongCover {
+                source: root.track-art;
+                has: root.track-has-art;
+                song: root.track-song;
                 whole: root.square-t;
-            }
-            if !root.mix-anim: FitImage {
-                source: root.art-b;
-                whole: root.square-t;
-                opacity: root.art-b-t;
             }
             if root.motion-t > 0 && !root.mix-anim: Image {
                 width: 100%;
@@ -23400,6 +23475,8 @@ export component AppWindow inherits Window {
                 // Always the still cover. The animated one plays in Now playing.
                 source: root.track-thumb;
                 has: root.track-has-art;
+                fades: true;
+                song: root.track-song;
                 // The song going out, fading off the new one's cover.
                 if root.cover-fade < 1 && root.fade-has-art: Image {
                     width: 100%;
@@ -27036,6 +27113,7 @@ export component MiniWindow inherits Window {
     in property <string> track-artist;
     in property <image> track-art;
     in property <bool> track-has-art;
+    in property <int> track-song;
     in property <bool> playing;
     in property <bool> buffering;
     in property <float> progress;
@@ -27110,6 +27188,8 @@ export component MiniWindow inherits Window {
         height: root.cover;
         source: root.track-art;
         has: root.track-has-art;
+        fades: true;
+        song: root.track-song;
     }
     Marquee {
         x: root.side-x;

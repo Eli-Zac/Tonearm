@@ -177,6 +177,7 @@ impl App {
         to.set_track_artist(from.get_track_artist());
         to.set_track_art(from.get_track_thumb());
         to.set_track_has_art(from.get_track_has_art());
+        to.set_track_song(from.get_track_song());
         to.set_playing(from.get_playing());
         to.set_buffering(from.get_buffering());
         to.set_dj_picking(from.get_dj_picking());

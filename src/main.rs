@@ -5918,6 +5918,7 @@ impl App {
         if let Some(image) = &art {
             self.set_tint(image);
         }
+        ui.set_track_song(generation as i32);
         ui.set_track_has_art(art.is_some());
         // Until the cover comes the last song's colours stay, so they can
         // fade into the new ones.
