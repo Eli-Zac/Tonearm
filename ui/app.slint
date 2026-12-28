@@ -20209,7 +20209,8 @@ export component AppWindow inherits Window {
         // under its height; nothing at all outside a Party.
         party-box := VerticalLayout {
             x: 20px;
-            y: 52px + root.panel-rise(root.queue-t);
+            // Clear of the header's buttons, whose boxes end at 48.
+            y: 56px + root.panel-rise(root.queue-t);
             width: root.panel-width - 40px;
             // Only as tall as what it holds, never stretched over the queue.
             height: self.preferred-height;
@@ -20285,7 +20286,7 @@ export component AppWindow inherits Window {
         // Queue: what plays now, then what plays next. Drag to reorder.
         if root.queue-t > 0 && root.queue-index < 0: Text {
             x: 20px;
-            y: 52px + party-box.preferred-height + root.panel-rise(root.queue-t);
+            y: 56px + party-box.preferred-height + root.panel-rise(root.queue-t);
             opacity: root.queue-t;
             text: "Play something to start a queue";
             color: Theme.dim;
@@ -20293,10 +20294,10 @@ export component AppWindow inherits Window {
         }
         if root.queue-t > 0 && root.queue-index >= 0: Rectangle {
             x: 0;
-            y: 52px + party-box.preferred-height + root.panel-rise(root.queue-t);
+            y: 56px + party-box.preferred-height + root.panel-rise(root.queue-t);
             opacity: root.queue-t;
             width: parent.width;
-            height: parent.height - 52px - party-box.preferred-height;
+            height: parent.height - 56px - party-box.preferred-height;
             // Under the rows: a song dropped by what plays now is next, and
             // one under the last row last.
             if SongDrag.on: Rectangle {
@@ -20323,7 +20324,7 @@ export component AppWindow inherits Window {
             }
             Heading {
                 x: Edge.panel + Edge.row;
-                y: -4px;
+                y: 0;
                 width: parent.width - self.x - Edge.thumb - Edge.row;
                 title: "Now playing";
                 small: true;
@@ -20341,7 +20342,7 @@ export component AppWindow inherits Window {
             }
             QueueRow {
                 x: Edge.panel;
-                y: 28px;
+                y: 36px;
                 width: parent.width - Edge.panel - Edge.thumb;
                 item: root.queue[root.queue-index];
                 current: true;
@@ -20351,17 +20352,17 @@ export component AppWindow inherits Window {
             }
             ScrollThumb {
                 x: parent.width - self.width;
-                y: 92px;
-                height: parent.height - 100px;
+                y: 100px;
+                height: parent.height - 108px;
                 content-y <=> next-list.content-y;
                 content-height: next-list.content-height;
                 view-height: next-list.visible-height;
             }
             next-list := ListView {
                 x: Edge.panel;
-                y: 92px;
+                y: 100px;
                 width: parent.width - Edge.panel - Edge.thumb;
-                height: parent.height - 100px;
+                height: parent.height - 108px;
                 vertical-scrollbar-policy: always-off;
                 // A heading takes a row's room, so a held song steps past it
                 // as it steps past a song.
@@ -20369,7 +20370,7 @@ export component AppWindow inherits Window {
                     height: 60px;
                     if root.up-next-at[index] == -1: Heading {
                         x: Edge.row;
-                        y: parent.height - self.height;
+                        y: parent.height - self.height - 4px;
                         width: parent.width - 2 * Edge.row;
                         title: entry.title;
                         small: true;
