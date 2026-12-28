@@ -3114,8 +3114,6 @@ impl App {
                         search_results::tidy_tab(&mut page, &query);
                     }
                 }
-                // Why a playlist came with nothing in it, when that is known.
-                let mut nothing = None;
                 // Only the first page of a detail page has the header.
                 if first {
                     match page.header.take() {
@@ -3147,18 +3145,6 @@ impl App {
                         }
                         None => {
                             self.ui.set_header(PageHeader::default());
-                            // A playlist deleted elsewhere opens as nothing
-                            // at all: forgotten, so Home stops offering it.
-                            let gone = match self.history.borrow().last() {
-                                Some(Route::Browse { id, .. }) if id.starts_with("VL") && page.shelves.is_empty() => Some(id.clone()),
-                                _ => None,
-                            };
-                            if let Some(id) = gone {
-                                nothing = tonearm_core::youtube_account::why_empty(&self.client);
-                                if nothing.is_none() {
-                                    self.forget_page(&id);
-                                }
-                            }
                         }
                     }
                 }
@@ -3183,7 +3169,7 @@ impl App {
                             page.shelves.clear();
                             self.ui.set_page_empty(format!("No results for \u{201c}{query}\u{201d}").into());
                         }
-                        None if page.shelves.is_empty() => self.toast(nothing.unwrap_or("Nothing here yet")),
+                        None if page.shelves.is_empty() => self.toast("Nothing here yet"),
                         None => {}
                     }
                 }
@@ -3205,7 +3191,19 @@ impl App {
                 // The chips held up for it go too: the page says it all.
                 self.ui.set_chips_held(false);
                 self.page.borrow().rows.set_vec(Vec::new());
-                self.show_cannot_load(&message);
+                if message != tonearm_core::upcoming::GONE {
+                    return self.show_cannot_load(&message);
+                }
+                let why = tonearm_core::youtube_account::why_empty(&self.client);
+                let id = match self.history.borrow().last() {
+                    Some(Route::Browse { id, .. }) => Some(id.clone()),
+                    _ => None,
+                };
+                // Forgotten, so Home stops offering it.
+                if let Some(id) = id.filter(|_| why.is_none()) {
+                    self.forget_page(&id);
+                }
+                self.show_cannot_load(why.unwrap_or(&message));
             }
         }
     }

@@ -383,6 +383,10 @@ impl Client {
         let resolved = self.post("navigation/resolve_url", json!({"url": link.trim()}))?;
         let browse = find(&resolved, "browseEndpoint").ok_or("YouTube Music couldn't open that link")?;
         let browse_id = browse.get("browseId").and_then(Value::as_str).unwrap_or("").to_string();
+        // One deleted or private leads to Home.
+        if browse_id == "FEmusic_home" {
+            return Err(crate::upcoming::GONE.into());
+        }
         let params = browse.get("params").and_then(Value::as_str).map(str::to_string);
         let mut body = json!({"browseId": browse_id});
         if let Some(p) = &params {
@@ -432,6 +436,15 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Run by hand: it goes to YouTube Music.
+    #[test]
+    #[ignore]
+    fn a_link_to_a_deleted_playlist_says_so() {
+        let open = |list: &str| Client::new().open_invite(&format!("https://music.youtube.com/playlist?list={list}")).map(|opened| opened.1);
+        assert_eq!(open("PLnotarealplaylist000").err().as_deref(), Some(crate::upcoming::GONE));
+        assert!(open("RDCLAK5uy_kmPRjHDECIcuVwnKsx2Ng7fyNgFKWNJFs").unwrap().starts_with("VL"));
+    }
 
     #[test]
     fn panel_params_match_youtube_musics() {

@@ -658,13 +658,10 @@ impl Tonearm {
         let is_artist = id.starts_with("UC") && params.is_none() && self.client.signed_in();
         let reading_liked = is_artist.then(|| liked_by::read_ahead(&self.client)).flatten();
         // With an artist's next release, and its own page.
-        let page = tonearm_core::offline::lists::browse(&self.client, &id, params.as_deref())?;
-        // What Quick access and the history kept of this page takes its
-        // name, cover and song count as they are now. Home reads Quick
-        // access again when it is shown.
-        // A playlist deleted elsewhere opens as nothing at all: forgotten,
-        // so Home stops offering it.
-        if id.starts_with("VL") && page.header.is_none() && page.shelves.is_empty() {
+        let page = tonearm_core::offline::lists::browse(&self.client, &id, params.as_deref()).map_err(|error| {
+            if error != tonearm_core::upcoming::GONE {
+                return error;
+            }
             if let Some(why) = tonearm_core::youtube_account::why_empty(&self.client) {
                 return why.to_string();
             }

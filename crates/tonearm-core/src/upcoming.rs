@@ -459,6 +459,9 @@ fn match_out(client: &Client, u: &Upcoming, songs: &[Track]) -> Vec<Option<Item>
     })
 }
 
+/// What `browse` says of a playlist deleted or private.
+pub const GONE: &str = "This playlist doesn't exist, or it's private";
+
 /// Any page by its browse id, as `Client::browse` gives it, with what this
 /// module adds: an upcoming release's own page, and an artist's next
 /// release on their page.
@@ -478,6 +481,10 @@ pub fn browse(client: &Client, id: &str, params: Option<&str>) -> Result<Page, S
             page = client.browse(id, params)?;
         }
     }
+    // A playlist deleted or private: YouTube Music answers with other music.
+    if id.starts_with("VL") && page.header.is_none() && crate::menu::songs_of(&page).is_empty() {
+        return Err(GONE.into());
+    }
     // An album YouTube Music has a link to but nothing on yet.
     if page.header.is_none() && page.shelves.is_empty() && id.starts_with("MPREb") {
         return stand_in(client, id).ok_or_else(|| "This album isn't on YouTube Music yet".to_string());
@@ -492,6 +499,19 @@ pub fn browse(client: &Client, id: &str, params: Option<&str>) -> Result<Page, S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A link to a playlist that isn't there says so, and doesn't open as
+    /// other music. Run by hand: it goes to YouTube Music.
+    #[test]
+    #[ignore]
+    fn a_deleted_playlist_says_so() {
+        let answer = browse(&Client::new(), "VLPLnotarealplaylist000", None);
+        if let Ok(page) = &answer {
+            println!("{:?}", page.header);
+            page.shelves.iter().for_each(|s| println!("{} {} {}", s.title, s.carousel, s.items.len()));
+        }
+        assert_eq!(answer.err().as_deref(), Some(GONE));
+    }
 
     fn album(name: &str, date: &str) -> Value {
         serde_json::json!({
