@@ -4,7 +4,7 @@
 //! songs Spotify syncing matched them to (`spotify::known`, `spotify::find`).
 
 use crate::innertube::model::{Header, Item, Page, PageKind, Shelf};
-use crate::innertube::Client;
+use crate::innertube::{known_picture, Client};
 use crate::spotify::{self, Track};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
@@ -99,6 +99,14 @@ pub fn read_ahead(client: &Client) -> Option<Receiver<()>> {
     Some(reading)
 }
 
+/// As `read_ahead`, where none were read yet: before the first artist page
+/// asks for them, which waits only briefly.
+pub fn read_first(client: &Client) {
+    if client.signed_in() && kept().liked.is_none() {
+        read_ahead(client);
+    }
+}
+
 /// How many of the liked songs last read are by the artist of the page
 /// `page_id`. None before any were read.
 pub fn counted(page_id: &str) -> Option<usize> {
@@ -116,7 +124,16 @@ pub fn find(client: &Client, page_id: &str) -> bool {
     find_missing(client, &liked.youtube, &liked.spotify, name, channel)
 }
 
-/// The page `page_id`, from the liked songs last read. None before any were.
+/// The page `page_id`, if it can be shown as it will stay: its songs read
+/// and its artist's picture known.
+pub fn ready(page_id: &str) -> Option<Page> {
+    let (_, channel) = artist_of(page_id)?;
+    page(page_id).filter(|_| channel.is_none_or(|channel| known_picture(channel).is_some()))
+}
+
+/// The page `page_id`, from the liked songs last read, with the artist's
+/// picture, or the first song's cover until that is known. None before any
+/// were read.
 pub fn page(page_id: &str) -> Option<Page> {
     let (name, channel) = artist_of(page_id)?;
     let liked = kept().liked.clone()?;
@@ -126,17 +143,23 @@ pub fn page(page_id: &str) -> Option<Page> {
         kind: PageKind::Playlist,
         title: title.clone(),
         meta: format!("{} {}", items.len(), if items.len() == 1 { "song" } else { "songs" }),
-        thumb: items.first().map(|song| song.thumb.clone()).unwrap_or_default(),
+        thumb: channel.and_then(known_picture).or_else(|| items.first().map(|song| song.thumb.clone())).unwrap_or_default(),
         ..Header::default()
     };
     Some(Page { title, shelves: vec![Shelf { items, ..Shelf::default() }], header: Some(header), ..Page::default() })
 }
 
-/// The page `page_id`, its songs read and found first where they aren't
-/// yet. Blocks.
+/// The page `page_id`, its songs and its artist's picture read and found
+/// first where they aren't yet. Blocks.
 pub fn open(client: &Client, page_id: &str) -> Result<Page, String> {
-    let read = read(client);
-    find(client, page_id);
+    let read = std::thread::scope(|scope| {
+        if let Some((_, Some(channel))) = artist_of(page_id) {
+            scope.spawn(move || client.artist_picture(channel));
+        }
+        let read = read(client);
+        find(client, page_id);
+        read
+    });
     page(page_id).ok_or_else(|| read.err().unwrap_or_else(|| "Your liked songs haven't been read yet.".into()))
 }
 
@@ -254,6 +277,8 @@ mod tests {
         assert_eq!((counted(&id), fresh()), (Some(2), true));
         let page = page(&id).unwrap();
         assert_eq!((page.title.as_str(), page.header.unwrap().meta.as_str()), ("Liked songs by Dice SoHo", "2 songs"));
+        assert!(ready(&id).is_none(), "the artist's picture isn't known");
+        assert!(ready(&page_id("Dice SoHo", None)).is_some(), "there is none to wait for");
 
         changed("a", false);
         assert_eq!((counted(&id), fresh()), (Some(1), true), "a like taken back goes at once");

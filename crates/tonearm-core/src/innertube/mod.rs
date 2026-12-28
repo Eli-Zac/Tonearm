@@ -51,9 +51,14 @@ fn squared(url: &str) -> String {
     }
 }
 
-/// The pictures of the artists whose top songs these lists are, by the
-/// list's browse id, from the artists' pages opened so far.
-static TOP_SONGS_OF: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+/// Artists' pictures, by their channel and by the browse id of the list of
+/// their top songs, from the artists' pages opened so far.
+static ARTIST_PICTURES: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+
+/// The picture of the artist an id in `ARTIST_PICTURES` is of, if known.
+pub(crate) fn known_picture(id: &str) -> Option<String> {
+    ARTIST_PICTURES.lock().unwrap_or_else(|e| e.into_inner()).get(id).cloned()
+}
 
 /// Whose songs a list mostly has, by their page's browse id.
 fn mostly_by(page: &Page) -> Option<String> {
@@ -1037,29 +1042,35 @@ impl Client {
     /// The list of all an artist's top songs has the artist's picture, where
     /// YouTube Music gives it its first song's cover.
     fn picture_top_songs(&self, id: &str, page: &mut Page) {
-        let known = || TOP_SONGS_OF.lock().unwrap_or_else(|e| e.into_inner());
         let Some(header) = &page.header else { return };
         if header.kind == PageKind::Artist {
+            if header.thumb.is_empty() {
+                return;
+            }
+            let picture = squared(&header.thumb);
             let popular = page.shelves.iter().find(|s| s.title == POPULAR).and_then(|s| s.more.as_ref());
-            if let Some((list, _)) = popular.filter(|_| !header.thumb.is_empty()) {
-                known().insert(list.clone(), squared(&header.thumb));
+            let mut known = ARTIST_PICTURES.lock().unwrap_or_else(|e| e.into_inner());
+            for of in [Some(id), header.channel_id.as_deref(), popular.map(|(list, _)| list.as_str())].into_iter().flatten() {
+                known.insert(of.to_string(), picture.clone());
             }
             return;
         }
         if !id.starts_with("VLOLAK5uy_") || header.title != "Top songs" {
             return;
         }
-        let kept = known().get(id).cloned();
-        // Opened from elsewhere, as a pin: from the artist's page.
-        let picture = kept.or_else(|| {
-            let artist = self.browse(&mostly_by(page)?, None).ok()?.header.filter(|h| h.kind == PageKind::Artist && !h.thumb.is_empty())?;
-            let picture = squared(&artist.thumb);
-            known().insert(id.to_string(), picture.clone());
-            Some(picture)
-        });
+        let picture = known_picture(id).or_else(|| self.artist_picture(&mostly_by(page)?));
         if let (Some(picture), Some(header)) = (picture, page.header.as_mut()) {
             header.thumb = picture;
         }
+    }
+
+    /// An artist's picture, square, from their page where it wasn't opened
+    /// yet. Blocks.
+    pub(crate) fn artist_picture(&self, channel: &str) -> Option<String> {
+        known_picture(channel).or_else(|| {
+            self.browse(channel, None).ok()?;
+            known_picture(channel)
+        })
     }
 
     /// Your Liked Music, the newest likes first, a hundred songs a page.
@@ -2014,7 +2025,7 @@ mod tests {
         let shown = || client.browse(&list, params.as_deref()).unwrap().header.unwrap().thumb;
         assert_eq!(shown(), picture);
         // As a pin opened before the artist's page.
-        TOP_SONGS_OF.lock().unwrap().clear();
+        ARTIST_PICTURES.lock().unwrap().clear();
         assert_eq!(shown(), picture);
     }
 

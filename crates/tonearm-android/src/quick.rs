@@ -102,6 +102,7 @@ impl Tonearm {
     pub fn home_page(&self, so_far: std::sync::Arc<dyn crate::HomeSoFar>) -> Result<pages::Page, crate::TonearmError> {
         use tonearm_core::home;
         let signed_in = self.client.signed_in();
+        tonearm_core::liked_by::read_first(&self.client);
         let builder = std::sync::Mutex::new(home::Builder::default());
         home::fetch_each(&self.client, &|part| {
             let mut builder = builder.lock().unwrap();

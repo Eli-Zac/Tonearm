@@ -2231,7 +2231,7 @@ impl App {
             }
             // The user's liked songs by one artist, from Liked Music as read.
             if id.starts_with(liked_by::PREFIX) {
-                if let Some(page) = liked_by::page(id) {
+                if let Some(page) = liked_by::ready(id) {
                     self.show(generation, Ok(page));
                     return;
                 }
