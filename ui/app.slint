@@ -4062,7 +4062,7 @@ component Field inherits Rectangle {
         x: root.words-x;
         width: parent.width - self.x - root.end-room;
         text: input.text == "" && root.boxed ? root.placeholder : "";
-        color: IconColor.of(root.rest); // instant: the box's owner sets it once
+        color: IconColor.of(root.rest); // instant: only shown in an open box, whose tone stays
         font-size: root.large ? 16px : 14px;
         vertical-alignment: center;
         overflow: elide;
@@ -7129,13 +7129,16 @@ component HeroProgress inherits HeroIcon {
     }
 }
 
+// The side of a song's small badges, the same for each.
+global Badge { out property <length> side: 16px; }
+
 component SongBadge inherits VerticalLayout {
     in property <string> text;
     property <bool> letter: root.text == "E";
     alignment: center;
     Rectangle {
-        width: root.letter ? 16px : ceil((words.preferred-width + 10px) / 1px) * 1px;
-        height: 16px;
+        width: root.letter ? Badge.side : ceil((words.preferred-width + 10px) / 1px) * 1px;
+        height: Badge.side;
         border-radius: 3px;
         background: #ffffff1a;
         words := Text {
@@ -7149,13 +7152,39 @@ component SongBadge inherits VerticalLayout {
     }
 }
 
-// A song's small badges: the E of an explicit one, as Spotify draws it, and
-// which version it is.
+// A song saved on this computer, or how far it has got. A control's circle
+// is as big as the E beside it.
+component SavedBadge inherits VerticalLayout {
+    in property <ItemData> item;
+    alignment: center;
+    Rectangle {
+        width: Badge.side;
+        height: Badge.side;
+        if root.item.downloaded: Icon {
+            text: Icons.download;
+            fill: true;
+            tone: IconTone.on;
+            role: IconRole.control;
+        }
+        if root.item.downloading: DownloadRing {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            role: IconRole.control;
+            progress: root.item.progress;
+        }
+    }
+}
+
+// A song's small badges: the E of an explicit one, which version it is, and
+// with `saves`, whether it is downloaded.
 component SongBadges inherits HorizontalLayout {
     in property <ItemData> item;
+    in property <bool> saves;
+    out property <bool> any: root.item.explicit || root.item.version != "" || (root.saves && (root.item.downloaded || root.item.downloading));
     spacing: 4px;
     if root.item.explicit: SongBadge { text: "E"; }
     if root.item.version != "": SongBadge { text: root.item.version; }
+    if root.saves && (root.item.downloaded || root.item.downloading): SavedBadge { item: root.item; }
 }
 
 // The mark of a playlist with mix mode on, as Spotify draws it: a grey
@@ -8130,7 +8159,7 @@ component SongRow inherits SongSource {
             // badges follow the title. Placed by hand, so the title can elide
             // before it.
             title-line := Rectangle {
-                property <bool> badge: (item.explicit || item.version != "") && (item.subtitle == "" || root.dense);
+                property <bool> badge: title-badges.any && (item.subtitle == "" || root.dense);
                 property <length> badge-room: self.badge ? title-badges.preferred-width + 6px : 0px;
                 height: title.preferred-height;
                 title := SongName {
@@ -8145,17 +8174,21 @@ component SongRow inherits SongSource {
                 }
                 title-badges := SongBadges {
                     item: root.item;
+                    saves: true;
                     visible: title-line.badge;
                     x: title.width + 6px;
                     width: self.preferred-width;
-                    y: (title-line.height - 16px) / 2;
-                    height: 16px;
+                    y: (title-line.height - self.height) / 2;
+                    height: Badge.side;
                 }
             }
             if item.subtitle != "" && !root.dense: HorizontalLayout {
                 height: 18px;
                 spacing: 5px;
-                if item.explicit || item.version != "": SongBadges { item: root.item; }
+                if title-badges.any: SongBadges {
+                    item: root.item;
+                    saves: true;
+                }
                 RunLine {
                     text: item.subtitle;
                     runs: root.columns.album ? item.short-runs : item.runs;
@@ -8278,7 +8311,8 @@ component SongRow inherits SongSource {
             overflow: elide;
         }
         if root.columns.album: LinkText {
-            width: root.width * ListColumns.album;
+            // Add is wider than the length, and takes the rest from here.
+            width: root.width * ListColumns.album - (root.addable ? 22px : 0px);
             text: item.album;
             browse: item.album-browse;
             changed hovered => { root.album-hot = self.hovered; }
@@ -8317,10 +8351,8 @@ component SongRow inherits SongSource {
                 }
             }
         }
-        // As wide as the download slot and the length, so the columns
-        // before it line up with the list above.
         if root.addable: VerticalLayout {
-            width: 14px + 12px + 40px;
+            width: 40px + 22px;
             alignment: center;
             Rectangle {
                 x: parent.width - self.width;
@@ -8345,22 +8377,6 @@ component SongRow inherits SongSource {
                     changed has-hover => { root.album-hot = self.has-hover; }
                     clicked => { root.add(); }
                 }
-            }
-        }
-        // Saved on this computer. The slot is always there, so a downloaded
-        // song does not push its album out of line with the rows around it.
-        if !root.addable: VerticalLayout {
-            alignment: center;
-            width: 14px;
-            if item.downloaded: Icon {
-                height: 14px;
-                text: Icons.download;
-                fill: true;
-                tone: IconTone.on;
-                role: IconRole.mark;
-            }
-            if item.downloading: DownloadRing {
-                progress: item.progress;
             }
         }
         if !root.addable: Rectangle {
@@ -11383,8 +11399,8 @@ component TrackColumns inherits Rectangle {
     in property <bool> editing;
     property <length> right: root.width - (root.editing ? 12px + 56px + 12px + 22px : root.columns.actions ? 12px + ListColumns.actions : 0px);
     // Where the BPM and key columns start: before the collaborative ones
-    // and the album, or before the download slot and the length.
-    property <length> key-x: root.right - 14px - 40px - 12px - 14px - 12px - (root.columns.album ? root.width * ListColumns.album + 12px : 0px) - root.plays-w - root.votes-w - root.added-w - ListColumns.key;
+    // and the album, or before the length.
+    property <length> key-x: root.right - 14px - 40px - 12px - (root.columns.album ? root.width * ListColumns.album + 12px : 0px) - root.plays-w - root.votes-w - root.added-w - ListColumns.key;
     // The artist's column ends before the tempo, or where the key would.
     property <length> artist-end: root.columns.tempo ? root.key-x - 12px - ListColumns.tempo - 12px : root.key-x + ListColumns.key;
     // The column the list is sorted by: 0 #, 1 title, 2 album, 5 length,
@@ -11395,10 +11411,10 @@ component TrackColumns inherits Rectangle {
     property <length> artist-x: root.artist-end - ListColumns.artist * root.width;
     property <length> bpm-x: root.key-x - 12px - ListColumns.tempo;
     property <length> votes-x: root.key-x + ListColumns.key + 12px;
-    // padding, length, the download slot and the gaps between them.
-    property <length> album-x: root.right - 14px - 40px - 12px - 14px - 12px - root.added-w - root.width * ListColumns.album;
-    property <length> added-x: root.right - 14px - 40px - 12px - 14px - 12px - ListColumns.added-by;
-    property <length> plays-x: root.album-x - root.plays-w + (root.columns.album ? 0px : root.width * ListColumns.album);
+    // padding, length and the gap between them.
+    property <length> album-x: root.right - 14px - 40px - 12px - root.added-w - root.width * ListColumns.album;
+    property <length> added-x: root.right - 14px - 40px - 12px - ListColumns.added-by;
+    property <length> plays-x: root.album-x - root.plays-w + (root.columns.album ? 0px : root.width * ListColumns.album + 12px);
     property <length> length-x: root.right - 14px - 40px;
     pure function order(column: int) -> int {
         return root.sort-column == column ? (root.sort-descending ? 2 : 1) : 0;
@@ -11611,7 +11627,7 @@ component PageFind inherits Rectangle {
                 placeholder: root.placeholder;
                 clearable: true;
                 bare: true;
-                rest: IconTone.soft;
+                rest: root.opened ? IconTone.soft : glass.tone;
                 edited(text) => { root.edited(text); }
                 changed focused => {
                     if !self.focused && self.text == "" {
@@ -11621,18 +11637,14 @@ component PageFind inherits Rectangle {
             }
         }
     }
-    if !root.opened: Rectangle {
-        glass := TouchArea {
-            mouse-cursor: Scroll.active ? default : pointer;
-            clicked => {
-                root.opened = true;
-                field.take-focus();
-            }
-        }
-        TipSource {
-            tip: root.placeholder;
-            hovered: glass.has-hover && !Scroll.active;
-            pressed: glass.pressed;
+    // Closed, a button as the ones beside it, whose icon the field draws.
+    glass := HeroIcon {
+        visible: !root.opened;
+        role: IconRole.small;
+        tip: root.placeholder;
+        clicked => {
+            root.opened = true;
+            field.take-focus();
         }
     }
 }

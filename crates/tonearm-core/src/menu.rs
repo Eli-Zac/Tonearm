@@ -5,8 +5,8 @@
 //! playlist's songs, and an artist's shuffle or radio.
 
 use crate::dj::live;
-use crate::innertube::model::{Item, Kind, Page};
-use crate::innertube::Client;
+use crate::innertube::model::{Item, Kind, Page, PageKind, Shelf};
+use crate::innertube::{self, Client};
 use crate::party_list::Pick;
 use crate::{karaoke, offline, quick_access, spotify};
 
@@ -512,7 +512,14 @@ pub fn songs_of(page: &Page) -> Vec<Item> {
 pub fn card_songs(client: &Client, item: &Item) -> Result<Vec<Item>, String> {
     // Through `upcoming`, which knows the pages of releases not out yet:
     // YouTube Music answers 400 to their ids.
-    let page_songs = |browse: &str| offline::lists::browse(client, browse, item.params.as_deref()).map(|page| songs_of(&page));
+    let page_songs = |browse: &str| {
+        let page = offline::lists::browse(client, browse, item.params.as_deref())?;
+        let artist = page.header.as_ref().is_some_and(|h| h.kind == PageKind::Artist);
+        Ok(match innertube::popular(&page.shelves).filter(|_| artist) {
+            Some(popular) => top_songs(client, popular, |_| {}),
+            None => songs_of(&page),
+        })
+    };
     match (&item.playlist_id, &item.browse_id) {
         (Some(playlist), browse) => match client.queue(None, Some(playlist)) {
             // The queue comes with a list's first 50 songs alone; its page
@@ -546,13 +553,36 @@ fn lists_all(playlist: &str) -> bool {
     !playlist.trim_start_matches("VL").starts_with("RD")
 }
 
+/// All of an artist's top songs, from the few their page shows: what plays
+/// when one of those, or the artist, is played. `so_far` is given the list
+/// as each part of it comes. The page's own few when the rest can't be had.
+/// Blocks.
+pub fn top_songs(client: &Client, popular: &Shelf, mut so_far: impl FnMut(&[Item])) -> Vec<Item> {
+    let listed: Vec<Item> = popular.items.iter().filter(|i| i.video_id.is_some()).cloned().collect();
+    let Some((id, params)) = &popular.more else { return listed };
+    let Ok(page) = client.browse(id, params.as_deref()) else { return listed };
+    // One shown that the list leaves out goes first.
+    let whole = |songs: &[Item]| -> Vec<Item> {
+        let left_out = listed.iter().filter(|l| songs.iter().all(|s| s.video_id != l.video_id));
+        left_out.chain(songs).cloned().collect()
+    };
+    whole(&songs_growing(client, &page, LONG_LIST, |songs| so_far(&whole(songs))))
+}
+
 /// The songs of a page and those it runs on into, as many as come in `time`.
 fn songs_within(client: &Client, page: &Page, time: std::time::Duration) -> Vec<Item> {
+    songs_growing(client, page, time, |_| {})
+}
+
+/// As `songs_within`, giving `so_far` the songs there are after each part.
+fn songs_growing(client: &Client, page: &Page, time: std::time::Duration, mut so_far: impl FnMut(&[Item])) -> Vec<Item> {
     let began = std::time::Instant::now();
     let mut songs = songs_of(page);
+    so_far(&songs);
     let mut token = page.continuation.clone();
     while let Some(more) = token.take().filter(|_| began.elapsed() < time).and_then(|t| client.more(&t).ok()) {
         songs.extend(songs_of(&more));
+        so_far(&songs);
         token = more.continuation;
     }
     songs
@@ -561,6 +591,17 @@ fn songs_within(client: &Client, page: &Page, time: std::time::Duration) -> Vec<
 #[cfg(test)]
 mod card_tests {
     use super::*;
+
+    /// An artist plays all their top songs, not the five their page shows.
+    /// Run by hand: it goes to YouTube Music.
+    #[test]
+    #[ignore]
+    fn plays_an_artist_past_the_first_five() {
+        let card = Item { browse_id: Some("UCPC0L1d253x-KuMNwa05TpA".into()), ..Item::default() };
+        let songs = card_songs(&Client::new(), &card).expect("songs");
+        println!("{} songs", songs.len());
+        assert!(songs.len() > 100, "{}", songs.len());
+    }
 
     /// A playlist's card plays all its songs, not the queue's first 50. Run
     /// by hand: it goes to YouTube Music.

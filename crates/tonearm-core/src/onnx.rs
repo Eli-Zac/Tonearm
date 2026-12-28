@@ -22,16 +22,38 @@ pub fn ready() -> bool {
     environment().is_some()
 }
 
+/// Starts a model's own threads as far back as the thread that runs it, which
+/// Windows doesn't do by itself.
+#[cfg(windows)]
+struct Behind;
+
+#[cfg(windows)]
+impl ort::environment::ThreadManager for Behind {
+    type Thread = std::thread::JoinHandle<()>;
+
+    fn create(&self, work: impl FnOnce() + Send + 'static) -> ort::Result<Self::Thread> {
+        let thread = std::thread::Builder::new().name("model".into());
+        thread.spawn(|| { crate::karaoke::step_back(); work() }).map_err(ort::Error::wrap)
+    }
+
+    fn join(thread: Self::Thread) -> ort::Result<()> {
+        thread.join().map_err(|_| ort::Error::new("a model's thread panicked"))
+    }
+}
+
 /// A model from its file's bytes, ready to run.
 pub fn session(model: &[u8]) -> Result<Session, ort::Error> {
     // Two threads: it runs in the background while songs play. Without
     // the arena, what a run takes goes back when it ends instead of
     // being kept for the next one. The memory plan stays: runs are a
     // third slower without it.
-    Session::builder(environment().ok_or_else(|| ort::Error::new("no runtime"))?)?
+    let session = Session::builder(environment().ok_or_else(|| ort::Error::new("no runtime"))?)?
         .with_execution_providers([ort::ep::CPU::default().with_arena_allocator(false).build()])?
-        .with_intra_threads(2)?
-        .commit_from_memory(model)
+        .with_intra_threads(2)?;
+    #[cfg(windows)]
+    let session = session.with_thread_manager(Behind)?;
+    let mut session = session;
+    session.commit_from_memory(model)
 }
 
 /// A model run on graphics card `card`, by its number in Windows' list.

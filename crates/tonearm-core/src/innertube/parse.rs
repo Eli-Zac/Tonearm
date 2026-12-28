@@ -901,7 +901,7 @@ pub fn page(v: &Value) -> Page {
             .iter_mut()
             .find(|s| !s.carousel && (s.title == "Songs" || s.title == "Top songs"))
         {
-            songs.title = "Popular".into();
+            songs.title = super::POPULAR.into();
             if songs.more.is_some() {
                 songs.items.truncate(5);
             }

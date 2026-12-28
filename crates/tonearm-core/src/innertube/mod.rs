@@ -513,6 +513,14 @@ pub fn wide_art(item: &Item) -> bool {
     is_video(item)
 }
 
+/// The heading an artist's top songs get on their page.
+pub const POPULAR: &str = "Popular";
+
+/// An artist page's top songs: the first few, with the rest behind its `more`.
+pub fn popular(shelves: &[Shelf]) -> Option<&Shelf> {
+    shelves.iter().find(|s| !s.carousel && s.title == POPULAR)
+}
+
 /// An artist page's latest release: the newest of its albums, singles and
 /// EPs by the year their line gives ("Single • 2025"), and of one year the
 /// first listed, as each shelf lists its newest first. None when no release

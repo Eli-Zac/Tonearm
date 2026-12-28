@@ -763,59 +763,62 @@ fn worker() -> std::sync::MutexGuard<'static, Worker> {
         .get_or_init(|| {
             std::thread::Builder::new()
                 .name("analysis".into())
-                .spawn(move || loop {
-                    let job = {
-                        let mut waiting = worker();
-                        loop {
-                            if let Some(job) = waiting.pending.pop_front() {
-                                waiting.current = Some(job.video_id.clone());
-                                break job;
+                .spawn(move || {
+                    crate::karaoke::step_back();
+                    loop {
+                        let job = {
+                            let mut waiting = worker();
+                            loop {
+                                if let Some(job) = waiting.pending.pop_front() {
+                                    waiting.current = Some(job.video_id.clone());
+                                    break job;
+                                }
+                                waiting = WAKE.wait(waiting).unwrap_or_else(|e| e.into_inner());
                             }
-                            waiting = WAKE.wait(waiting).unwrap_or_else(|e| e.into_inner());
+                        };
+                        let video_id = job.video_id;
+                        // Someone may have done it already: asked ahead of
+                        // its turn (`queue`), or asked now.
+                        if crate::library::has_analysis(&video_id) || crate::analysis_share::fetch_now(&video_id) {
+                            worker().current = None;
+                            emit(Event::Ready(video_id));
+                            continue;
                         }
-                    };
-                    let video_id = job.video_id;
-                    // Someone may have done it already: asked ahead of
-                    // its turn (`queue`), or asked now.
-                    if crate::library::has_analysis(&video_id) || crate::analysis_share::fetch_now(&video_id) {
-                        worker().current = None;
+                        STEP.store(0, std::sync::atomic::Ordering::Relaxed);
+                        emit(Event::Started(video_id.clone()));
+                        let result = match job.audio {
+                            Audio::Bytes(bytes) => analyze_source(Box::new(std::io::Cursor::new(bytes))),
+                            Audio::File(path) => std::fs::File::open(&path)
+                                .map_err(|e| e.to_string())
+                                .and_then(|file| analyze_source(Box::new(file))),
+                        };
+                        let failed = result.is_err();
+                        match result {
+                            Ok(analysis) => {
+                                crate::library::save_analysis(&video_id, &analysis);
+                                crate::analysis_share::upload(&video_id, &analysis);
+                            }
+                            Err(message) => eprintln!("analysis of {video_id}: {message}"),
+                        }
+                        // Not current any more before the app hears of it, so
+                        // it finds the song done.
+                        let idle = {
+                            let mut done = worker();
+                            done.current = None;
+                            if failed {
+                                done.failed.insert(video_id.clone());
+                            }
+                            done.pending.is_empty()
+                        };
+                        // Nothing more to do for now: give back the model's memory.
+                        #[cfg(feature = "beat-model")]
+                        if idle {
+                            crate::beat_model::release();
+                        }
+                        #[cfg(not(feature = "beat-model"))]
+                        let _ = idle;
                         emit(Event::Ready(video_id));
-                        continue;
                     }
-                    STEP.store(0, std::sync::atomic::Ordering::Relaxed);
-                    emit(Event::Started(video_id.clone()));
-                    let result = match job.audio {
-                        Audio::Bytes(bytes) => analyze_source(Box::new(std::io::Cursor::new(bytes))),
-                        Audio::File(path) => std::fs::File::open(&path)
-                            .map_err(|e| e.to_string())
-                            .and_then(|file| analyze_source(Box::new(file))),
-                    };
-                    let failed = result.is_err();
-                    match result {
-                        Ok(analysis) => {
-                            crate::library::save_analysis(&video_id, &analysis);
-                            crate::analysis_share::upload(&video_id, &analysis);
-                        }
-                        Err(message) => eprintln!("analysis of {video_id}: {message}"),
-                    }
-                    // Not current any more before the app hears of it, so
-                    // it finds the song done.
-                    let idle = {
-                        let mut done = worker();
-                        done.current = None;
-                        if failed {
-                            done.failed.insert(video_id.clone());
-                        }
-                        done.pending.is_empty()
-                    };
-                    // Nothing more to do for now: give back the model's memory.
-                    #[cfg(feature = "beat-model")]
-                    if idle {
-                        crate::beat_model::release();
-                    }
-                    #[cfg(not(feature = "beat-model"))]
-                    let _ = idle;
-                    emit(Event::Ready(video_id));
                 })
                 .expect("cannot start the analysis thread");
             Mutex::new(Worker {

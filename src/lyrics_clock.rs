@@ -4,10 +4,9 @@
 //! towards each reading. It moves the window 60 times a second while words are
 //! being sung, and hardly at all the rest of the time.
 
+use crate::steps::Mover;
 use crate::App;
-use slint::{Timer, TimerMode};
 use std::cell::Cell;
-use std::rc::Rc;
 use std::time::{Duration, Instant};
 use tonearm_core::lyrics::{Line, Syllable};
 
@@ -29,7 +28,6 @@ pub(crate) struct LyricsClock {
     /// The time last shown, and whether the main window's lyrics show it.
     shown: Cell<i32>,
     in_main: Cell<bool>,
-    timer: Timer,
 }
 
 impl Default for LyricsClock {
@@ -40,7 +38,6 @@ impl Default for LyricsClock {
             moved: Cell::new(now),
             shown: Cell::new(0),
             in_main: Cell::new(false),
-            timer: Timer::default(),
         }
     }
 }
@@ -59,10 +56,6 @@ impl LyricsClock {
         let (at, since) = self.at.get();
         at + since.elapsed().as_secs_f64().min(0.2) * 1000.0
     }
-
-    pub(crate) fn stop(&self) {
-        self.timer.stop();
-    }
 }
 
 impl App {
@@ -70,26 +63,19 @@ impl App {
     /// otherwise the window is only touched when something follows the time
     /// (`due`) and now and then. The mini player shows it too, and alone
     /// while the main window's lyrics aren't seen (`in_main`).
-    pub(crate) fn show_lyrics_time(self: &Rc<Self>, now: i32, singing: bool, due: bool, in_main: bool) {
+    pub(crate) fn show_lyrics_time(&self, now: i32, singing: bool, due: bool, in_main: bool) {
         let clock = &self.lyrics_clock;
         clock.in_main.set(in_main);
-        if singing {
-            if !clock.timer.running() {
-                let weak = Rc::downgrade(self);
-                clock.timer.start(TimerMode::Repeated, STEP, move || {
-                    if let Some(app) = weak.upgrade() {
-                        app.set_lyrics_time(app.lyrics_clock.now() as i32);
-                    }
-                });
-            }
-        } else {
-            clock.timer.stop();
-        }
+        self.steps.pace(Mover::Words, singing.then_some(STEP));
         let back = now < clock.shown.get();
         if due || (!singing && (back || clock.moved.get().elapsed() >= IDLE)) {
             clock.moved.set(Instant::now());
             self.set_lyrics_time(now);
         }
+    }
+
+    pub(crate) fn words_step(&self) {
+        self.set_lyrics_time(self.lyrics_clock.now() as i32);
     }
 
     fn set_lyrics_time(&self, now: i32) {

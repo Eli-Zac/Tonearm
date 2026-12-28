@@ -46,6 +46,7 @@ mod mix_share;
 #[cfg(windows)]
 mod shell;
 mod stealth;
+mod steps;
 mod studio;
 #[cfg(any(windows, target_os = "macos"))]
 mod sign_in;
@@ -101,6 +102,7 @@ pub use tonearm_ui::*;
 
 use innertube::model::{Header, Item, Kind, Layout, Page, PageKind, Trend};
 use innertube::Client;
+use steps::Mover;
 use slint::{ComponentHandle, FilterModel, Image, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -594,6 +596,12 @@ struct PageState {
     mix_busy: bool,
     /// Play was pressed before that order was ready: starts once it is.
     play_sorted: bool,
+    /// An artist's top songs, all that have come of them: the page shows
+    /// the first few. `None` while the first of them are on their way.
+    top_songs: Option<Vec<Item>>,
+    /// The song (its place in `items`) or, as `None`, the page asked to
+    /// play before they came: starts once they do.
+    play_top: Option<Option<usize>>,
     /// A sort was just picked, for the queue to follow (`sort_picked`).
     queue_follows: bool,
     /// What the search in the page looks for, lowercase; empty for all.
@@ -1102,12 +1110,7 @@ struct App {
     /// Video ids whose loudness is being looked up.
     loudness_asked: RefCell<HashSet<String>>,
     sleep: Cell<sleep::Timer>,
-    timer: Timer,
-    fast: Cell<bool>,
-    /// Moves the playing bars while a song plays and the window is seen.
-    beat_timer: Timer,
-    /// Waves the expanded view's background while it is open.
-    wave_timer: Timer,
+    steps: steps::Steps,
     /// The still cover's blur that the background waves from.
     backdrop_base: RefCell<Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>>>,
     /// The mini player, while it is open.
@@ -1122,6 +1125,8 @@ struct App {
     /// another was asked for meanwhile.
     flow_busy: Cell<bool>,
     flow_again: Cell<bool>,
+    /// One made, waiting for the next step to show in.
+    flow_ready: RefCell<Option<flow::Frame>>,
     /// Where the playing video's chapters start, in ms, for marking the one
     /// playing. Empty for a song or a video with none.
     chapter_starts: RefCell<Vec<u64>>,
@@ -3540,6 +3545,10 @@ impl App {
         let latest = (first && kind == Some(PageKind::Artist))
             .then(|| innertube::latest_release(&new.shelves).map(|(item, year)| (item.browse_id.clone().unwrap_or_default(), year)))
             .flatten();
+        let popular = (first && kind == Some(PageKind::Artist)).then(|| innertube::popular(&new.shelves).cloned()).flatten();
+        if let Some(popular) = popular {
+            self.find_top_songs(popular, generation);
+        }
         // A page that is one row of cards, as "Show all" opens: the cards
         // wrap onto as many lines as they need instead of scrolling sideways.
         let wrap = first && new.shelves.len() == 1;
@@ -3596,7 +3605,7 @@ impl App {
             }
             // The artist's top songs are numbered like a chart.
             let style = match kind {
-                Some(PageKind::Artist) if shelf.title == "Popular" => 2,
+                Some(PageKind::Artist) if shelf.title == innertube::POPULAR => 2,
                 Some(PageKind::Artist) => 0,
                 // Explore's chart, listed by `chart_top_songs`.
                 None if tonearm_core::explore::is_chart(&shelf) => 2,
@@ -4151,6 +4160,57 @@ impl App {
         songs.into_iter().map(|(_, id, item)| (id, item)).collect()
     }
 
+    /// Asks for the whole of an artist's top songs as their page opens, so
+    /// that playing one of the few shown, or the artist, plays them all.
+    fn find_top_songs(self: &Rc<Self>, popular: innertube::model::Shelf, generation: u64) {
+        let client = self.client.clone();
+        self.api.run(move || {
+            let show = move |songs: Vec<Item>| on_ui(move |app| app.top_songs_found(songs, generation));
+            show(tonearm_core::menu::top_songs(&client, &popular, |so_far| show(so_far.to_vec())));
+        });
+    }
+
+    fn top_songs_found(self: &Rc<Self>, songs: Vec<Item>, generation: u64) {
+        let asked = {
+            let mut page = self.page.borrow_mut();
+            if page.generation != generation {
+                return;
+            }
+            page.top_songs = Some(songs);
+            page.play_top.take()
+        };
+        // Unless something else was played since, or it took too long.
+        if self.ui.global::<Now>().get_starting() != self.page_key().as_str() {
+            return;
+        }
+        match asked {
+            Some(Some(id)) => self.activate(id),
+            Some(None) => self.play_page(false),
+            None => {}
+        }
+    }
+
+    /// The songs that play from the page open, and the place among them of
+    /// its item `id`: those listed on it or, of an artist, all their top
+    /// songs. `None` while those are on their way: it plays once they come.
+    fn songs_to_play(self: &Rc<Self>, id: Option<usize>) -> Option<(Vec<Item>, usize)> {
+        let listed = self.page_songs();
+        let index = id.and_then(|id| listed.iter().position(|(i, _)| *i == id)).unwrap_or(0);
+        let listed: Vec<Item> = listed.into_iter().map(|(_, item)| item).collect();
+        let mut page = self.page.borrow_mut();
+        if listed.is_empty() || page.header.as_ref().is_none_or(|h| h.kind != PageKind::Artist) {
+            return Some((listed, index));
+        }
+        let Some(all) = &page.top_songs else {
+            page.play_top = Some(id);
+            drop(page);
+            self.set_starting(&self.page_key());
+            return None;
+        };
+        let place = id.and_then(|_| all.iter().position(|i| i.video_id == listed[index].video_id));
+        Some((all.clone(), place.unwrap_or(0)))
+    }
+
     fn activate(self: &Rc<Self>, id: usize) {
         let (item, radio) = {
             let page = self.page.borrow();
@@ -4167,10 +4227,8 @@ impl App {
             return;
         }
         if item.video_id.is_some() && !radio {
-            let songs = self.page_songs();
-            let index = songs.iter().position(|(i, _)| *i == id).unwrap_or(0);
-            let from = self.playing_from_here();
-            self.set_queue_from(songs.into_iter().map(|(_, item)| item).collect(), index, from);
+            let Some((songs, index)) = self.songs_to_play(Some(id)) else { return };
+            self.set_queue_from(songs, index, self.playing_from_here());
         } else if item.video_id.is_some() {
             // A song's radio: from the page or search it is on, or, on Home
             // and the like, the song's own.
@@ -4698,13 +4756,8 @@ impl App {
             self.set_starting(&self.page_key());
             return;
         }
-        let songs: Vec<Item> = self
-            .page_songs()
-            .into_iter()
-            .map(|(_, item)| item)
-            .collect();
-        // An artist page lists only five songs. Its own shuffle draws from
-        // all of them, so shuffling, or playing with no list, uses that.
+        // An artist's own shuffle draws from more than their top songs, so
+        // shuffling, or playing with no list, uses that.
         let artist_shuffle = self
             .page
             .borrow()
@@ -4712,11 +4765,12 @@ impl App {
             .as_ref()
             .filter(|h| h.kind == PageKind::Artist)
             .and_then(|h| h.shuffle.clone());
-        if let Some(endpoint) = artist_shuffle.filter(|_| shuffle || songs.is_empty()) {
+        if let Some(endpoint) = artist_shuffle.filter(|_| shuffle || self.page_songs().is_empty()) {
             self.set_starting(&self.page_key());
             self.play_endpoint(endpoint, self.playing_from_here());
             return;
         }
+        let Some((songs, _)) = self.songs_to_play(None) else { return };
         if songs.is_empty() {
             return;
         }
@@ -7757,7 +7811,7 @@ impl App {
                 // background moves to show it. Mid fade, they fade from the
                 // mix on show: only swapping these in made the colours jump.
                 let mut old = self.backdrop_old.borrow_mut();
-                *old = last.filter(|_| self.wave_timer.running()).map(|last| {
+                *old = last.filter(|_| self.steps.moves(Mover::Background)).map(|last| {
                     let from = match old.as_ref().and_then(|(from, at)| Some((from, faded(*at)?))) {
                         Some((from, k)) => blur::mix(from, &last, k),
                         None => last,
@@ -7830,15 +7884,31 @@ impl App {
             canvas: (size.width, size.height),
             fades: cover_fade::places(&self.ui),
         };
-        flow::make(job, |frame| on_ui(move |app| app.show_flow(frame)));
+        flow::make(job, |frame| on_ui(move |app| app.flow_made(frame)));
     }
 
-    /// Shows a frame of the flow, now made.
-    fn show_flow(&self, frame: flow::Frame) {
+    /// A frame of the flow is made: shown in the next step, with whatever
+    /// else moves in it, or at once when that is a while off.
+    fn flow_made(&self, frame: flow::Frame) {
         self.flow_busy.set(false);
         if self.flow_again.take() {
             self.show_backdrop();
         }
+        if self.steps.step().is_some_and(|step| step <= FAST_TICK) {
+            *self.flow_ready.borrow_mut() = Some(frame);
+        } else {
+            self.show_flow(frame);
+        }
+    }
+
+    pub(crate) fn show_flow_ready(&self) {
+        let ready = self.flow_ready.borrow_mut().take();
+        if let Some(frame) = ready {
+            self.show_flow(frame);
+        }
+    }
+
+    fn show_flow(&self, frame: flow::Frame) {
         // The cover went, or Mesh was chosen, while it was made.
         if self.backdrop_base.borrow().is_none() || self.ui.get_backdrop_style() == 1 {
             return;
@@ -7852,10 +7922,7 @@ impl App {
     /// frames made here, as moving big images in the window costs far
     /// more: about 15 a second, or 30 while Now playing is expanded and the
     /// wash fills the page. None while the window is out of sight.
-    fn wave(self: &Rc<Self>) {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        // The interval the timer runs at now, in ms (0 while stopped).
-        static RUNNING_MS: AtomicU64 = AtomicU64::new(0);
+    fn wave(&self) {
         let shown = !self.hidden.get() && !self.out_of_sight.get();
         // Best performance (Settings > Appearance > Performance mode)
         // flows only the expanded view's wash, as before the panel had one.
@@ -7870,41 +7937,35 @@ impl App {
             (true, false) if best_quality => 66,
             (true, false) => 0,
         };
-        if ms == RUNNING_MS.load(Ordering::Relaxed) && (ms == 0) != self.wave_timer.running() {
-            return;
-        }
-        RUNNING_MS.store(ms, Ordering::Relaxed);
         if ms == 0 {
             FLOW_CLOCK.with(|clock| clock.borrow_mut().hold());
-            self.wave_timer.stop();
-            return;
         }
-        let weak = Rc::downgrade(self);
-        self.wave_timer.start(TimerMode::Repeated, Duration::from_millis(ms), move || {
-            let Some(app) = weak.upgrade() else { return };
-            thread_local! {
-                // Whether Now playing was expanded at the last tick, and
-                // when that last changed.
-                static EXPANDED: Cell<(bool, Option<Instant>)> = const { Cell::new((false, None)) };
-            }
-            // Held still while Now playing expands or comes back (320 ms in
-            // app.slint): it drifts a few pixels a second, so the pause
-            // can't be seen, and every frame of the move redraws the
-            // window, which is slow on battery without this work too.
-            let expanded = app.ui.get_np_expanded();
-            let (was, since) = EXPANDED.get();
-            let since = if expanded != was { Some(Instant::now()) } else { since };
-            EXPANDED.set((expanded, since));
-            // The same for the panel sliding and the editor growing.
-            let held = since.is_some_and(|at| at.elapsed() < Duration::from_millis(340)) || app.ui.get_animating();
-            FLOW_CLOCK.with(|clock| {
-                let mut clock = clock.borrow_mut();
-                if held { clock.hold() } else { clock.tick(Instant::now()) }
-            });
-            if !held {
-                ui_timing::time("backdrop", || app.show_backdrop());
-            }
+        self.steps.pace(Mover::Background, (ms > 0).then(|| Duration::from_millis(ms)));
+    }
+
+    pub(crate) fn wave_step(&self) {
+        thread_local! {
+            // Whether Now playing was expanded at the last step, and
+            // when that last changed.
+            static EXPANDED: Cell<(bool, Option<Instant>)> = const { Cell::new((false, None)) };
+        }
+        // Held still while Now playing expands or comes back (320 ms in
+        // app.slint): it drifts a few pixels a second, so the pause
+        // can't be seen, and every frame of the move redraws the
+        // window, which is slow on battery without this work too.
+        let expanded = self.ui.get_np_expanded();
+        let (was, since) = EXPANDED.get();
+        let since = if expanded != was { Some(Instant::now()) } else { since };
+        EXPANDED.set((expanded, since));
+        // The same for the panel sliding and the editor growing.
+        let held = since.is_some_and(|at| at.elapsed() < Duration::from_millis(340)) || self.ui.get_animating();
+        FLOW_CLOCK.with(|clock| {
+            let mut clock = clock.borrow_mut();
+            if held { clock.hold() } else { clock.tick(Instant::now()) }
         });
+        if !held {
+            ui_timing::time("backdrop", || self.show_backdrop());
+        }
     }
 
     #[cfg(windows)]
@@ -8058,7 +8119,7 @@ impl App {
         // song's come in, as the phone's do.
         // One skipped while something fades starts the fade's wait again.
         if self.ui.get_lyrics_state() >= 2 || self.ui.get_lyrics_leaving() {
-            self.lyrics_clock.stop();
+            self.steps.pace(Mover::Words, None);
             self.lyrics_leave(generation);
         } else {
             self.clear_lyrics();
@@ -8693,7 +8754,7 @@ impl App {
             let due = !heard_playing || gap >= 0.0 || moved;
             self.show_lyrics_time(now, singing, due, in_main);
         } else {
-            self.lyrics_clock.stop();
+            self.steps.pace(Mover::Words, None);
         }
 
         // The full screen cover's pulse, half a tick ahead so a hit never
@@ -8772,10 +8833,7 @@ impl App {
             || self.ui.get_mix_previewing()
             || self.ui.get_mix_loading()
             || self.play_status.borrow().counting;
-        if fast != self.fast.replace(fast) {
-            self.timer
-                .set_interval(if fast { FAST_TICK } else { SLOW_TICK });
-        }
+        self.steps.pace(Mover::Tick, Some(if fast { FAST_TICK } else { SLOW_TICK }));
     }
 
     /// Moves the main window's lyrics on to `now`. Whether the line changed.
@@ -8815,24 +8873,15 @@ impl App {
         ui.get_lyrics_line() != line_before
     }
 
-    /// Starts or stops the playing bars' clock.
-    fn beat(self: &Rc<Self>, on: bool) {
-        if on == self.beat_timer.running() {
-            return;
-        }
-        if !on {
-            self.beat_timer.stop();
-            return;
-        }
-        let weak = Rc::downgrade(self);
-        let start = Instant::now();
-        self.beat_timer.start(TimerMode::Repeated, BEAT_TICK, move || {
-            if let Some(app) = weak.upgrade() {
-                // Wraps after an hour, which shows as one skipped step.
-                let ms = (start.elapsed().as_millis() % 3_600_000) as i32;
-                app.ui.global::<Now>().set_beat(ms);
-            }
-        });
+    /// Starts or stops the playing bars.
+    fn beat(&self, on: bool) {
+        self.steps.pace(Mover::Bars, on.then_some(BEAT_TICK));
+    }
+
+    pub(crate) fn bars_step(&self) {
+        static START: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
+        // Wraps after an hour, which shows as one skipped step.
+        self.ui.global::<Now>().set_beat((START.elapsed().as_millis() % 3_600_000) as i32);
     }
 
     /// What closing the window does: hide it in the tray, or quit.
@@ -11329,16 +11378,14 @@ translate: Cell::new(load_translate()),
         loudness: RefCell::new(HashMap::new()),
         loudness_asked: RefCell::new(HashSet::new()),
         sleep: Cell::default(),
-        timer: Timer::default(),
-        fast: Cell::new(false),
-        beat_timer: Timer::default(),
-        wave_timer: Timer::default(),
+        steps: steps::Steps::default(),
         backdrop_base: RefCell::new(None),
         mini: RefCell::new(None),
         backdrop_old: RefCell::new(None),
         marks: RefCell::default(),
         flow_busy: Cell::new(false),
         flow_again: Cell::new(false),
+        flow_ready: RefCell::new(None),
         chapter_starts: RefCell::new(Vec::new()),
         close_to_tray: Cell::new(load_close_to_tray()),
         assistants: RefCell::default(),
@@ -11892,13 +11939,7 @@ translate: Cell::new(load_translate()),
     app.ui.set_sync_rows(ModelRc::from(app.sync_rows.clone()));
     app.show_recent_searches();
 
-    let weak = Rc::downgrade(&app);
-    app.timer.start(TimerMode::Repeated, SLOW_TICK, move || {
-        if let Some(app) = weak.upgrade() {
-            ui_timing::event_over();
-            ui_timing::time("tick", || app.tick());
-        }
-    });
+    app.steps.begin(Rc::downgrade(&app), SLOW_TICK);
 
     online::watch(|online| on_ui(move |app| app.online_changed(online)));
     app.open(Route::Home, true);

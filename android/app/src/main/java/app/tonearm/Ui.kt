@@ -540,8 +540,8 @@ private fun PlaylistSongRow(
             .padding(start = 16.dp, top = 7.dp, bottom = 7.dp),
         current = playing,
         lineStart = {
-            item.videoId?.let { InlineDownloadMark(it) }
             ItemMarks(item)
+            item.videoId?.let { InlineDownloadMark(it) }
         },
     ) {
         if (item.addedBy.isNotEmpty()) {
@@ -685,9 +685,9 @@ private fun InlineDownloadMark(videoId: String) {
     val (saved, busy) = downloadOf(videoId)
     when {
         saved -> Box(Modifier.padding(end = 6.dp)) {
-            Icon(Icons.download, role = IconRole.Mark, filled = true, tone = IconTone.On)
+            Icon(Icons.download, role = IconRole.Small, filled = true, tone = IconTone.On)
         }
-        busy != null -> Box(Modifier.padding(end = 6.dp)) { DownloadRing(busy, IconRole.Mark) }
+        busy != null -> Box(Modifier.padding(end = 6.dp)) { DownloadRing(busy, IconRole.Small) }
     }
 }
 
