@@ -1154,6 +1154,9 @@ impl Tonearm {
             pinned: self.is_pinned(item.clone()),
             own: place.own,
             on_page: place.on_page,
+            play_beside: place.on_page || place.on_card,
+            // An artist's page has no shuffle button of its own.
+            shuffle_beside: place.on_page && item.kind != ItemKind::Artist,
             sound_sync: place.sound_sync,
         };
         menu::menu(&item, &context)

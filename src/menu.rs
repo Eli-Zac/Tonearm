@@ -360,7 +360,8 @@ impl App {
         match source {
             PAGE_ITEM => {
                 if let Some(item) = self.item_at(source, id) {
-                    self.item_lines(&mut lines, &item, false, None);
+                    let card = matches!(self.page.borrow().places.get(id), Some(crate::Place::Card(..)));
+                    self.item_lines(&mut lines, &item, false, None, card);
                     // A song on the user's own playlist can come out of it.
                     let own = self
                         .page
@@ -380,7 +381,7 @@ impl App {
             QUEUE_ITEM | PLAYING => {
                 let playing = source == PLAYING || id == self.player.borrow().queue.index();
                 if let Some(item) = self.item_at(source, id) {
-                    self.item_lines(&mut lines, &item, playing, (source == QUEUE_ITEM).then_some(id));
+                    self.item_lines(&mut lines, &item, playing, (source == QUEUE_ITEM).then_some(id), false);
                 }
             }
             PAGE => self.page_lines(&mut lines),
@@ -388,7 +389,7 @@ impl App {
             // its card, ending with Unpin.
             QUICK_ACCESS => {
                 if let Some(item) = self.item_at(source, id) {
-                    self.item_lines(&mut lines, &item, false, None);
+                    self.item_lines(&mut lines, &item, false, None, true);
                 } else if let Some(crate::Shown::Folder(name)) = self.pinned_row(id) {
                     // A folder: Rename and Delete only.
                     let (edit, trash) = (lines.icons.get_edit(), lines.icons.get_trash());
@@ -404,7 +405,7 @@ impl App {
             // Typed and recent searches are only text, and offer nothing.
             SUGGESTION | LISTENING | PLAYED | HOME_TILE => {
                 if let Some(item) = self.item_at(source, id) {
-                    self.item_lines(&mut lines, &item, false, None);
+                    self.item_lines(&mut lines, &item, false, None, matches!(source, PLAYED | HOME_TILE));
                 }
             }
             SORT => self.sort_lines(&mut lines),
@@ -415,8 +416,9 @@ impl App {
     }
 
     /// The menu both apps offer, from the core, then the desktop's own
-    /// lines. `queued` is the item's place in the queue, when opened there.
-    fn item_lines(self: &Rc<Self>, lines: &mut Lines, item: &Item, playing: bool, queued: Option<usize>) {
+    /// lines. `queued` is the item's place in the queue, when opened there;
+    /// `play_beside`, it shows a play button of its own under the mouse.
+    fn item_lines(self: &Rc<Self>, lines: &mut Lines, item: &Item, playing: bool, queued: Option<usize>, play_beside: bool) {
         let mut item = item.clone();
         let mut followed = self.on_library_page();
         LOOKED.with_borrow(|looked| {
@@ -442,6 +444,8 @@ impl App {
             pinned: self.quick_access.borrow().contains(item),
             own: self.is_own(item),
             on_page: false,
+            play_beside,
+            shuffle_beside: false,
             sound_sync: false,
         };
         self.core_lines(lines, item, &context, queued);
@@ -646,7 +650,15 @@ impl App {
         core_menu::is_collection(&item).then_some(item)
     }
 
-    /// The menu of the page itself, from its hero.
+    /// Whether the page's own menu has anything in it, so its dots show.
+    pub(crate) fn page_has_menu(self: &Rc<Self>) -> bool {
+        let mut lines = Lines::new(self.ui.global::<Icons>());
+        self.page_lines(&mut lines);
+        !lines.buttons.is_empty() || !lines.entries.is_empty()
+    }
+
+    /// The menu of the page itself, from its hero, whose buttons it leaves
+    /// out.
     fn page_lines(self: &Rc<Self>, lines: &mut Lines) {
         let header = self.page.borrow().header.clone();
         let Some(header) = header else { return };
@@ -664,7 +676,10 @@ impl App {
         if let Some(mut item) = item.clone().filter(|item| item.kind == Kind::Artist || is_collection(item)) {
             item.library = header.playlist_id.clone().zip(header.liked);
             item.artists = header.byline_browse_id.clone().map(|id| (header.byline.clone(), Some(id))).into_iter().collect();
+            let hero = self.ui.get_header();
             let context = core_menu::Context {
+                play_beside: hero.can_play,
+                shuffle_beside: hero.can_shuffle && self.ui.get_hero_fit() >= 1,
                 signed_in: self.client.signed_in(),
                 followed: header.subscribed == Some(true),
                 downloads: true,
@@ -679,10 +694,7 @@ impl App {
             return;
         }
         let icons = &lines.icons;
-        let (play, share, artist) = (icons.get_play(), icons.get_share(), icons.get_artist());
-        if !songs.is_empty() {
-            lines.button("Play", play, Action::PlayPage(false));
-        }
+        let (share, artist) = (icons.get_share(), icons.get_artist());
         if let Some(link) = core_menu::playlist_link(&open) {
             lines.button("Share", share, Action::Share(link));
         }

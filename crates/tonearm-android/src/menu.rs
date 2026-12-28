@@ -11,6 +11,8 @@ pub struct MenuPlace {
     pub followed: bool,
     /// On the item's own page.
     pub on_page: bool,
+    /// On a card, which has a play button of its own.
+    pub on_card: bool,
     /// The playlist is the user's own.
     pub own: bool,
     /// On a song up next in the queue.

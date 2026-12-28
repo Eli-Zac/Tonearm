@@ -1001,6 +1001,10 @@ struct App {
     quick_access: RefCell<quick_access::QuickAccess>,
     /// Home as it loads, section by section.
     home_parts: RefCell<home_parts::State>,
+    /// When the page's stand-ins were put up, and the time its own rows have
+    /// to fade in (`App::arrive`).
+    stood_in: Cell<Option<Instant>>,
+    arriving: slint::Timer,
     home_top: RefCell<home_top::State>,
     /// A mood chip was just picked: the page it opens keeps the scroll.
     chip_picked: Cell<bool>,
@@ -2153,7 +2157,7 @@ impl App {
             Route::Explore => ("Explore".into(), false),
             Route::Library => ("Library".into(), false),
             Route::Browse { id, .. } if id != "FEmusic_home" && id != syncing::ALL && detail::guess_kind(&route) == 0 => {
-                (bones::TITLE.into(), true)
+                (tonearm_core::bones::TITLE.into(), true)
             }
             _ => (String::new(), false),
         };
@@ -3570,6 +3574,9 @@ impl App {
         let by_section = !self.page.borrow().sections.is_empty();
         let stood_in = !by_section && bones::clear(&rows);
         let first = rows.row_count() == 0 || stood_in;
+        if stood_in {
+            self.arrive();
+        }
         // A chart's numbers carry up and down marks, in a wider column.
         if first {
             self.ui.set_list_plays(false);
@@ -3688,6 +3695,8 @@ impl App {
             // Episodes of a podcast make no sense shuffled.
             let podcast = kind == Some(PageKind::Podcast);
             data.can_shuffle = (playable && !podcast) || artist_shuffle;
+            self.ui.set_header(data.clone());
+            data.has_menu = self.page_has_menu();
             self.ui.set_header(data);
             self.show_download_header();
         }
@@ -11387,6 +11396,8 @@ fn main() -> Result<(), slint::PlatformError> {
         quick_access: RefCell::new(quick_access::QuickAccess::load()),
         pinned_rows: RefCell::default(),
         home_parts: RefCell::default(),
+        stood_in: Cell::default(),
+        arriving: slint::Timer::default(),
         home_top: RefCell::default(),
         chip_picked: Cell::new(false),
         profile: RefCell::default(),

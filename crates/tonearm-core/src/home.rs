@@ -2,6 +2,7 @@
 //! off, mixes made for you, what you played lately and new music from the
 //! artists you follow, then YouTube Music's own shelves.
 
+use crate::bones;
 use crate::history::{self, History};
 use crate::innertube::model::{Header, Item, Kind, Layout, Page, Shelf};
 use crate::innertube::Client;
@@ -375,6 +376,28 @@ impl Builder {
         Some(rest.filter(|s| !s.items.is_empty()).collect())
     }
 
+    /// The page's shelves as far as they are here, each with whether it only
+    /// stands in for one still coming (`bones`). One that likely has nothing
+    /// in it is left out until it is known.
+    pub fn so_far(&self, signed_in: bool, taste: &History) -> Vec<(Shelf, bool)> {
+        let blank = |layout| (bones::shelf(bones::TITLE, Some(layout), 12), true);
+        let sections = Section::ALL.into_iter().filter_map(|section| match &self.settled[section as usize] {
+            Some(shelf) => shelf.clone().map(|shelf| (shelf, false)),
+            None if !section.likely(signed_in, taste) => None,
+            None if section == Section::TonearmMixes => {
+                let mut shelf = crate::dj::shelf(&[])?;
+                shelf.items.extend((0..12).map(bones::item));
+                Some((shelf, true))
+            }
+            None => Some(blank(section.layout())),
+        });
+        let rest = match self.rest() {
+            Some(rest) => rest.into_iter().map(|shelf| (shelf, false)).collect(),
+            None => vec![blank(Layout::Cards), blank(Layout::Cards)],
+        };
+        sections.chain(rest).collect()
+    }
+
     /// The whole page, once `done`.
     pub fn page(&self) -> Result<Page, String> {
         let home = self.home.clone().unwrap_or_else(|| Err("Home didn't load".into()))?;
@@ -528,6 +551,9 @@ mod tests {
         all.shelves.push(of("Your daily discover", vec![song("d")]));
         assert_eq!(home.take(Part::Home(Ok(all), true), &mut taste), [Section::ListenAgain, Section::MadeForYou]);
         assert!(!home.done());
+        let so_far = home.so_far(true, &taste);
+        let waited_for: Vec<&str> = so_far.iter().map(|(shelf, blank)| if *blank { "" } else { shelf.title.as_str() }).collect();
+        assert_eq!(waited_for, ["", "Song mixes", "", "Made for you", "Recently played", "Quick picks"]);
         assert_eq!(home.take(Part::Unnamed(Vec::new()), &mut taste), [Section::JumpBackIn]);
         assert_eq!(home.take(Part::Radios(HashMap::new()), &mut taste), [Section::Discover]);
         home.dj = Some(Vec::new());

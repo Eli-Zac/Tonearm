@@ -4,80 +4,30 @@
 //! words take. So it can't come to look unlike the page.
 
 use super::*;
-use tonearm_core::explore;
+use tonearm_core::bones::{page, shelf, Of};
 
-/// The page title's stand-in, for a page whose name isn't known yet.
-pub(crate) const TITLE: &str = "Some page's title";
-
-/// A made up song or card, its words as long as such words are.
-pub(crate) fn item(seed: usize) -> Item {
-    const TITLES: [&str; 5] =
-        ["A song with quite a long name", "A shorter song", "Something in between", "One song", "Its name is this"];
-    const LINES: [&str; 3] = ["Some artist", "Two artists & somebody", "Artist"];
-    Item {
-        kind: Kind::Playlist,
-        title: TITLES[seed * 3 % TITLES.len()].into(),
-        subtitle: LINES[seed % LINES.len()].into(),
-        duration: "3:21".into(),
-        ..Item::default()
-    }
-}
-
-/// A made up shelf of `count` in this layout, or a list of songs.
-pub(crate) fn shelf(title: &str, layout: Option<Layout>, count: usize) -> Shelf {
-    Shelf {
-        title: title.into(),
-        carousel: layout.is_some(),
-        layout: layout.unwrap_or_default(),
-        items: (0..count).map(item).collect(),
-        more: None,
-    }
-}
-
-fn kind_of(guess: i32) -> Option<PageKind> {
+/// What a page of the kind guessed from its link is made of.
+fn kind_of(guess: i32) -> Option<Of> {
     Some(match guess {
-        1 => PageKind::Artist,
-        2 => PageKind::Album,
-        3 => PageKind::Playlist,
-        5 => PageKind::Podcast,
+        1 => Of::Artist,
+        2 => Of::Album,
+        3 => Of::Playlist,
+        5 => Of::Podcast,
         _ => return None,
     })
 }
 
 /// The hero of a page on its way, of the kind its link says.
 pub(crate) fn header(route: &Route, guess: i32, signed_in: bool) -> PageHeader {
-    let Some(kind) = kind_of(guess) else { return PageHeader::default() };
-    let liked = matches!(kind, PageKind::Album | PageKind::Playlist).then_some(false);
-    let made_up = Header {
-        kind,
-        label: "Playlist".into(),
-        title: "Some page's title".into(),
-        meta: "What there is on the page".into(),
-        banner: kind == PageKind::Artist,
-        liked,
-        playlist_id: liked.map(|_| String::new()),
-        ..Header::default()
-    };
+    let Some(made_up) = kind_of(guess).and_then(|of| page(of).header) else { return PageHeader::default() };
     PageHeader {
         bones: true,
         can_play: true,
-        can_shuffle: kind != PageKind::Podcast,
-        has_list: liked.is_some(),
+        can_shuffle: made_up.kind != PageKind::Podcast,
+        has_list: made_up.liked.is_some(),
         slim: matches!(route, Route::Browse { id, .. } if id.starts_with(liked_by::PREFIX)),
         ..detail::header_data(&made_up, signed_in)
     }
-}
-
-/// A made up list of songs: `plays` and `albums`, those columns filled.
-fn songs(title: &str, count: usize, plays: bool, albums: bool) -> Shelf {
-    let mut list = shelf(title, None, count);
-    for song in &mut list.items {
-        if plays {
-            song.subtitle += " \u{2022} 12M plays";
-        }
-        song.album = albums.then(|| ("Some album".to_string(), String::new()));
-    }
-    list
 }
 
 /// Marks rows as stand-ins: no pictures, and nothing to play or open.
@@ -116,6 +66,23 @@ pub(crate) fn clear(rows: &VecModel<RowData>) -> bool {
 }
 
 impl App {
+    /// The page's own rows are about to take over from their stand-ins:
+    /// they fade in, but on a page that was there at once.
+    pub(crate) fn arrive(&self) {
+        const SEEN: Duration = Duration::from_millis(50);
+        if self.stood_in.get().is_none_or(|since| since.elapsed() < SEEN) {
+            return;
+        }
+        self.ui.global::<Arriving>().set_now(true);
+        // Long enough for the rows to be made, in the next frame or two.
+        let ui = self.ui.as_weak();
+        self.arriving.start(slint::TimerMode::SingleShot, Duration::from_millis(150), move || {
+            if let Some(ui) = ui.upgrade() {
+                ui.global::<Arriving>().set_now(false);
+            }
+        });
+    }
+
     /// A shelf's stand-in rows, on a page of this kind.
     pub(crate) fn blank_shelf(self: &Rc<Self>, shelf: Shelf, kind: Option<PageKind>) -> Vec<RowData> {
         // On an album its artist is named once, in the hero.
@@ -129,12 +96,11 @@ impl App {
     /// Fills the page just opened with what stands in for it. On Home its
     /// top, and any chips held up, are there already.
     pub(crate) fn stand_in_rows(self: &Rc<Self>, route: &Route, guess: i32) {
+        self.stood_in.set(Some(Instant::now()));
         let rows = self.page.borrow().rows.clone();
-        let kind = kind_of(guess);
-        const CARDS: Option<Layout> = Some(Layout::Cards);
         // Its songs have up and down marks.
         self.ui.set_chart(matches!(route, Route::Explore));
-        let shelves = match (route, kind) {
+        let of = match (route, kind_of(guess)) {
             // There at once.
             (Route::Downloads, _) => return,
             (Route::Browse { id, .. }, _) if id == syncing::ALL => return,
@@ -142,54 +108,29 @@ impl App {
                 self.blank_chips(&rows);
                 return self.home_sections();
             }
-            (Route::Browse { id, .. }, _) if id == "FEmusic_home" => {
-                self.blank_chips(&rows);
-                (0..3).map(|_| shelf(TITLE, CARDS, 12)).collect()
-            }
-            (_, Some(PageKind::Artist)) => {
-                vec![songs(innertube::POPULAR, 5, true, true), shelf("Albums", CARDS, 12), shelf("Singles & EPs", CARDS, 12)]
-            }
-            (_, Some(PageKind::Podcast)) => {
-                let mut episodes = shelf("", None, 4);
-                for episode in &mut episodes.items {
-                    episode.episode = true;
-                    episode.about = "What the episode is about, in a line or two of the words its show gives it.".into();
-                }
-                vec![episodes]
-            }
-            (_, Some(kind)) => vec![songs("", 14, kind == PageKind::Album, kind == PageKind::Playlist)],
-            (Route::Search(_, tab), _) => {
-                let mut found = shelf("Songs", None, 14);
-                if *tab > 0 {
-                    found.title.clear();
-                }
-                for song in &mut found.items {
-                    song.duration.clear();
-                }
-                let top = (*tab == 0).then(|| shelf(search_results::TOP, None, 1));
-                top.into_iter().chain([found]).collect()
-            }
-            (Route::Explore, _) => {
-                // Its own pages lead it, the same three each time.
-                let mut tiles = shelf("", CARDS, 3);
-                for (tile, name) in tiles.items.iter_mut().zip(["New releases", "Charts", "Moods & genres"]) {
-                    *tile = Item { title: name.into(), ..Item::default() };
-                }
-                vec![tiles, shelf(explore::CHART_TITLE, None, explore::CHART_ROWS), shelf(TITLE, CARDS, 12)]
-            }
-            (Route::Library, _) => {
+            (_, Some(of)) => of,
+            (Route::Search(_, tab), _) => Of::Search { all: *tab == 0 },
+            (Route::Explore, _) => Of::Explore,
+            _ => Of::Shelves,
+        };
+        let made_up = page(of);
+        let kind = made_up.header.map(|h| h.kind);
+        let mut shelves = made_up.shelves;
+        match route {
+            Route::Browse { id, .. } if id == "FEmusic_home" => self.blank_chips(&rows),
+            Route::Library => {
+                let cards = |title| shelf(title, Some(Layout::Cards), 12);
                 let spotify = match self.settings.borrow().spotify_cookie.is_empty() {
                     true => spotify::connect_shelf(),
-                    false => shelf("Spotify", CARDS, 12),
+                    false => cards("Spotify"),
                 };
-                let youtube = match self.client.signed_in() {
-                    true => vec![shelf("YouTube Music", CARDS, 12), shelf("Artists", CARDS, 12)],
-                    false => vec![ytm_sign_in_shelf()],
+                shelves = match self.client.signed_in() {
+                    true => vec![spotify, cards("YouTube Music"), cards("Artists")],
+                    false => vec![spotify, ytm_sign_in_shelf()],
                 };
-                std::iter::once(spotify).chain(youtube).collect()
             }
-            _ => (0..3).map(|_| shelf(TITLE, CARDS, 12)).collect(),
-        };
+            _ => {}
+        }
         let mut made: Vec<RowData> = kind.map(|kind| head_rows(kind, true)).unwrap_or_default();
         for shelf in shelves {
             made.extend(self.blank_shelf(shelf, kind));

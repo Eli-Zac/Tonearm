@@ -42,6 +42,10 @@ pub struct Context {
     pub own: bool,
     /// The menu is on the playlist's own page, whose songs can be reordered.
     pub on_page: bool,
+    /// A play button, or a shuffle one, is right beside where the menu opens
+    /// (a card's, a page's own), so the menu doesn't offer it again.
+    pub play_beside: bool,
+    pub shuffle_beside: bool,
     /// This device plays the song, so its sound can be lined up.
     pub sound_sync: bool,
 }
@@ -313,7 +317,10 @@ fn song_menu(item: &Item, video_id: &str, context: &Context) -> Menu {
 }
 
 fn artist_menu(item: &Item, id: &str, context: &Context) -> Menu {
-    let mut buttons = vec![Line::new("Shuffle", Icon::Shuffle, Action::ArtistShuffle(id.into()))];
+    let mut buttons = Vec::new();
+    if !context.shuffle_beside {
+        buttons.push(Line::new("Shuffle", Icon::Shuffle, Action::ArtistShuffle(id.into())));
+    }
     if let Some(channel) = channel_of(id).filter(|_| context.signed_in) {
         let action = Action::Follow { channel: channel.into(), follow: !context.followed };
         buttons.push(if context.followed {
@@ -329,7 +336,14 @@ fn artist_menu(item: &Item, id: &str, context: &Context) -> Menu {
 }
 
 fn list_menu(item: &Item, context: &Context) -> Menu {
-    let mut menu = Menu { buttons: vec![Line::new("Play", Icon::Play, Action::Play)], ..Menu::default() };
+    let mut menu = Menu::default();
+    // Shuffle takes Play's place where Play isn't needed, as an artist's has it.
+    let shuffle = Some(Line::new("Shuffle", Icon::Shuffle, Action::Shuffle)).filter(|_| !context.shuffle_beside);
+    let (first, shuffle) = match context.play_beside {
+        true => (shuffle, None),
+        false => (Some(Line::new("Play", Icon::Play, Action::Play)), shuffle),
+    };
+    menu.buttons.extend(first);
     if context.own {
         menu.buttons.push(Line::new("Edit playlist", Icon::Edit, Action::EditPlaylist).short("Edit"));
     } else if context.signed_in {
@@ -337,7 +351,7 @@ fn list_menu(item: &Item, context: &Context) -> Menu {
     }
     menu.buttons.extend(share_line(item));
 
-    menu.lines.push(Line::new("Shuffle", Icon::Shuffle, Action::Shuffle));
+    menu.lines.extend(shuffle);
     // Liked Music keeps the order songs were liked in.
     if context.own && context.on_page && item.browse_id.as_deref() != Some("VLLM") {
         menu.lines.push(Line::new("Edit order", Icon::Order, Action::EditOrder));
@@ -803,6 +817,18 @@ mod tests {
         assert_eq!(labels(&menu_of(&signed_in()).lines), ["Shuffle", "Pin to Quick access"]);
         let liked = Item { browse_id: Some("VLLM".into()), ..playlist.clone() };
         assert_eq!(buttons(&menu(&liked, &signed_in())), ["Play"]);
+    }
+
+    #[test]
+    fn a_play_button_beside_the_menu_isnt_offered_again() {
+        let album = Item { kind: Kind::Album, browse_id: Some("MPREb_1".into()), library: Some(("OLAK1".into(), true)), ..Item::default() };
+        let on_card = Context { play_beside: true, ..signed_in() };
+        assert_eq!(buttons(&menu(&album, &on_card)), ["Shuffle", "Saved", "Share"]);
+        assert_eq!(labels(&menu(&album, &on_card).lines), ["Pin to Quick access"]);
+        let on_page = Context { shuffle_beside: true, ..on_card };
+        assert_eq!(buttons(&menu(&album, &on_page)), ["Saved", "Share"]);
+        let artist = Item { kind: Kind::Artist, browse_id: Some("UCx".into()), ..Item::default() };
+        assert_eq!(buttons(&menu(&artist, &on_page)), ["Follow", "Share"]);
     }
 
     #[test]

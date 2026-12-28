@@ -4,6 +4,7 @@
 //! on the page moves for it.
 
 use super::*;
+use tonearm_core::bones;
 use home::{Builder, Part, Section};
 
 /// Home being put together for the page opened that time.
@@ -106,6 +107,7 @@ impl App {
         };
         state.rest |= rest.is_some();
         drop(held);
+        self.arrive();
         if let Some(chips) = chips {
             self.home_chips(chips);
         }

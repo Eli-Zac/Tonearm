@@ -449,6 +449,8 @@ export struct PageHeader {
     icon-tile: bool,
     can-play: bool,
     can-shuffle: bool,
+    // Its own menu, behind the dots, has something in it.
+    has-menu: bool,
     can-follow: bool,
     followed: bool,
     can-like: bool,
@@ -870,6 +872,14 @@ export struct MiniLyric {
 // each row of a list lights up under a mouse swept down it.
 export global Fade {
     out property <duration> hover: 50ms;
+    // What was waited for, words or a picture, taking its Bone's place.
+    out property <duration> arrive: 260ms;
+}
+
+// The page's own rows have just taken over from what stood in for them
+// (`App::arrive`): whatever is made now fades in over its Bone.
+export global Arriving {
+    in property <bool> now;
 }
 
 export global Theme {
@@ -1529,17 +1539,43 @@ component Bone inherits Rectangle {
 
 // Text that may still be on its way. It is laid out from words made up for
 // it, drawn clear with a Bone along them, so what a page shows while it loads
-// is the page itself and can't come to look unlike it. One in a colour of
-// its own makes it clear itself while `bones`.
+// is the page itself and can't come to look unlike it. The real ones fade in
+// as it fades out. Their colour is `tone`.
 component Words inherits Text {
     in property <bool> bones;
-    color: root.bones ? transparent : Theme.text;
-    if root.bones && root.text != "": Bone {
+    in property <color> tone: Theme.text;
+    property <bool> made;
+    init => { root.made = root.shown <= 1; }
+    // How far they have faded in, for what comes with them.
+    out property <float> shown: root.bones || (!root.made && Arriving.now) ? 0 : 1;
+    animate shown { duration: root.bones ? 0ms : Fade.arrive; easing: ease-out; }
+    color: root.shown >= 1 ? root.tone : root.tone.transparentize(1 - root.shown);
+    if root.shown < 1 && root.text != "": Bone {
+        opacity: 1 - root.shown;
         x: root.horizontal-alignment == TextHorizontalAlignment.center ? (root.width - self.width) / 2 : 0px;
         y: (root.height - self.height) / 2;
         width: min(root.width, root.preferred-width);
         height: root.font-size * 0.72;
         corner: min(7px, self.height / 2);
+    }
+    @children
+}
+
+// The place of a control still on its way: a Bone `across` in it, which the
+// control, at `shown`, fades in over.
+component Coming inherits Rectangle {
+    in property <bool> bones;
+    in property <length> across: self.width;
+    in property <length> corner: 8px;
+    property <bool> made;
+    init => { root.made = root.shown <= 1; }
+    out property <float> shown: root.bones || (!root.made && Arriving.now) ? 0 : 1;
+    animate shown { duration: root.bones ? 0ms : Fade.arrive; easing: ease-out; }
+    if root.shown < 1: Bone {
+        width: root.across; // centred
+        height: self.width; // centred
+        corner: root.corner;
+        opacity: 1 - root.shown;
     }
     @children
 }
@@ -4163,9 +4199,10 @@ component Heading inherits HorizontalLayout {
     in property <string> title;
     in property <bool> small;
     in property <bool> bones;
+    out property <float> shown: words.shown;
     height: 32px;
     spacing: 8px;
-    HeadingText {
+    words := HeadingText {
         horizontal-stretch: 1;
         text: root.title;
         small: root.small;
@@ -4273,17 +4310,25 @@ component Chip inherits Rectangle {
     height: 32px;
     width: label.preferred-width + 28px;
     border-radius: 8px;
-    background: root.bones ? transparent : root.on ? Theme.text : (touch.has-hover && !Scroll.active) ? #ffffff24 : #ffffff14;
+    property <bool> made;
+    init => { root.made = root.shown <= 1; }
+    property <float> shown: root.bones || (!root.made && Arriving.now) ? 0 : 1;
+    animate shown { duration: root.bones ? 0ms : Fade.arrive; easing: ease-out; }
+    background: root.shown < 0.01 ? transparent : root.on ? Theme.text : (touch.has-hover && !Scroll.active) ? #ffffff24 : #ffffff14;
     animate background { duration: Fade.hover; }
     label := Text {
         text: root.text;
-        color: root.bones ? transparent : root.on ? #08080a : Theme.text;
+        color: root.on ? #08080a : Theme.text;
+        opacity: root.shown;
         font-size: 14px;
         font-weight: 600;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
-    if root.bones: Bone { corner: root.border-radius; }
+    if root.shown < 1: Bone {
+        corner: root.border-radius;
+        opacity: 1 - root.shown;
+    }
     touch := TouchArea {
         mouse-cursor: Scroll.active ? default : pointer;
         clicked => { root.clicked(); }
@@ -6246,9 +6291,12 @@ component Art inherits Rectangle {
     // Off where there may be nothing to show at all, as with no song playing.
     in property <bool> coming: true;
     // It fades in over its Bone when it had to be waited for.
-    property <float> shown: root.has ? 1 : 0;
-    animate shown { duration: 220ms; easing: ease-out; }
-    property <bool> still: root.has && (root.fades || root.shown >= 1);
+    property <bool> made;
+    init => { root.made = root.shown <= 1; }
+    property <float> shown: root.has && (root.made || !Arriving.now) ? 1 : 0;
+    animate shown { duration: root.has ? Fade.arrive : 0ms; easing: ease-out; }
+    // `shown` first, so it is always read: Slint skips the fade of one that isn't.
+    property <bool> still: (root.shown >= 1 || root.fades) && root.has;
     background: root.still || motion-t > 0 ? transparent
         : tile == 1 ? @linear-gradient(135deg, #ff4f7b 0%, #ff9a3c 100%)
         : tile == 2 ? @linear-gradient(135deg, #2f7dff 0%, #22c7b8 100%)
@@ -6372,7 +6420,7 @@ component LinkText inherits Words {
     // The link is under the mouse. A row it sits in no longer sees the mouse
     // then, so the row asks this to stay lit.
     out property <bool> hovered: (link.has-hover && !Scroll.active);
-    color: root.bones ? transparent : root.rest-color;
+    tone: root.rest-color;
     font-size: 14px;
     overflow: elide;
     vertical-alignment: center;
@@ -6430,7 +6478,7 @@ component RunLine inherits Rectangle {
         width: 100%;
         height: 100%;
         text: root.line;
-        color: root.bones ? transparent : root.text-color;
+        tone: root.text-color;
         font-size: root.font-size;
         font-weight: root.font-weight;
         overflow: elide;
@@ -6733,21 +6781,21 @@ component SlimHeader inherits Rectangle {
     in property <PageHeader> data;
     in property <bool> compact;
     callback play();
-    if root.data.bones: Bone {
+    disc := Coming {
+        bones: root.data.bones;
         x: Edge.page;
         y: Edge.page;
         width: Hero.disc(root.compact);
         height: self.width;
         corner: self.width / 2;
-    }
-    if !root.data.bones: PlayDisc {
-        x: Edge.page;
-        y: Edge.page;
-        size: Hero.disc(root.compact);
-        playing: Now.page != "" && Now.page == Now.from && Now.playing;
-        starting: Now.page != "" && Now.page == Now.starting;
-        tip: self.playing ? "Pause" : "Play";
-        clicked => { root.play(); }
+        PlayDisc {
+            opacity: disc.shown;
+            size: Hero.disc(root.compact);
+            playing: Now.page != "" && Now.page == Now.from && Now.playing;
+            starting: Now.page != "" && Now.page == Now.starting;
+            tip: self.playing ? "Pause" : "Play";
+            clicked => { root.play(); }
+        }
     }
     Words {
         bones: root.data.bones;
@@ -6756,7 +6804,7 @@ component SlimHeader inherits Rectangle {
         width: root.width - self.x - Edge.page;
         height: Hero.disc(root.compact);
         text: root.data.title;
-        color: root.data.bones ? transparent : Theme.text;
+        tone: Theme.text;
         font-size: 28px;
         font-weight: 800;
         letter-spacing: -0.02 * 28px;
@@ -7213,7 +7261,7 @@ component ArtRow inherits Rectangle {
             height: root.title-h;
             text: root.item.title;
             bones: root.item.bones;
-            color: root.item.bones ? transparent : root.is-now ? Theme.accent : Theme.text;
+            tone: root.is-now ? Theme.accent : Theme.text;
             font-size: root.small ? 15px : 16px;
             font-weight: 500;
             vertical-alignment: center;
@@ -7830,6 +7878,7 @@ component SongRow inherits SongSource {
             width: root.num-w;
             // A chart's mark: up green, down red, level a grey dot.
             if item.trend != 0 && !(root.hovered || root.is-now): Rectangle {
+                opacity: number-words.shown;
                 x: 2px;
                 width: 12px;
                 if item.trend == 1: Path {
@@ -7851,12 +7900,12 @@ component SongRow inherits SongSource {
                     background: Theme.faint;
                 }
             }
-            Words {
+            number-words := Words {
                 bones: root.item.bones;
                 x: root.wide-number ? 14px : 0px;
                 width: parent.width - self.x;
                 text: root.hovered || root.is-now ? "" : root.number;
-                color: root.item.bones ? transparent : root.current ? Theme.accent : Theme.dim;
+                tone: root.current ? Theme.accent : Theme.dim;
                 font-size: 16px;
                 horizontal-alignment: center;
                 vertical-alignment: center;
@@ -7934,7 +7983,7 @@ component SongRow inherits SongSource {
                     width: min(self.preferred-width, parent.width - parent.badge-room);
                     text: item.title;
                     bones: root.item.bones;
-                    color: root.item.bones ? transparent : current || root.is-now ? Theme.accent : Theme.text;
+                    tone: current || root.is-now ? Theme.accent : Theme.text;
                     font-size: root.dense ? 15px : 16px;
                     font-weight: 500;
                     overflow: elide;
@@ -8075,7 +8124,7 @@ component SongRow inherits SongSource {
             bones: root.item.bones;
             width: ListColumns.plays;
             text: item.plays;
-            color: root.item.bones ? transparent : Theme.dim;
+            tone: Theme.dim;
             font-size: 14px;
             vertical-alignment: center;
             overflow: elide;
@@ -8158,7 +8207,7 @@ component SongRow inherits SongSource {
                 x: parent.width - self.width;
                 y: (parent.height - self.height) / 2;
                 text: item.duration;
-                color: root.item.bones ? transparent : Theme.dim;
+                tone: Theme.dim;
                 font-size: 14px;
             }
         }
@@ -9606,7 +9655,7 @@ component TopResult inherits Rectangle {
                 live: touch.has-hover && !Scroll.active && root.item.song;
                 text: root.item.title;
                 bones: root.item.bones;
-                color: root.item.bones ? transparent : root.is-now ? Theme.accent : Theme.text;
+                tone: root.is-now ? Theme.accent : Theme.text;
                 font-size: root.small ? 20px : 26px;
                 font-weight: 800;
                 overflow: elide;
@@ -9626,7 +9675,8 @@ component TopResult inherits Rectangle {
             width: 48px;
             height: 48px;
             border-radius: 24px;
-            visible: !root.item.bones;
+            opacity: root.item.bones ? 0 : 1;
+            animate opacity { duration: Fade.arrive; easing: ease-out; }
             background: (play-touch.has-hover && !Scroll.active) ? #ff6b84 : Theme.accent;
             animate background { duration: Fade.hover; }
             if root.is-now && !(play-touch.has-hover && !Scroll.active): Bars {
@@ -9692,7 +9742,7 @@ component EpisodeRow inherits Rectangle {
         height: 72px;
         text: root.item.title;
         bones: root.item.bones;
-        color: root.item.bones ? transparent : root.is-now ? Theme.accent : Theme.text;
+        tone: root.is-now ? Theme.accent : Theme.text;
         font-size: 16px;
         font-weight: 700;
         vertical-alignment: center;
@@ -9706,7 +9756,7 @@ component EpisodeRow inherits Rectangle {
         height: 40px;
         text: root.item.about;
         bones: root.item.bones;
-        color: root.item.bones ? transparent : Theme.dim;
+        tone: Theme.dim;
         font-size: 14px;
         wrap: word-wrap;
         overflow: elide;
@@ -9718,7 +9768,7 @@ component EpisodeRow inherits Rectangle {
         height: 18px;
         text: root.item.episode-line;
         bones: root.item.bones;
-        color: root.item.bones ? transparent : Theme.text;
+        tone: Theme.text;
         font-size: 13px;
         overflow: elide;
     }
@@ -9902,7 +9952,7 @@ component Card inherits Rectangle {
             width: 156px;
             text: item.title;
             bones: item.bones;
-            color: item.bones ? transparent : Theme.text;
+            tone: Theme.text;
             font-size: 16px;
             font-weight: 600;
             overflow: elide;
@@ -9929,7 +9979,7 @@ component Card inherits Rectangle {
             y: 200px;
             width: 156px;
             text: item.card-line;
-            color: item.bones ? transparent : Theme.dim;
+            tone: Theme.dim;
             font-size: 14px;
             overflow: elide;
             horizontal-alignment: center;
@@ -10359,12 +10409,12 @@ component VideoCard inherits Rectangle {
                 tint: #ffffff;
                 running: true;
             }
-            if !(root.is-now && Now.playing) && !card.bones: Icon {
+            if !(root.is-now && Now.playing): Icon {
                 text: Icons.play;
                 fill: true;
                 tone: IconTone.art;
                 role: IconRole.nav;
-                opacity: (touch.has-hover && !Scroll.active) || root.is-now ? 1 : 0.85;
+                opacity: card.bones ? 0 : (touch.has-hover && !Scroll.active) || root.is-now ? 1 : 0.85;
                 animate opacity { duration: Fade.hover; }
             }
         }
@@ -10375,7 +10425,7 @@ component VideoCard inherits Rectangle {
             width: VideoCards.card-w;
             text: card.title;
             bones: card.bones;
-            color: card.bones ? transparent : root.is-now ? Theme.accent : Theme.text;
+            tone: root.is-now ? Theme.accent : Theme.text;
             font-size: 15px;
             font-weight: 600;
             overflow: elide;
@@ -10386,7 +10436,7 @@ component VideoCard inherits Rectangle {
             y: VideoCards.art-h + 42px;
             width: VideoCards.card-w;
             text: card.card-line;
-            color: card.bones ? transparent : Theme.dim;
+            tone: Theme.dim;
             font-size: 13px;
             overflow: elide;
         }
@@ -10899,18 +10949,20 @@ component SectionHeader inherits Rectangle {
     callback more-clicked;
     callback play-all-clicked;
     height: 56px;
-    Heading {
+    heading := Heading {
         x: Edge.row;
         y: 19px;
         width: parent.width - 2 * Edge.row;
         title: root.title;
         bones: root.bones;
         if root.play-all: PillButton {
+            opacity: heading.shown;
             small: true;
             text: "Play all";
             clicked => { root.play-all-clicked(); }
         }
         if root.more: PillButton {
+            opacity: heading.shown;
             small: true;
             text: "Show all";
             clicked => { root.more-clicked(); }
@@ -11528,15 +11580,11 @@ component ListTools inherits Rectangle {
     }
 }
 
-// A page's action still on its way, in the room of its HeroIcon.
-component HeroIconBone inherits Rectangle {
+// The room of a page's action, a HeroIcon.
+component HeroIconRoom inherits Coming {
     width: max(40px, IconSize.page + 13px);
     height: self.width;
-    Bone {
-        width: IconSize.page; // centred
-        height: self.width; // centred
-        corner: 8px;
-    }
+    across: IconSize.page;
 }
 
 // The top of an artist, album or playlist page. It is the first row of the
@@ -11813,7 +11861,7 @@ component DetailHeader inherits Rectangle {
                 Words {
                     bones: root.data.bones;
                     text: root.data.label;
-                    color: root.data.bones ? transparent : Theme.soft;
+                    tone: Theme.soft;
                     font-size: root.data.dj ? 12px : 14px;
                     letter-spacing: root.data.dj ? 1.6px : 0px;
                     font-weight: 700;
@@ -11827,16 +11875,16 @@ component DetailHeader inherits Rectangle {
                 bones: root.data.bones;
                 height: root.title-size * 1.1 + 4px;
                 text: root.data.title;
-                color: root.data.bones ? transparent : #ffffff;
+                tone: #ffffff;
                 font-size: root.title-size;
                 font-weight: 800;
                 letter-spacing: -0.035 * root.title-size;
                 vertical-alignment: center;
                 overflow: elide;
             }
-            if root.data.description != "": Text {
+            if root.data.description != "": Words {
                 text: root.data.description;
-                color: Theme.soft;
+                tone: Theme.soft;
                 font-size: 14px;
                 overflow: elide;
             }
@@ -11932,7 +11980,7 @@ component DetailHeader inherits Rectangle {
                 if root.data.meta != "": Words {
                     bones: root.data.bones;
                     text: root.data.byline != "" ? "\u{2022} " + root.data.meta : root.data.meta;
-                    color: root.data.bones ? transparent : Theme.soft;
+                    tone: Theme.soft;
                     font-size: 14px;
                     vertical-alignment: center;
                     horizontal-stretch: 1;
@@ -11965,27 +12013,32 @@ component DetailHeader inherits Rectangle {
         if root.data.can-play: VerticalLayout {
             alignment: center;
             padding-right: 8px;
-            if root.data.bones: Bone {
+            disc-room := Coming {
+                bones: root.data.bones;
                 width: root.disc;
                 height: root.disc;
                 corner: root.disc / 2;
-            }
-            if !root.data.bones: PlayDisc {
-                size: root.disc;
-                playing: Now.page != "" && Now.page == Now.from && Now.playing;
-                starting: Now.page != "" && Now.page == Now.starting;
-                mixed: root.data.mixing;
-                tip: self.playing ? "Pause" : "Play";
-                clicked => { root.play(); }
+                PlayDisc {
+                    opacity: disc-room.shown;
+                    size: root.disc;
+                    playing: Now.page != "" && Now.page == Now.from && Now.playing;
+                    starting: Now.page != "" && Now.page == Now.starting;
+                    mixed: root.data.mixing;
+                    tip: self.playing ? "Pause" : "Play";
+                    clicked => { root.play(); }
+                }
             }
         }
         if root.data.can-shuffle && root.show1: VerticalLayout {
             alignment: center;
-            if root.data.bones: HeroIconBone { }
-            if !root.data.bones: HeroIcon {
-                icon: Icons.shuffle;
-                tip: "Shuffle play";
-                clicked => { root.shuffle(); }
+            shuffle-room := HeroIconRoom {
+                bones: root.data.bones;
+                HeroIcon {
+                    opacity: shuffle-room.shown;
+                    icon: Icons.shuffle;
+                    tip: "Shuffle play";
+                    clicked => { root.shuffle(); }
+                }
             }
         }
         // A Tonearm mix always mixes: no button to turn it off.
@@ -12018,16 +12071,19 @@ component DetailHeader inherits Rectangle {
             alignment: center;
             // Saved straight to the library: a page has no playlists to
             // pick.
-            if root.data.bones: HeroIconBone { }
-            if !root.data.bones: save-icon := HeroIcon {
-                on: root.data.liked;
-                tip: root.data.liked ? "Remove from library" : "Save to library";
-                SaveMark {
-                    saved: root.data.liked;
-                    role: IconRole.page;
-                    tone: save-icon.tone;
+            save-room := HeroIconRoom {
+                bones: root.data.bones;
+                save-icon := HeroIcon {
+                    opacity: save-room.shown;
+                    on: root.data.liked;
+                    tip: root.data.liked ? "Remove from library" : "Save to library";
+                    SaveMark {
+                        saved: root.data.liked;
+                        role: IconRole.page;
+                        tone: save-icon.tone;
+                    }
+                    clicked => { root.like(); }
                 }
-                clicked => { root.like(); }
             }
         }
         // Saves every song on the page. It grows into the room the row has
@@ -12050,13 +12106,15 @@ component DetailHeader inherits Rectangle {
         // The page menu offers playing and the artist. Its dots are drawn
         // at the nav size, as the page size makes them heavy, in a box as
         // wide as the icons' beside it.
-        if root.data.can-play || root.data.can-shuffle || root.data.byline-browsable || root.fit < 5: Rectangle {
+        if root.data.bones || root.data.has-menu || root.fit < 5: Rectangle {
             width: 48px;
-            if root.data.bones: HeroIconBone {
+            more-room := HeroIconRoom {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
+                bones: root.data.bones;
             }
-            if !root.data.bones: MoreButton {
+            MoreButton {
+                opacity: more-room.shown;
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
                 bare: true;
@@ -16373,7 +16431,9 @@ export component AppWindow inherits Window {
                                     height: row.style == 3 ? 56px : 104px - 48px * DjCard.small;
                                     strip: row.style == 3;
                                     transform-rotation: DjCard.shake-r * 1deg;
-                                    opacity: row.style == 1 ? 0 : 1;
+                                    property <bool> made;
+                                    init => { self.made = self.opacity <= 1; }
+                                    opacity: row.style == 1 || (!self.made && Arriving.now) ? 0 : 1;
                                     animate opacity { duration: 340ms; easing: ease-in; }
                                 }
                                 // Style 9 fades out (Tonearm Mixes before
@@ -26781,7 +26841,7 @@ export component AppWindow inherits Window {
                 }
                 clicked => { root.pick-menu(button.action); }
             }
-            Rectangle {
+            if root.menu-entries.length > 0: Rectangle {
                 x: 0;
                 y: 62px;
                 width: parent.width;
