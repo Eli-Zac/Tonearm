@@ -1163,6 +1163,10 @@ impl Tonearm {
             play_beside: place.on_page || place.on_card,
             // An artist's page has no shuffle button of its own.
             shuffle_beside: place.on_page && item.kind != ItemKind::Artist,
+            // Nor a download one, and neither does a Spotify playlist's.
+            download_beside: place.on_page
+                && item.kind != ItemKind::Artist
+                && !item.browse_id.as_ref().is_some_and(|id| id.starts_with(tonearm_core::spotify::PREFIX)),
             sound_sync: place.sound_sync,
         };
         menu::menu(&item, &context)

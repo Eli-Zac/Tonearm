@@ -42,10 +42,11 @@ pub struct Context {
     pub own: bool,
     /// The menu is on the playlist's own page, whose songs can be reordered.
     pub on_page: bool,
-    /// A play button, or a shuffle one, is right beside where the menu opens
-    /// (a card's, a page's own), so the menu doesn't offer it again.
+    /// A play button, or a shuffle or download one, is right beside where the
+    /// menu opens (a card's, a page's own), so the menu doesn't offer it again.
     pub play_beside: bool,
     pub shuffle_beside: bool,
+    pub download_beside: bool,
     /// This device plays the song, so its sound can be lined up.
     pub sound_sync: bool,
 }
@@ -363,10 +364,11 @@ fn list_menu(item: &Item, context: &Context) -> Menu {
     }
     if context.downloads {
         let kept = offline::lists::id_of(item).filter(|id| offline::lists::is_kept(id));
-        menu.lines.push(match kept {
-            Some(id) if id == offline::smart::ID => Line::new("Turn off smart downloads", Icon::Trash, Action::RemoveDownloads(id)),
-            Some(id) => Line::new("Remove download", Icon::Trash, Action::RemoveDownloads(id)),
-            None => Line::new("Download", Icon::Download, Action::DownloadAll),
+        menu.lines.extend(match kept {
+            Some(id) if id == offline::smart::ID => Some(Line::new("Turn off smart downloads", Icon::Trash, Action::RemoveDownloads(id))),
+            _ if context.download_beside => None,
+            Some(id) => Some(Line::new("Remove download", Icon::Trash, Action::RemoveDownloads(id))),
+            None => Some(Line::new("Download", Icon::Download, Action::DownloadAll)),
         });
     }
     menu.lines.extend(pin_lines(item, context));
@@ -829,6 +831,10 @@ mod tests {
         assert_eq!(buttons(&menu(&album, &on_page)), ["Saved", "Share"]);
         let artist = Item { kind: Kind::Artist, browse_id: Some("UCx".into()), ..Item::default() };
         assert_eq!(buttons(&menu(&artist, &on_page)), ["Follow", "Share"]);
+        let downloads = Context { downloads: true, ..signed_in() };
+        assert_eq!(labels(&menu(&album, &downloads).lines), ["Shuffle", "Download", "Pin to Quick access"]);
+        let beside = Context { download_beside: true, ..downloads };
+        assert_eq!(labels(&menu(&album, &beside).lines), ["Shuffle", "Pin to Quick access"]);
     }
 
     #[test]

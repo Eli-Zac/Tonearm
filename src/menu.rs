@@ -446,6 +446,7 @@ impl App {
             on_page: false,
             play_beside,
             shuffle_beside: false,
+            download_beside: false,
             sound_sync: false,
         };
         self.core_lines(lines, item, &context, queued);
@@ -680,6 +681,7 @@ impl App {
             let context = core_menu::Context {
                 play_beside: hero.can_play,
                 shuffle_beside: hero.can_shuffle && self.ui.get_hero_fit() >= 1,
+                download_beside: hero.download.step != 0 && self.ui.get_hero_fit() >= 5,
                 signed_in: self.client.signed_in(),
                 followed: header.subscribed == Some(true),
                 downloads: true,
