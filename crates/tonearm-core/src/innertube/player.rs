@@ -702,7 +702,7 @@ fn pick(response: &Value, want: Want) -> Result<Pick, Miss> {
 
 // ------------------------------------------------------------ query strings
 
-fn pct_decode(text: &str) -> String {
+pub(super) fn pct_decode(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;

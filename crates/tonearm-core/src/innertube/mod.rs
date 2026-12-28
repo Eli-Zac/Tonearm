@@ -12,9 +12,12 @@ pub mod player;
 use model::*;
 use serde_json::{json, Value};
 use sha1::{Digest, Sha1};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+/// Who YouTube Music took this run for while signed out. Asked for the rest
+/// of one of its own playlists by a stranger, it starts the list over, for ever.
+static VISITOR: OnceLock<String> = OnceLock::new();
 const ORIGIN: &str = "https://music.youtube.com";
 const BASE: &str = "https://music.youtube.com/youtubei/v1/";
 pub(crate) const CLIENT_VERSION: &str = "1.20261101.01.00";
@@ -737,6 +740,11 @@ impl Client {
         body["context"] = json!({"client": {
             "clientName": "WEB_REMIX", "clientVersion": CLIENT_VERSION, "hl": "en"
         }});
+        let auth = self.session.auth();
+        let visitor = VISITOR.get().filter(|_| auth.is_none());
+        if let Some(visitor) = visitor {
+            body["context"]["client"]["visitorData"] = json!(visitor);
+        }
         let url = format!("{BASE}{endpoint}?prettyPrint=false");
         let mut request = self
             .http()
@@ -745,7 +753,9 @@ impl Client {
             .set("Origin", ORIGIN)
             .set("X-Origin", ORIGIN)
             .set("Accept-Language", "en");
-        let auth = self.session.auth();
+        if let Some(visitor) = visitor {
+            request = request.set("X-Goog-Visitor-Id", visitor);
+        }
         if let Some(auth) = &auth {
             request = request
                 .set("Cookie", &auth.cookie)
@@ -757,9 +767,13 @@ impl Client {
             self.session.take_cookies(&auth.sapisid, &response.all("set-cookie"));
         }
         match result {
-            Ok(response) => response
-                .into_json()
-                .map_err(|e| Refused::Other(format!("Bad response: {e}"))),
+            Ok(response) => {
+                let answer: Value = response.into_json().map_err(|e| Refused::Other(format!("Bad response: {e}")))?;
+                if let Some(given) = answer["responseContext"]["visitorData"].as_str().filter(|_| auth.is_none()) {
+                    VISITOR.get_or_init(|| player::pct_decode(given));
+                }
+                Ok(answer)
+            }
             Err(ureq::Error::Status(401 | 403, _)) if auth.is_some() => Err(Refused::SignIn(
                 "YouTube Music rejected the sign in. Sign in again in Settings.".into(),
             )),
