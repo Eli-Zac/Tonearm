@@ -5313,8 +5313,18 @@ impl App {
                 if app.player.borrow().queue_generation != generation {
                     return;
                 }
-                if let Ok((items, _)) = result {
-                    app.extend_queue(items, true);
+                app.radio_failed.set(result.is_err());
+                match result {
+                    Ok((items, _)) => app.extend_queue(items, true),
+                    // Asked again until it comes, as the phone does.
+                    Err(_) => {
+                        let weak = Rc::downgrade(&app);
+                        Timer::single_shot(Duration::from_secs(5), move || {
+                            if let Some(app) = weak.upgrade().filter(|app| app.player.borrow().queue_generation == generation) {
+                                app.extend_with_radio();
+                            }
+                        });
+                    }
                 }
                 app.player.borrow_mut().extending = false;
                 app.ui.set_up_next_loading(false);
@@ -7921,6 +7931,9 @@ impl App {
             queue.after(opening.unwrap_or(queue.index()))
         };
         if step == Step::Stop {
+            if self.radio_failed.get() && self.player.borrow().queue.wants_autoplay() {
+                self.toast_problem("Couldn't get more songs to play. Trying again");
+            }
             self.dj_hurry();
         }
         self.take_step(step);
@@ -8475,7 +8488,8 @@ impl App {
         // its lyrics move here as smoothly as one playing on this computer.
         let mut remote_playing = false;
         let mut remote = false;
-        if status.generation.load(Ordering::SeqCst) == generation {
+        let sounding = status.generation.load(Ordering::SeqCst) == generation;
+        if sounding {
             // A saved file states its own length, which beats the guess
             // from the subtitle when the lookup gave no length.
             let stated = status.duration_ms.load(Ordering::SeqCst) as f32 / 1000.0;
@@ -8605,6 +8619,11 @@ impl App {
         } else if let Some((_, at)) = self.resume_point() {
             // A restored song not started yet: the lyrics show where it will.
             time = (at.max(0.0) * 1000.0) as u64;
+        }
+        // Nothing sounds, so nothing mixes: not the mark of the song before.
+        if !remote && !sounding {
+            ui.set_fade_from(1.0);
+            ui.set_fade_to(1.0);
         }
         self.show_singing();
         *self.remote_time.lock().unwrap() = remote.then(|| RemoteTime { generation, ms: time, playing: remote_playing, at: Instant::now() });
