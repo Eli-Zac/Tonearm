@@ -94,6 +94,7 @@
              a popup of its own on this phone (FilePlayerActivity.kt). -->
         <activity
             android:name=".FilePlayerActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|fontScale|uiMode|keyboard|keyboardHidden|navigation"
             android:exported="true"
             android:excludeFromRecents="true"
             android:label="Tonearm"

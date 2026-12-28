@@ -61,6 +61,7 @@ import kotlinx.coroutines.delay
  */
 class FilePlayerActivity : ComponentActivity() {
     private var player: ExoPlayer? = null
+    private var fileName by mutableStateOf("")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -81,7 +82,7 @@ class FilePlayerActivity : ComponentActivity() {
         exo.setMediaItem(MediaItem.fromUri(uri))
         exo.prepare()
         exo.play()
-        val fileName = nameOf(uri)
+        fileName = nameOf(uri)
         setContent {
             TonearmTheme {
                 FilePopup(exo, fileName) { finish() }
@@ -94,11 +95,19 @@ class FilePlayerActivity : ComponentActivity() {
         super.onNewIntent(intent)
         val uri = intent.data ?: return
         setIntent(intent)
+        fileName = nameOf(uri)
         player?.run {
             setMediaItem(MediaItem.fromUri(uri))
             prepare()
             play()
         }
+    }
+
+    /** Left for another app, it has no controls anywhere, so it pauses. The
+     *  screen going off leaves it playing. */
+    override fun onStop() {
+        super.onStop()
+        if (getSystemService(android.os.PowerManager::class.java).isInteractive) player?.pause()
     }
 
     override fun onDestroy() {
@@ -122,6 +131,9 @@ class FilePlayerActivity : ComponentActivity() {
 private fun FilePopup(player: ExoPlayer, fileName: String, onClose: () -> Unit) {
     var meta by remember { mutableStateOf(player.mediaMetadata) }
     var playing by remember { mutableStateOf(player.playWhenReady) }
+    var failed by remember { mutableStateOf(false) }
+    // The listener below stays as another file opens.
+    LaunchedEffect(fileName) { if (player.playerError == null) failed = false }
     var position by remember { mutableLongStateOf(0L) }
     var duration by remember { mutableLongStateOf(0L) }
     // While dragging, the bar follows the finger rather than the player.
@@ -129,6 +141,10 @@ private fun FilePopup(player: ExoPlayer, fileName: String, onClose: () -> Unit) 
     LaunchedEffect(player) {
         val listener = object : Player.Listener {
             override fun onMediaMetadataChanged(m: MediaMetadata) { meta = m }
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                failed = true
+                player.pause()
+            }
             override fun onPlayWhenReadyChanged(play: Boolean, reason: Int) { playing = play }
             override fun onPlaybackStateChanged(state: Int) {
                 // Played to the end: back to the start, paused, as YouTube Music's.
@@ -191,7 +207,7 @@ private fun FilePopup(player: ExoPlayer, fileName: String, onClose: () -> Unit) 
                         color = Tonearm.text, fontSize = 17.sp, fontWeight = FontWeight.Bold,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
-                    val artist = (meta.artist ?: meta.albumArtist)?.toString().orEmpty()
+                    val artist = if (failed) "This file can't be played" else (meta.artist ?: meta.albumArtist)?.toString().orEmpty()
                     if (artist.isNotBlank()) {
                         Text(artist, color = Tonearm.dim, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
