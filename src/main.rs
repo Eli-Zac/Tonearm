@@ -5670,6 +5670,7 @@ impl App {
                     Err(message) => {
                         // The last song plays on until the next one loads.
                         app.audio.stop();
+                        app.show_stopped();
                         app.seek_hold.clear();
                         app.ui.set_buffering(false);
                         if app.player.borrow().queue.dj() && innertube::player::only_this_song(&message) {
@@ -6071,6 +6072,7 @@ impl App {
                 mix: self.mixes(&from),
                 from: Some(from).filter(|from| from != tonearm_connect::CONNECT_MIX_KEY).unwrap_or_default(),
                 queued: player.queue.queued(),
+                autoplay: player.queue.kept_autoplay(),
             };
             Some(session.timed((player.duration * 1000.0) as u64))
         }
@@ -6097,10 +6099,13 @@ impl App {
             // In place of whatever was queued: a session handed over by
             // another device comes in on top of this one's. Already in its
             // shuffled order, so nothing is mixed again.
-            let index = saved.queue.iter().take(saved.index).filter(|i| i.video_id.is_some()).count();
+            let playable = |to: usize| saved.queue.iter().take(to).filter(|i| i.video_id.is_some()).count();
+            let index = playable(saved.index);
+            let autoplay = saved.autoplay.map(playable);
             let items = saved.queue.into_iter().filter(|i| i.video_id.is_some()).collect();
             player.queue.restore(items, index, saved.shuffle);
             player.queue.count_queued(saved.queued);
+            player.queue.count_autoplay(autoplay);
             player.resume_at = None;
             index
         };
@@ -6500,13 +6505,27 @@ impl App {
         }
     }
 
+    /// Nothing plays any more, on the pages' play signs and the taskbar too:
+    /// the tick only tells them when the player bar's own changes.
+    fn show_stopped(&self) {
+        self.ui.set_playing(false);
+        self.ui.global::<Now>().set_playing(false);
+        #[cfg(windows)]
+        {
+            if let Some(keys) = self.keys.borrow_mut().as_mut() {
+                keys.playing(false);
+            }
+            taskbar::set_playing(false);
+        }
+    }
+
     /// The sleep timer ran out. The music has stopped or is pausing.
     fn sleep_done(self: &Rc<Self>) {
         self.sleep.set(sleep::Timer::default());
         self.audio.sleep_at(None);
         self.ui.set_sleep_choice(0);
         self.ui.set_sleep_text("".into());
-        self.ui.set_playing(false);
+        self.show_stopped();
         self.toast(sleep::STOPPED);
     }
 

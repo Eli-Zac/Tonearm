@@ -384,7 +384,11 @@ impl App {
                 .and_then(|stream| crate::audio::fetch_all(&stream.url, &stream.headers));
             match bytes {
                 Ok(bytes) => crate::analysis::submit_at(&video_id, &bytes, crate::analysis::Priority::Now),
-                Err(message) => eprintln!("analyse now {video_id}: {message}"),
+                Err(message) => {
+                    eprintln!("analyse now {video_id}: {message}");
+                    let id = video_id.clone();
+                    on_ui(move |app| app.editor_song_failed(&id, &message));
+                }
             }
             fetching().remove(&video_id);
             on_ui(|app| app.refresh_mix_rows());

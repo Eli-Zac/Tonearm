@@ -5672,6 +5672,8 @@ component Overlay inherits Rectangle {
         height: root.through ? root.from-height : root.height;
         mouse-cursor: root.anchored && Opener.lit ? pointer : default;
         clicked => { if root.anchored || animation-tick() - root.opened-at > 400ms { root.closed(); } }
+        // The page under a dialog stays where it is.
+        scroll-event(event) => { root.anchored ? reject : accept }
         pointer-event(event) => {
             if root.anchored && event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
                 root.closed();
@@ -13620,6 +13622,8 @@ export component AppWindow inherits Window {
     // A preview is starting, so the play button shows a spinner, and the
     // spinner's running piece, in a 52 by 40 box.
     in property <bool> mix-loading;
+    // Why a song of it has no waveform, once finding it failed.
+    in property <string> mix-problem;
     in property <string> mix-spinner;
     // Seconds across the picture.
     in property <float> mix-span: 1;
@@ -20764,17 +20768,19 @@ export component AppWindow inherits Window {
                                     height: 52px;
                                     small: true;
                                     art-x: 0px;
-                                    end: view-invite.width + 8px;
+                                    end: friend.beside ? 0px : view-invite.width + 8px;
                                     links: false;
                                     background: transparent;
                                     item: {
                                         title: friend.name,
+                                        subtitle: friend.beside ? "In your Party" : "",
                                         art: friend.picture,
                                         has-art: friend.has-picture,
                                         round: true,
                                     };
                                     letter: friend.letter;
                                     view-invite := PillButton {
+                                        visible: !friend.beside;
                                         x: parent.width - self.width;
                                         y: (parent.height - self.height) / 2;
                                         text: friend.invited ? "Invited" : "Invite";
@@ -21724,14 +21730,17 @@ export component AppWindow inherits Window {
                             corner: self.width / 2;
                         }
                         // Fetching a song to analyse needs the internet.
-                        if !root.online && !(root.mix-from.analysed && root.mix-to.analysed): Text {
-                            x: 0px;
-                            y: parent.height / 2 - 12px;
-                            width: parent.width;
-                            height: 24px;
-                            text: "You're offline. The waveforms show once you're back.";
+                        if (!root.online || root.mix-problem != "") && !(root.mix-from.analysed && root.mix-to.analysed): Text {
+                            // Under the play button.
+                            x: 12px;
+                            y: parent.height / 2 + 26px;
+                            width: parent.width - 24px;
+                            height: 36px;
+                            text: root.online ? root.mix-problem : "You're offline. The waveforms show once you're back.";
+                            wrap: word-wrap;
+                            overflow: elide;
                             horizontal-alignment: center;
-                            vertical-alignment: center;
+                            vertical-alignment: top;
                             color: Theme.text;
                             font-size: 13px;
                         }

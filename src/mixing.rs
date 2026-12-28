@@ -435,6 +435,7 @@ impl App {
             return;
         };
         let saved = library::played_mix(a, b).unwrap_or_else(|| self.auto_settings(a, b));
+        self.ui.set_mix_problem("".into());
         // A song with no analysis yet gets one now, so its waveform fills in
         // where the editor shows a skeleton.
         for id in [a, b] {
@@ -527,9 +528,19 @@ impl App {
     /// Whether the editor is open on a transition with a song still to be
     /// analysed. Its preview can not start until both are.
     fn editor_analysing(&self) -> bool {
-        self.editing.borrow().is_some() && {
+        self.editing.borrow().is_some() && self.ui.get_mix_problem().is_empty() && {
             let ui = &self.ui;
             !ui.get_mix_from().analysed || !ui.get_mix_to().analysed
+        }
+    }
+
+    /// A song of the transition being edited can't be fetched, so it won't
+    /// be analysed: the editor says why, and stops waiting for it.
+    pub(crate) fn editor_song_failed(&self, video_id: &str, message: &str) {
+        let of_editor = self.editing.borrow().as_ref().is_some_and(|e| [&e.from, &e.to].iter().any(|s| s.video_id.as_deref() == Some(video_id)));
+        if of_editor {
+            self.ui.set_mix_problem(message.into());
+            self.ui.set_mix_loading(false);
         }
     }
 
