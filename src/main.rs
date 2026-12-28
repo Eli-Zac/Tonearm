@@ -1151,6 +1151,10 @@ struct App {
     assistants_connected: RefCell<Vec<String>>,
     /// Counts pairing codes made, so an old code's timer leaves a newer one.
     tonearm_pair: Cell<u32>,
+    /// When a row of the queue was last clicked.
+    queue_clicked: Cell<Option<Instant>>,
+    /// The radio after the last song couldn't be fetched when last asked.
+    radio_failed: Cell<bool>,
     /// Counts Discord link attempts, so an old one's wait leaves a newer one.
     discord_link_try: Cell<u32>,
     listen: RefCell<tonearm_core::listen::Listen>,
@@ -11145,6 +11149,8 @@ fn main() -> Result<(), slint::PlatformError> {
         tonearm_devices: RefCell::default(),
         assistants_connected: RefCell::default(),
         tonearm_pair: Cell::new(0),
+        queue_clicked: Cell::new(None),
+        radio_failed: Cell::new(false),
         discord_link_try: Cell::new(0),
         listen: RefCell::default(),
         presence: Cell::new((None, Instant::now())),
@@ -11384,6 +11390,11 @@ translate: Cell::new(load_translate()),
     });
     on!(on_lyrics_width_changed, |app| app.rewrap_lyrics());
     on!(on_queue_activated, |app, index| {
+        // The second click of a double click would land on the song that
+        // slid under the mouse.
+        if app.queue_clicked.replace(Some(Instant::now())).is_some_and(|at| at.elapsed() < Duration::from_millis(500)) {
+            return;
+        }
         if !app.party_remote_pick(index as usize) && !app.connect_remote_pick(index as usize) {
             let index = app.party_bring(index as usize);
             app.change_by("picked in the queue").play_index(index);

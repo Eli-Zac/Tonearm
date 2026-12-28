@@ -5559,7 +5559,13 @@ component Overlay inherits Rectangle {
             Opener.opened(root.from-x, root.from-y);
         }
     }
-    init => { root.take-opener(); }
+    // When it opened: a click off a dialog closes it only once it has been
+    // there a moment, or the second of a double click would.
+    property <duration> opened-at;
+    init => {
+        root.opened-at = animation-tick();
+        root.take-opener();
+    }
     // Opened again elsewhere while still open.
     changed opened-on => {
         if root.open {
@@ -5568,6 +5574,7 @@ component Overlay inherits Rectangle {
     }
     changed open => {
         if self.open {
+            root.opened-at = animation-tick();
             root.take-opener();
             keys.focus();
         } else {
@@ -5656,7 +5663,7 @@ component Overlay inherits Rectangle {
         width: root.through ? root.from-width : root.width;
         height: root.through ? root.from-height : root.height;
         mouse-cursor: root.anchored && Opener.lit ? pointer : default;
-        clicked => { root.closed(); }
+        clicked => { if root.anchored || animation-tick() - root.opened-at > 400ms { root.closed(); } }
         pointer-event(event) => {
             if root.anchored && event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
                 root.closed();
@@ -5669,7 +5676,7 @@ component Overlay inherits Rectangle {
         y: 0;
         width: root.width;
         height: 64px;
-        tapped => { root.closed(); }
+        tapped => { if animation-tick() - root.opened-at > 400ms { root.closed(); } }
     }
     keys := FocusScope {
         // Otherwise, once it has lost focus, it takes the next press

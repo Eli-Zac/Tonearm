@@ -206,6 +206,8 @@ private fun QueuePane(
     var tempos by remember { mutableStateOf(emptyMap<String, SongTempo>()) }
     // A drag among the songs up next.
     val drag = remember { RowDrag() }
+    // When a song was last tapped.
+    var picked by remember { mutableLongStateOf(0L) }
     // A guest where the host or the mode only lets others add songs: the list is to look at.
     var locked by remember { mutableStateOf(core.party()?.let { !it.canReorder } ?: false) }
     // Not dragged while the votes order it, by the host either.
@@ -382,7 +384,13 @@ private fun QueuePane(
                             // is drawn over the list.
                             modifier = Modifier.rowShift(drag, i, rowPx).padding(horizontal = SIDE),
                             onClick = if (locked) null else {
-                                { scope.launch(Dispatchers.IO) { runCatching { core.skipTo(place.toUInt()) } } }
+                                {
+                                    // The second tap of a double tap would
+                                    // land on the song that slid under it.
+                                    val now = android.os.SystemClock.uptimeMillis()
+                                    if (now - picked > 500) scope.launch(Dispatchers.IO) { runCatching { core.skipTo(place.toUInt()) } }
+                                    picked = now
+                                }
                             },
                             onLongClick = { onMenu(song, if (removable) place else null) },
                         )

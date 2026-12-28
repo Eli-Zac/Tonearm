@@ -350,6 +350,9 @@ impl App {
             return;
         }
         self.ui.invoke_show_side_panel(1);
+        // The panel comes up under the mouse, where a double click's second
+        // click would play a song from the queue.
+        self.queue_clicked.set(Some(std::time::Instant::now()));
         self.party_join(link.to_string());
     }
 
