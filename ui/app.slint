@@ -3388,6 +3388,9 @@ component PillButton inherits Rectangle {
     in property <bool> bars-running;
     // Spotify's toolbar size: 32 px tall, a little smaller text.
     in property <bool> small;
+    // On a card, which is a box already: the words alone, their box coming
+    // under the mouse as far out as a row's hover there. Small, words only.
+    in property <bool> quiet;
     // An outline icon before the label: path commands in a 24-unit box.
     in property <string> icon;
     // Or one from the icon font.
@@ -3414,10 +3417,11 @@ component PillButton inherits Rectangle {
     callback menu-clicked();
     property <length> chevron: root.split ? IconSize.control + 20px : 0px;
     property <bool> hot: ((touch.has-hover || chevron-touch.has-hover) && !Scroll.active) || (root.split && Opener.lights(root.absolute-position.x + root.width - root.chevron, root.absolute-position.y));
-    property <length> start: root.bars ? 36px : root.icon != "" || root.glyph != "" ? (root.small ? 38px : 42px) : root.small ? 14px : 18px;
-    height: stacked ? 54px : small ? 32px : 36px;
+    property <length> start: root.bars ? 36px : root.icon != "" || root.glyph != "" ? (root.small ? 38px : 42px) : root.end;
+    property <length> end: root.quiet ? Edge.row : root.small ? 14px : 18px;
+    height: stacked ? 54px : quiet ? 28px : small ? 32px : 36px;
     // As wide as its words need; given another width, they stay in its middle.
-    out property <length> natural: label.preferred-width + root.start + (small ? 14px : 18px) + root.chevron;
+    out property <length> natural: label.preferred-width + root.start + root.end + root.chevron;
     width: root.natural;
     property <length> slack: (root.width - root.natural) / 2;
     // Stacked, as round as a button of the usual height beside it.
@@ -3428,6 +3432,7 @@ component PillButton inherits Rectangle {
         : primary ? (root.hot ? #ffffff : #f0f0f3)
         : danger ? (root.hot ? #ff4f6d33 : #ff4f6d1a)
         : over-picture ? (touch.has-hover ? #747474b3 : #5c5c5c99)
+        : quiet && !root.hot ? #ffffff00
         : (root.hot ? #ffffff24 : #ffffff14);
     border-width: over-picture ? 1px : 0px;
     border-color: #ffffff1a;
@@ -3476,7 +3481,8 @@ component PillButton inherits Rectangle {
         width: root.stacked ? root.width : self.preferred-width;
         height: root.stacked ? 16px : root.height;
         text: root.text;
-        color: !root.enabled ? Theme.faint : primary && danger ? #ffffff : primary ? #08080a : danger ? #ff8095 : Theme.text;
+        color: !root.enabled ? Theme.faint : primary && danger ? #ffffff : primary ? #08080a : danger ? #ff8095 : quiet && !root.hot ? Theme.dim : Theme.text;
+        animate color { duration: Fade.hover; }
         font-size: root.stacked ? 12px : root.small ? 13px : 14px;
         font-weight: 600;
         overflow: root.stacked ? elide : clip;
@@ -6873,12 +6879,15 @@ component CardHeader inherits Rectangle {
     height: 42px;
     Heading {
         x: 2 * Edge.row;
-        y: 6px;
-        width: parent.width - 4 * Edge.row;
+        y: Edge.row;
+        // The button's words end as far in as the title starts.
+        width: parent.width - 3 * Edge.row;
+        height: 28px;
         title: root.title;
         small: true;
         if root.action != "": PillButton {
             small: true;
+            quiet: true;
             text: root.action;
             clicked => { root.acted(); }
         }

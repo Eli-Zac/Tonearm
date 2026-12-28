@@ -24,8 +24,9 @@
   boxes. Loose words go in `OverlayWords`; the UI crate's build refuses an
   overlay with an edge of its own or words outside one.
 - On Windows a heading with buttons is `Heading`, large or small, and its
-  buttons are small `PillButton`s. A button with words always shows its box;
-  an icon's shows only under the mouse.
+  buttons are small `PillButton`s. A button with words always shows its box,
+  but for one in a card's heading (`CardHeader`), the card being a box
+  already; an icon's shows only under the mouse.
 - Slint centres an element given a width but no `x`, or a height but no
   `y`. Give each its place, or mark one meant to be centred `// centred` on
   its size line; the UI crate's build refuses any other.
