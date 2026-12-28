@@ -36,15 +36,16 @@ object Tonearm {
     val raised = Color(0xFF1C1C21)
     val hover = Color(0x12FFFFFF)
     val line = Color(0x14FFFFFF)
+    /** The thin line just inside a picture's edge (`outlined`). */
+    val outline = Color(0x26FFFFFF)
     val text = Palette.text
     val dim = Palette.dim
     val faint = Palette.faint
     val accent = Palette.accent
-    val radius = 14.dp
     /** Every button with words on it, as the desktop's Theme.button-radius.
      *  Icon-only buttons stay round. */
     val button = 10.dp
-    /** A panel's corners: cards, dialogs and the sheets' tops, as the
+    /** A panel's corners: cards, tiles, dialogs and the sheets' tops, as the
      *  desktop's cards and pop-ups. */
     val panel = 12.dp
 
@@ -53,7 +54,7 @@ object Tonearm {
     // two buttons can't end up looking different.
 
     /** Big tiles: the mini player, mood tiles, cover cards, quick picks. */
-    val tileShape = androidx.compose.foundation.shape.RoundedCornerShape(radius)
+    val tileShape = androidx.compose.foundation.shape.RoundedCornerShape(panel)
     /** Cards, dialogs, panels and the rows of a choice list. */
     val panelShape = androidx.compose.foundation.shape.RoundedCornerShape(panel)
     /** A sheet rising from the bottom: its top corners. */
@@ -81,9 +82,8 @@ object Tonearm {
     fun artShape(size: Dp) = androidx.compose.foundation.shape.RoundedCornerShape(
         when {
             size < 40.dp -> 4.dp
-            size < 60.dp -> 6.dp
             size < 100.dp -> 8.dp
-            else -> 12.dp
+            else -> panel
         },
     )
 

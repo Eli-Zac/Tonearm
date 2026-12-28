@@ -210,7 +210,7 @@ private fun Grid(artists: List<MixArtistChoice>?, failed: String?, onRetry: () -
                 // Bones in the grid's own shape while the names are found.
                 items(12) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Bone(Modifier.fillMaxWidth().aspectRatio(1f), CircleShape)
+                        Bone(Modifier.fillMaxWidth().aspectRatio(1f).outlined(CircleShape), CircleShape)
                         Bone(Modifier.padding(top = 12.dp).width(70.dp).height(14.dp))
                     }
                 }

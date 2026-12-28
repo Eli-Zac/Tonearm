@@ -479,7 +479,7 @@ private fun MixRims(elapsed: () -> Float, length: Float, pad: Float, modifier: M
             if (f.hold <= 0.01f) return@Canvas
             val rim = Color.White.copy(alpha = 0.14f * f.hold)
             val stroke = Stroke(1.dp.toPx())
-            val radius = Tonearm.radius.toPx()
+            val radius = Tonearm.panel.toPx()
             // Where each cover is drawn and how big, as the layers above
             // have them, so the outline stays on its edges while the covers
             // scale into and out of place. A cover's corners scale with it.
@@ -604,7 +604,7 @@ private fun CoverFace(
     /** The song playing, at rest: a tap shows its controls. */
     current: Boolean = false,
 ) {
-    Box(modifier.clip(Tonearm.tileShape).background(Tonearm.raised)) {
+    Box(modifier.clip(Tonearm.tileShape).outlined(Tonearm.tileShape).background(Tonearm.raised)) {
         // The smaller cover the lists and the media session have loaded
         // already, under the big one while it comes, so a song that has
         // just arrived (from a remote's device, most often) is never blank.

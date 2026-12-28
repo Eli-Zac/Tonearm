@@ -311,9 +311,15 @@ fun Picture(model: Any?, modifier: Modifier = Modifier.fillMaxSize(), steady: Bo
     }
 }
 
+/** The thin line every cover and face has just inside its edge, so a dark one
+ *  still ends somewhere on a black page. Not for one that runs to the edges
+ *  of what it is on (`RectangleShape`). */
+fun Modifier.outlined(shape: Shape): Modifier =
+    if (shape === androidx.compose.ui.graphics.RectangleShape) this else border(1.dp, Tonearm.outline, shape)
+
 @Composable
 fun Art(url: String?, size: Dp, shape: Shape = Tonearm.artShape(size), modifier: Modifier = Modifier, width: Dp = size) {
-    Box(modifier.size(width, size).clip(shape)) {
+    Box(modifier.size(width, size).clip(shape).outlined(shape)) {
         Picture(url?.ifEmpty { null }, Modifier.matchParentSize(), within = Modifier.background(Tonearm.raised))
     }
 }
@@ -816,7 +822,7 @@ fun GridRow(item: Item, playing: Boolean, onClick: () -> Unit, onMenu: () -> Uni
 fun FeatureCard(item: Item, size: Dp, actions: Actions) {
     val song = item.videoId != null
     Box(
-        Modifier.size(size).clip(Tonearm.panelShape)
+        Modifier.size(size).clip(Tonearm.panelShape).outlined(Tonearm.panelShape)
             .combinedClickable(onClick = { actions.tap(item) }, onLongClick = { actions.menu(item) }),
     ) {
         Picture(item.thumb.ifEmpty { null }, within = Modifier.background(Tonearm.raised))
@@ -877,7 +883,7 @@ fun ItemCard(item: Item, width: Dp, wide: Boolean, actions: Actions) {
         ),
     ) {
         Box {
-            Picture(item.thumb.ifEmpty { null }, Modifier.width(width).height(artHeight).clip(shape), within = Modifier.background(Tonearm.raised))
+            Picture(item.thumb.ifEmpty { null }, Modifier.width(width).height(artHeight).clip(shape).outlined(shape), within = Modifier.background(Tonearm.raised))
             // Albums, playlists and mixes play from the card, as on desktop.
             if (item.videoId == null && !item.round() && item.browseId != DJ_MAKING) {
                 Box(

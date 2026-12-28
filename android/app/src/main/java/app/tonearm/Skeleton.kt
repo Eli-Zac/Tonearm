@@ -309,7 +309,7 @@ fun BlankCard(seed: Int, actions: Actions) = Bones {
 @Composable
 fun ArtRowBones(modifier: Modifier, shape: Shape = Tonearm.artShape(48.dp)) {
     Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Bone(Modifier.size(48.dp), shape)
+        Bone(Modifier.size(48.dp).outlined(shape), shape)
         TextBones(Modifier.weight(1f).padding(start = 14.dp))
     }
 }

@@ -310,9 +310,9 @@ fun SongListener(
                                     scaleX = s
                                     scaleY = s
                                 }
-                                .clip(Tonearm.artShape(COVER)).background(Tonearm.raised),
+                                .clip(Tonearm.artShape(COVER)).outlined(Tonearm.artShape(COVER)).background(Tonearm.raised),
                         ) {
-                            Art(song.cover.ifEmpty { match?.thumb }, COVER, Tonearm.artShape(COVER))
+                            Art(song.cover.ifEmpty { match?.thumb }, COVER, androidx.compose.ui.graphics.RectangleShape)
                             // The album's moving cover, as Now playing shows it.
                             motion?.let { MotionCover(it, Modifier.fillMaxSize()) }
                         }

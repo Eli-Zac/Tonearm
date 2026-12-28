@@ -567,7 +567,7 @@ private fun FolderCard(folder: QuickFolder, modifier: Modifier, onOpen: () -> Un
     Box(
         modifier
             .aspectRatio(1f)
-            .clip(Tonearm.tileShape)
+            .clip(Tonearm.tileShape).outlined(Tonearm.tileShape)
             .combinedClickable(onClick = onOpen, onLongClick = onMenu),
     ) {
         val covers = folder.items.take(4).map { it.thumb.ifEmpty { null } }
@@ -625,7 +625,7 @@ private fun QuickAccessSkeleton() {
         Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             repeat(3) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    repeat(3) { Bone(Modifier.weight(1f).aspectRatio(1f), Tonearm.tileShape) }
+                    repeat(3) { Bone(Modifier.weight(1f).aspectRatio(1f).outlined(Tonearm.tileShape), Tonearm.tileShape) }
                 }
             }
         }
@@ -658,7 +658,7 @@ private fun QuickCard(
     Box(
         modifier
             .aspectRatio(1f)
-            .clip(Tonearm.tileShape)
+            .clip(Tonearm.tileShape).outlined(Tonearm.tileShape)
             .combinedClickable(
                 onClick = { if (!quiet()) actions.tap(item) },
                 onLongClick = if (held) null else ({ actions.menu(item) }),
