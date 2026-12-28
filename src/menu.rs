@@ -166,6 +166,8 @@ pub enum Prompt {
     RenameFolder(String),
     /// A length of its own for the sleep timer.
     SleepLength,
+    /// Yes to forgetting the listening history.
+    ClearHistory,
 }
 
 /// Where a right click came from, as the window numbers it.
@@ -993,6 +995,11 @@ impl App {
         self.ask_new_playlist_dialog(item, false);
     }
 
+    pub(crate) fn ask_clear_history(&self) {
+        self.ask(Prompt::ClearHistory, tonearm_core::listening::CLEAR_TITLE, "Clear", "", true);
+        self.ui.set_prompt_about(tonearm_core::listening::clear_about().into());
+    }
+
     /// Asks before deleting a playlist, as Edit playlist's Delete does.
     pub(crate) fn ask_delete_playlist(&self, playlist: String, title: String) {
         let question = format!("Delete {title}?");
@@ -1032,6 +1039,7 @@ impl App {
         let Some(prompt) = self.prompt.borrow_mut().take() else { return };
         let client = self.client.clone();
         match prompt {
+            Prompt::ClearHistory => self.clear_history(),
             Prompt::Delete(playlist, title) => {
                 self.api.run(move || {
                     let result = client.delete_playlist(&playlist);

@@ -54,6 +54,14 @@ const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS pictures (artist TEXT PRIMARY KEY, url TEXT NOT NULL) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS notes (name TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;";
 
+/// What both apps ask before [`clear`].
+pub const CLEAR_TITLE: &str = "Clear listening history?";
+
+pub fn clear_about() -> String {
+    let everywhere = if crate::account::current().is_some() { ", on every device signed in to your Tonearm account" } else { "" };
+    format!("What you played, your listening stats and your recent searches are erased{everywhere}. This can't be undone.")
+}
+
 fn db() -> MutexGuard<'static, Option<Connection>> {
     static DB: OnceLock<Mutex<Option<Connection>>> = OnceLock::new();
     DB.get_or_init(|| Mutex::new(open().map_err(|e| eprintln!("listening: {e}")).ok())).lock().unwrap_or_else(|e| e.into_inner())

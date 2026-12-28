@@ -4473,6 +4473,8 @@ impl App {
             suggest::save_recent("");
         });
         self.show_recent_searches();
+        // Home's kept page still shows what was played.
+        forget_pages();
         self.toast_icon(crate::ToastIcon::Done, "Listening history cleared");
     }
 
@@ -11296,7 +11298,7 @@ translate: Cell::new(load_translate()),
     on!(on_search_tab_picked, |app, tab| app.pick_search_tab(tab.max(0) as usize));
     on!(on_suggestion_picked, |app, index| app
         .suggestion_picked(index as usize));
-    on!(on_clear_history, |app| app.clear_history());
+    on!(on_clear_history, |app| app.ask_clear_history());
     on!(on_logs_open, |app| app.open_logs());
     on!(on_sound_sync_open, |app| app.sound_sync_show());
     on!(on_sound_sync_moved, |app, index, step| app.sound_sync_moved(index, step));

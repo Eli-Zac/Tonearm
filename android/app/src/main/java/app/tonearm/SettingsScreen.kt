@@ -1012,6 +1012,7 @@ private fun PrivacyPage(core: Core, onOpen: (String) -> Unit, onToast: (String) 
         onOpen(SettingsPages.stealth)
     }
     SettingsHeading("History")
+    var clearing by remember { mutableStateOf(false) }
     val signedIn = remember(Prefs.version) { core.connections().tonearmSignedIn }
     Card {
         SettingRow(
@@ -1021,16 +1022,28 @@ private fun PrivacyPage(core: Core, onOpen: (String) -> Unit, onToast: (String) 
                 else "It stays on this phone, in storage only Tonearm can read.",
             Modifier.padding(20.dp),
         ) {
-            PillButton("Clear") {
-                scope.launch {
-                    withContext(Dispatchers.IO) { core.clearHistory() }
-                    onToast("Listening history cleared")
-                }
-            }
+            PillButton("Clear") { clearing = true }
         }
     }
     val waiting = remember { waitingLine() }
     SubpageRow("Waiting to send", waiting, icon = Icons.clock) { onOpen(SettingsPages.waiting) }
+    if (clearing) {
+        ConfirmDialog(
+            title = core.clearHistoryTitle(),
+            text = core.clearHistoryAbout(),
+            confirm = "Clear",
+            danger = true,
+            onDismiss = { clearing = false },
+        ) {
+            clearing = false
+            scope.launch {
+                withContext(Dispatchers.IO) { core.clearHistory() }
+                // Home's kept page still shows what was played.
+                forgetPages()
+                onToast("Listening history cleared")
+            }
+        }
+    }
 }
 
 /** The most plays listed for each service; the rest are counted. */

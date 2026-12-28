@@ -403,6 +403,14 @@ impl Tonearm {
         offline::clear_cache();
     }
 
+    pub fn clear_history_title(&self) -> String {
+        tonearm_core::listening::CLEAR_TITLE.into()
+    }
+
+    pub fn clear_history_about(&self) -> String {
+        tonearm_core::listening::clear_about()
+    }
+
     /// Forgets what was played and opened, and the recent searches, as the
     /// desktop's Clear does.
     pub fn clear_history(&self) {
