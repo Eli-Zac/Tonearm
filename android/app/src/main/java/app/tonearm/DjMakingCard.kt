@@ -459,7 +459,7 @@ fun DjMakingCard(@Suppress("UNUSED_PARAMETER") first: String, strip: Boolean = f
             runCatching { uniffi.tonearm_android.djLines(part.toUByte()) }.getOrDefault(emptyList())
         }
         fun nextLine(): Pair<String, String> {
-            if (card.finished) return "All done…" to "here are today's mixes"
+            if (card.finished) return noneMade().let { if (it.isEmpty()) "All done…" to "here are today's mixes" else it[0] to it[1] }
             val all = linesFor(card.progress?.part?.toInt() ?: 0)
             val pick = all.filter { it != card.lastLine }.randomOrNull() ?: all.firstOrNull() ?: return "Cooking…" to "up today's mixes"
             card.lastLine = pick
@@ -606,12 +606,15 @@ fun DjMakingCard(@Suppress("UNUSED_PARAMETER") first: String, strip: Boolean = f
     }
 }
 
+private fun noneMade(): List<String> = runCatching { uniffi.tonearm_android.djNoneMade() }.getOrDefault(emptyList())
+
 /** The strip the card shrinks to: a countdown to the next mixes, at
  *  midnight UTC, and when that is by the local clock. */
 @Composable
 private fun DjStrip(modifier: Modifier) {
     // Both only read the clock, so the strip has them from its first frame.
     val start = remember { runCatching { uniffi.tonearm_android.djSecondsToNext().toLong() }.getOrDefault(0L) }
+    val none = remember { noneMade() }
     val words = remember { runCatching { uniffi.tonearm_android.djNextInWords() }.getOrDefault("tomorrow") }
     var left by remember { mutableLongStateOf(start) }
     LaunchedEffect(Unit) {
@@ -623,8 +626,13 @@ private fun DjStrip(modifier: Modifier) {
     }
     BoxWithConstraints(modifier.padding(start = 18.dp, end = 72.dp)) {
         val clock = "%d:%02d:%02d".format(left / 3600, left / 60 % 60, left % 60)
-        Text("Fresh mixes in $clock", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false)
-        Text("Come back $words", color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        // The strip's height is fixed: large text grows only as far as both lines fit.
+        val density = LocalDensity.current
+        val size = with(density) { minOf(16.dp * minOf(fontScale, 1.2f), maxWidth / 13).toSp() }
+        Column {
+            Text(none.getOrNull(2) ?: "Fresh mixes in $clock", color = Color.White, fontSize = size, lineHeight = size * 1.25f, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false)
+            Text(none.getOrNull(3) ?: "Come back $words", color = Color.White.copy(alpha = 0.7f), fontSize = size * 0.8f, lineHeight = size, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 

@@ -1417,6 +1417,16 @@ fn next_midnight() -> chrono::DateTime<chrono::Utc> {
     (today + chrono::Days::new(1)).and_hms_opt(0, 0, 0).unwrap_or_default().and_utc()
 }
 
+/// Whether there are mixes today. With too little listening to make any,
+/// Home's card says so instead of counting down to more.
+pub fn any_made() -> bool {
+    !current().is_empty()
+}
+
+/// The making's last line and, under it, the strip's two, with no mixes.
+pub const NONE_MADE: ((&str, &str), (&str, &str)) =
+    (("Not yet…", "play more songs to get your mixes"), ("Your mixes come here", "Play more songs to get them"));
+
 /// When the next mixes come, in words for the strip: "today at 10 am",
 /// "tomorrow" or "tomorrow at 10:30 am", by the local clock.
 pub fn next_in_words() -> String {

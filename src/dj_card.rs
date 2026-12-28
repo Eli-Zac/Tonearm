@@ -367,7 +367,8 @@ impl Card {
         self.queued = None;
         // The line showing is up its full time first, and "All done" as long.
         let from = self.next_line.max(self.words_free).max(now);
-        let typed = self.change(from, ("All done…", "here are today's mixes"), false);
+        let last = if tonearm_core::dj::any_made() { ("All done…", "here are today's mixes") } else { tonearm_core::dj::NONE_MADE.0 };
+        let typed = self.change(from, last, false);
         self.words_free = typed;
         self.next_line = f64::INFINITY;
         let at = typed + LINE_HOLD;
@@ -601,6 +602,19 @@ fn shrink(card: &Card, now: f64) -> f32 {
     1.0 - (1.0 - t).powi(3)
 }
 
+/// The strip's two lines: the time left, or with no mixes how they come.
+fn count_down(card: &DjCard, next: Instant, words: &str) {
+    if !tonearm_core::dj::any_made() {
+        let (title, under) = tonearm_core::dj::NONE_MADE.1;
+        card.set_count(title.into());
+        card.set_come_back(under.into());
+        return;
+    }
+    let left = next.saturating_duration_since(Instant::now()).as_secs();
+    card.set_count(format!("Fresh mixes in {}:{:02}:{:02}", left / 3600, left / 60 % 60, left % 60).into());
+    card.set_come_back(format!("Come back {words}").into());
+}
+
 /// Starts the card, a frame at a time, while `showing` says Home has it,
 /// holding still while `covered` says it can't be seen.
 /// When the making is over and "All done" has been seen, the card shrinks
@@ -680,9 +694,7 @@ pub fn start(ui: &AppWindow, showing: impl Fn() -> bool + 'static, covered: impl
             if resting {
                 let g = ui.global::<DjCard>();
                 g.set_small(1.0);
-                let left = next.saturating_duration_since(std::time::Instant::now()).as_secs();
-                g.set_count(format!("Fresh mixes in {}:{:02}:{:02}", left / 3600, left / 60 % 60, left % 60).into());
-                g.set_come_back(format!("Come back {words}").into());
+                count_down(&g, next, &words);
                 return;
             }
             CARD.with(|c| {
@@ -697,9 +709,7 @@ pub fn start(ui: &AppWindow, showing: impl Fn() -> bool + 'static, covered: impl
                 let finished = card.finished.is_some();
                 g.set_small(shrink(&card, now));
                 if card.shrunk.is_some() {
-                    let left = next.saturating_duration_since(std::time::Instant::now()).as_secs();
-                    g.set_count(format!("Fresh mixes in {}:{:02}:{:02}", left / 3600, left / 60 % 60, left % 60).into());
-                    g.set_come_back(format!("Come back {words}").into());
+                    count_down(&g, next, &words);
                 }
                 g.set_step(if finished { STEP_NAMES.len() as i32 } else { step as i32 });
                 g.set_fill(card.step_fill(now));
