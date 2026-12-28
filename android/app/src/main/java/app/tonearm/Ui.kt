@@ -1004,7 +1004,8 @@ fun SectionHeader(title: String, onShowAll: (() -> Unit)?, onPlayAll: (() -> Uni
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Title(title, size = 20.sp, weight = FontWeight.Bold, modifier = Modifier.weight(1f))
-        onPlayAll?.let { PillButton("Play all", small = true, modifier = Modifier.padding(end = 4.dp), onClick = it) }
+        // On the page's edge when there is no arrow after it.
+        onPlayAll?.let { PillButton("Play all", small = true, modifier = Modifier.padding(end = if (onShowAll == null) 8.dp else 4.dp), onClick = it) }
         onShowAll?.let { ShowAllArrow(it) }
     }
 }
