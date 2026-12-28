@@ -269,6 +269,12 @@ fn fetched() -> std::sync::MutexGuard<'static, std::collections::HashMap<String,
     FETCHED.get_or_init(Default::default).lock().unwrap()
 }
 
+/// The songs whose sound couldn't be fetched when last tried.
+fn unfetched() -> std::sync::MutexGuard<'static, std::collections::HashSet<String>> {
+    static UNFETCHED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
+    UNFETCHED.get_or_init(Default::default).lock().unwrap()
+}
+
 /// How long before a song whose fetch failed is tried again.
 const FETCH_RETRY: std::time::Duration = std::time::Duration::from_secs(60);
 
@@ -462,8 +468,14 @@ impl Tonearm {
                 .resolve(&id)
                 .and_then(|stream| tonearm_core::audio::fetch_all(&stream.url, &stream.headers));
             match bytes {
-                Ok(bytes) => tonearm_core::analysis::submit_at(&id, &bytes, tonearm_core::analysis::Priority::Now),
-                Err(message) => eprintln!("tonearm: analysing {id} for the editor: {message}"),
+                Ok(bytes) => {
+                    unfetched().remove(&id);
+                    tonearm_core::analysis::submit_at(&id, &bytes, tonearm_core::analysis::Priority::Now);
+                }
+                Err(message) => {
+                    eprintln!("tonearm: analysing {id} for the editor: {message}");
+                    unfetched().insert(id);
+                }
             }
         });
     }
@@ -471,6 +483,12 @@ impl Tonearm {
 
 #[uniffi::export]
 impl Tonearm {
+    /// Whether the editor waits on a song whose sound couldn't be fetched.
+    pub fn mix_editor_no_sound(&self, from: pages::Item, to: pages::Item) -> bool {
+        let failed = unfetched();
+        [from.video_id, to.video_id].into_iter().flatten().any(|id| failed.contains(&id) && !tonearm_core::library::has_analysis(&id))
+    }
+
     /// Drops every saved analysis, for testing the shared ones on the
     /// server: `am start -n app.tonearm/.MainActivity --ez forget_analyses true`.
     pub fn forget_analyses(&self) -> u32 {

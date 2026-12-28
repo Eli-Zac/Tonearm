@@ -181,6 +181,7 @@ fun MixSheet(
             .onSuccess { if (settings == current) data = it }
     }
 
+    var noSound by remember { mutableStateOf(false) }
     // Until both songs are analysed the editor looks again, so the skeleton
     // waveforms give way to the real ones as soon as they are there. A song
     // waiting its turn, or not started yet, counts, not only one being worked
@@ -191,6 +192,7 @@ fun MixSheet(
             try {
                 val current = settings ?: break
                 data = withContext(Dispatchers.IO) { core.mixEditorView(from, to, current) }
+                noSound = core.mixEditorNoSound(from, to)
             } catch (e: Exception) {
                 onError(e.message ?: "Couldn't load song analysis")
                 break
@@ -433,6 +435,8 @@ fun MixSheet(
             // Songs not analysed yet have to be fetched first.
             if (!Connection.online && data != null && (data?.from?.analysed != true || data?.to?.analysed != true)) {
                 Dim("You're offline. The songs' waveforms show once you're back online.", 13.sp, lines = 2, modifier = Modifier.padding(bottom = 12.dp))
+            } else if (data != null && noSound) {
+                Dim("Couldn't load one of these songs to analyse it. Trying again in a minute.", 13.sp, lines = 2, modifier = Modifier.padding(bottom = 12.dp))
             }
             val picture = data?.picture
             if (picture == null) {
@@ -499,12 +503,11 @@ fun MixSheet(
                 to, data?.to?.bpm, data?.to?.camelot, data?.to?.keyColor,
                 data == null || data?.to?.analyzing == true, data?.whyUnmatched,
             )
-            Box(Modifier.fillMaxWidth().height(18.dp), contentAlignment = Alignment.CenterStart) {
+            Box(Modifier.fillMaxWidth().height(lineHeight(28)), contentAlignment = Alignment.CenterStart) {
                 if (!data?.whyUnmatched.isNullOrEmpty()) {
-                    Title(data!!.whyUnmatched, size = 11.sp, color = Color(0xFFF5A524), weight = FontWeight.Medium)
+                    Title(data!!.whyUnmatched, size = 11.sp, color = Color(0xFFF5A524), weight = FontWeight.Medium, lines = 2)
                 }
             }
-            Spacer(Modifier.height(10.dp))
             Dim("Presets", 12.sp, modifier = Modifier.fillMaxWidth(), lines = 1)
             Spacer(Modifier.height(6.dp))
             if (data == null) {
@@ -618,7 +621,7 @@ private fun SongLine(
         Spacer(Modifier.width(10.dp))
         Title(
             item.title + if (item.artist.isNotEmpty()) "  •  ${item.artist}" else "",
-            size = 14.sp, modifier = Modifier.weight(1f),
+            size = 14.sp, modifier = Modifier.weight(1f).padding(end = 8.dp),
         )
         if (bpm.isNullOrEmpty()) {
             if (analyzing) Bone(Modifier.width(48.dp).height(12.dp)) else Spacer(Modifier.width(48.dp))

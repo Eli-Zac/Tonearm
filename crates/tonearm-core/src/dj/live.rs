@@ -31,7 +31,7 @@ pub const PICKING: &str = "Picking as it goes";
 /// Said as a set starts with no songs gathered yet (`songs_kept`).
 pub const GETTING_READY: &str = "Getting your songs ready. This takes about a minute the first time.";
 /// In the genres' place when there are none to pick from.
-pub const NO_GENRES: &str = "Genres show here once you've played more music. You can still start without one.";
+pub const NO_GENRES: &str = "Genres show here once you've played more music.";
 
 /// Songs looked ahead from a pick, and how many ways are followed at each.
 const AHEAD: usize = 3;
