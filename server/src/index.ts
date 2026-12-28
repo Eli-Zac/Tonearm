@@ -26,6 +26,8 @@ interface Env extends MailEnv, discord.DiscordEnv, friends.FriendsEnv, transitio
   PARTY_LINK: string;
   TRANSITION_LINK: string;
   WRITES: { limit(o: { key: string }): Promise<{ success: boolean }> }; // wrangler.jsonc "ratelimits"
+  PAIR_TRIES: Env["WRITES"];
+  PARTY_TRIES: Env["WRITES"];
 }
 
 const CODE_TTL_MS = 10 * 60_000;
@@ -239,7 +241,9 @@ async function checkSignInCode(env: Env, email: string, given: string): Promise<
 
 const PAIR_TTL_MS = 5 * 60_000;
 const PAIR_LIVE_MAX = 5; // codes an account can have open at once
-const PAIR_FAILS_PER_MINUTE = 30; // wrong guesses, across everyone
+// Wrong guesses across everyone, for guessing from many addresses at once:
+// far more than people mistype. Each address has its own limit (`tryCode`).
+const PAIR_FAILS_PER_MINUTE = 2000;
 // 31 letters and digits with no look-alikes: 8 of them are about 40 bits.
 const PAIR_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 
@@ -252,6 +256,26 @@ function pairCode(): string {
     }
   }
   return out;
+}
+
+/** Holds back an address trying codes over and over, and nobody else. */
+async function tryCode(req: Request, tries: Env["WRITES"]) {
+  const ip = req.headers.get("cf-connecting-ip") ?? "";
+  // One home or phone has a whole /64 of IPv6 addresses.
+  const key = ip.includes(":") ? network(ip) : ip;
+  if (tries && !(await tries.limit({ key })).success) throw new Fail(429, "too many codes tried; wait a minute");
+}
+
+/** The first four groups of an IPv6 address, its "::" written out. */
+function network(ip: string): string {
+  const [head, tail] = ip.split("::");
+  const groups = head ? head.split(":") : [];
+  if (tail !== undefined) {
+    const after = tail ? tail.split(":") : [];
+    while (groups.length + after.length < 8) groups.push("0");
+    groups.push(...after);
+  }
+  return groups.slice(0, 4).join(":");
 }
 
 const pairKey = (code: string) => sha256(`pair:${code.toUpperCase().replace(/[^A-Z0-9]/g, "")}`);
@@ -279,6 +303,7 @@ async function claimPairing(req: Request, env: Env): Promise<Response> {
   const model = String(input.model ?? "").trim().slice(0, 60);
   const now = Date.now();
   const wrong = new Fail(400, "that pairing code isn't right or has expired");
+  await tryCode(req, env.PAIR_TRIES);
 
   await env.DB.prepare("DELETE FROM pair_fails WHERE at < ?").bind(now - 60_000).run();
   const fails = await env.DB.prepare("SELECT COUNT(*) AS n FROM pair_fails").first();
@@ -677,7 +702,7 @@ function hasLooks(data: string): boolean {
   }
 }
 
-const PARTY_FAILS_PER_MINUTE = 60; // lookups of codes that don't exist, across everyone
+const PARTY_FAILS_PER_MINUTE = 3000; // lookups of codes that don't exist, across everyone, as for pairing
 
 const room = (env: Env, code: string) => env.PARTY.get(env.PARTY.idFromName(code));
 
@@ -761,6 +786,7 @@ async function partyRoute(req: Request, env: Env, path: string): Promise<Respons
   }
   // Guessing: lookups and joins of codes that don't exist are limited.
   if ((op === "" && method === "GET") || op === "/join") {
+    await tryCode(req, env.PARTY_TRIES);
     const now = Date.now();
     await env.DB.prepare("DELETE FROM party_fails WHERE at < ?").bind(now - 60_000).run();
     const fails = await env.DB.prepare("SELECT COUNT(*) AS n FROM party_fails").first();

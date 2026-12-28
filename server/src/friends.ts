@@ -245,6 +245,7 @@ export async function recordActivity(
   if (now && profile && !shows(profile, at)) return;
   if (now) {
     // The app only opened, with a song left paused, is no listening.
+    if (!now.playing && !(await env.DB.prepare("SELECT 1 FROM activity WHERE account_id = ?").bind(accountId).first())) return;
     await env.DB.prepare(
       `INSERT INTO activity (account_id, song, playing, at) VALUES (?, ?, ?, ?)
        ON CONFLICT(account_id) DO UPDATE SET song = excluded.song, playing = excluded.playing,

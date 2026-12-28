@@ -34,7 +34,11 @@
     { "name": "WRITES", "namespace_id": "1001", "simple": { "limit": 120, "period": 60 } },
     // AI assistants' tool calls an account may make a minute, and client
     // registrations from one address (src/assistants.ts).
-    { "name": "ASSISTANT", "namespace_id": "1002", "simple": { "limit": 120, "period": 60 } }
+    { "name": "ASSISTANT", "namespace_id": "1002", "simple": { "limit": 120, "period": 60 } },
+    // Pairing and Party codes one address may try a minute, right or wrong
+    // (src/index.ts). A Party's guests can all be on one Wi-Fi.
+    { "name": "PAIR_TRIES", "namespace_id": "1003", "simple": { "limit": 30, "period": 60 } },
+    { "name": "PARTY_TRIES", "namespace_id": "1004", "simple": { "limit": 120, "period": 60 } }
   ],
   // One PartyRoom per Party (src/party.ts) and one ConnectHub per account
   // (src/connect.ts), with SQLite storage, which the free plan includes.
