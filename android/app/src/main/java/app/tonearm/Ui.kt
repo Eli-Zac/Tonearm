@@ -1004,7 +1004,7 @@ fun SectionHeader(title: String, onShowAll: (() -> Unit)?, onPlayAll: (() -> Uni
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Title(title, size = 20.sp, weight = FontWeight.Bold, modifier = Modifier.weight(1f))
-        onPlayAll?.let { PlayAllPill(it) }
+        onPlayAll?.let { PillButton("Play all", small = true, modifier = Modifier.padding(end = 4.dp), onClick = it) }
         onShowAll?.let { ShowAllArrow(it) }
     }
 }
@@ -1017,20 +1017,6 @@ fun ShowAllArrow(onClick: () -> Unit) {
         Modifier.size(40.dp).clip(Tonearm.iconShape).clickable(onClick = onClick).semantics { contentDescription = "Show all" },
         contentAlignment = Alignment.Center,
     ) { Icon(Icons.right, role = IconRole.Control) }
-}
-
-/** "Play all" outlined, beside a section's title. */
-@Composable
-fun PlayAllPill(onClick: () -> Unit) {
-    Box(
-        Modifier.padding(end = 4.dp).height(34.dp).clip(Tonearm.iconShape)
-            .border(1.dp, Color(0x40FFFFFF), Tonearm.iconShape)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Title("Play all", size = 14.sp)
-    }
 }
 
 /** How many songs an artist's top songs show: four pages of four. */
@@ -1128,7 +1114,7 @@ fun LazyListScope.shelf(
     }
     if (shelf.title.isNotEmpty()) {
         item(contentType = "title") {
-            // Rows of songs to play, as "Song mixes": an outlined "Play all"
+            // Rows of songs to play, as "Song mixes": "Play all"
             // plays them in order, as YouTube Music's.
             val songs = shelf.items.filter { it.videoId != null }
             SectionHeader(

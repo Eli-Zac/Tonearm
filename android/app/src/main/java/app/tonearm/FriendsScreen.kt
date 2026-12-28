@@ -381,8 +381,8 @@ private fun FriendRow(friend: FriendLine, hosting: Boolean, scope: CoroutineScop
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Dim(if (party) "Hosting ${friend.party}" else if (friend.beside) "In your Party" else "Not in your Party", 12.sp, modifier = Modifier.weight(1f).padding(end = 8.dp))
                     val done = if (party) friend.asked else friend.invited
-                    if (!friend.beside) SmallPill(if (party) (if (friend.asked) "Asked" else "Ask to join") else (if (friend.invited) "Invited" else "Invite"), !done) {
-                        if (done) return@SmallPill
+                    if (!friend.beside) PillButton(if (party) (if (friend.asked) "Asked" else "Ask to join") else (if (friend.invited) "Invited" else "Invite"), primary = !done, small = true) {
+                        if (done) return@PillButton
                         scope.call(onToast) { if (party) core.friendsAsk(friend.person.id) else core.friendsInvite(friend.person.id) }
                     }
                 }
@@ -465,8 +465,8 @@ internal fun InviteFriends(core: Core) {
                 Face(friend.person, 36.dp)
                 Title(friend.person.name, size = 15.sp, modifier = Modifier.weight(1f).padding(horizontal = 12.dp))
                 if (friend.beside) Dim("In your Party", 12.sp)
-                else SmallPill(if (friend.invited) "Invited" else "Invite", !friend.invited) {
-                    if (friend.invited) return@SmallPill
+                else PillButton(if (friend.invited) "Invited" else "Invite", primary = !friend.invited, small = true) {
+                    if (friend.invited) return@PillButton
                     scope.call({ android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_SHORT).show() }) {
                         core.friendsInvite(friend.person.id)
                     }
@@ -483,19 +483,6 @@ internal fun Bars(color: Color) {
         listOf(0.5f, 0.8f, 0.35f).forEach { h ->
             Box(Modifier.width(3.dp).fillMaxHeight(h).clip(Tonearm.barShape).background(color))
         }
-    }
-}
-
-/** A short pill for a row: white while it can be pressed, faint once done. */
-@Composable
-private fun SmallPill(text: String, active: Boolean, onClick: () -> Unit) {
-    Box(
-        Modifier.height(28.dp).clip(Tonearm.iconShape)
-            .background(if (active) Color(0xFFF0F0F3) else Color(0x14FFFFFF))
-            .clickable(onClick = onClick).padding(horizontal = 12.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(text, color = if (active) Color(0xFF08080A) else Tonearm.text, fontFamily = Tonearm.font, fontWeight = FontWeight.Bold, fontSize = 12.sp)
     }
 }
 

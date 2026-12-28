@@ -4,6 +4,7 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.*
@@ -57,14 +58,14 @@ fun NowCards(
 }
 
 @Composable
-private fun NowCard(title: String, link: String = "", onLink: () -> Unit = {}, content: @Composable ColumnScope.() -> Unit) {
+private fun NowCard(title: String, button: String = "", onButton: () -> Unit = {}, content: @Composable ColumnScope.() -> Unit) {
     Column(Modifier.fillMaxWidth().clip(Tonearm.panelShape).background(Color(0x0DFFFFFF))) {
-        Row(Modifier.fillMaxWidth().height(lineHeight(48)), verticalAlignment = Alignment.CenterVertically) {
+        // The whole line presses its button, as a section's heading does.
+        val line = if (button.isEmpty()) Modifier else Modifier.clickable(remember { MutableInteractionSource() }, indication = null, onClick = onButton)
+        Row(Modifier.fillMaxWidth().then(line).height(lineHeight(48)), verticalAlignment = Alignment.CenterVertically) {
             Title(title, size = 15.sp, weight = FontWeight.Bold, modifier = Modifier.weight(1f).padding(start = INSET))
-            if (link.isNotEmpty()) {
-                Box(Modifier.fillMaxHeight().clickable(onClick = onLink).padding(horizontal = INSET), contentAlignment = Alignment.Center) {
-                    Title(link, size = 14.sp, color = Tonearm.dim)
-                }
+            if (button.isNotEmpty()) {
+                PillButton(button, small = true, modifier = Modifier.padding(end = INSET), onClick = onButton)
             }
         }
         content()
