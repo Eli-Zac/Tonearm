@@ -697,10 +697,10 @@ impl Tonearm {
         }
         let artist = page.header.as_ref().filter(|h| h.kind == PageKind::Artist && self.client.signed_in());
         if let (Some(artist), Some(header)) = (artist, shown.header.as_mut()) {
-            header.know_liked(&artist.title, artist.channel_id.as_deref());
+            header.know_liked(liked_by::page_of(artist));
             if let Some(reading) = reading_liked.filter(|_| header.liked_count == 0) {
                 let _ = reading.recv_timeout(LIKED_WAIT);
-                header.know_liked(&artist.title, artist.channel_id.as_deref());
+                header.know_liked(liked_by::page_of(artist));
             }
         }
         Ok(shown)
@@ -713,7 +713,7 @@ impl Tonearm {
         let signed_in = self.client.signed_in();
         let mut page = pages::blank_page(pages::Blank::Artist, signed_in);
         if let Some(header) = page.header.as_mut().filter(|_| signed_in) {
-            header.know_liked(&name, Some(id.trim_start_matches("MPLA")));
+            header.know_liked(liked_by::page_id(&name, Some(id.trim_start_matches("MPLA")), None));
         }
         page
     }

@@ -535,8 +535,7 @@ pub fn blank_item(seed: u32) -> Item {
 
 impl Header {
     /// The way to the listener's liked songs by the artist, of those last read.
-    pub(crate) fn know_liked(&mut self, name: &str, channel: Option<&str>) {
-        let liked = tonearm_core::liked_by::page_id(name, channel);
+    pub(crate) fn know_liked(&mut self, liked: String) {
         self.liked_count = tonearm_core::liked_by::counted(&liked).unwrap_or(0) as u32;
         self.liked_page = Some(liked).filter(|_| self.liked_count > 0);
     }

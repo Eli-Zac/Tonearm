@@ -316,6 +316,9 @@ pub struct Header {
     /// Some when the page has a subscribe button, with the channel it follows.
     pub subscribed: Option<bool>,
     pub channel_id: Option<String>,
+    /// An artist's page as their songs name it, which can be apart from
+    /// their own channel above.
+    pub artist_id: Option<String>,
     /// Some when the page can be saved to the library.
     pub liked: Option<bool>,
     /// The playlist behind an album or playlist, for saving it.

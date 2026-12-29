@@ -185,7 +185,7 @@ impl App {
     /// The listener's own songs by the artist on the page, as a page of
     /// their own (`liked_by::page`).
     pub(crate) fn your_songs(self: &Rc<Self>) {
-        let Some(id) = self.page.borrow().header.as_ref().map(|h| liked_by::page_id(&h.title, h.channel_id.as_deref())) else { return };
+        let Some(id) = self.page.borrow().header.as_ref().map(liked_by::page_of) else { return };
         self.open_browse(&id);
     }
 
@@ -226,7 +226,7 @@ impl App {
             return;
         }
         let Some(header) = self.page.borrow().header.clone().filter(|h| h.kind == PageKind::Artist) else { return };
-        let id = liked_by::page_id(&header.title, header.channel_id.as_deref());
+        let id = liked_by::page_of(&header);
         let count = liked_by::counted(&id).unwrap_or(0);
         self.find_liked_on_spotify(id);
         let mut aside = self.ui.get_artist_aside();

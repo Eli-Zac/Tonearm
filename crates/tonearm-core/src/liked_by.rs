@@ -42,17 +42,40 @@ fn kept() -> MutexGuard<'static, Kept> {
     KEPT.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The id of a page of the liked songs by one artist, then the artist's name
-/// and channel, tab between.
+/// The id of a page of the liked songs by one artist, then the artist's
+/// name, their page and their YouTube channel, tabs between.
 pub const PREFIX: &str = "tonearm:liked-by:";
 
-pub fn page_id(name: &str, channel: Option<&str>) -> String {
-    format!("{PREFIX}{name}\t{}", channel.unwrap_or_default())
+/// An artist can have two ids: the page YouTube Music made of them, which
+/// their songs name, and their own YouTube channel (`Header::channel_id`),
+/// which their videos do.
+pub fn page_id(name: &str, page: Option<&str>, own: Option<&str>) -> String {
+    format!("{PREFIX}{name}\t{}\t{}", page.unwrap_or_default(), own.unwrap_or_default())
 }
 
-fn artist_of(page_id: &str) -> Option<(&str, Option<&str>)> {
-    let (name, channel) = page_id.strip_prefix(PREFIX)?.split_once('\t')?;
-    Some((name, Some(channel).filter(|c| !c.is_empty())))
+/// `page_id` for the artist whose page this heads.
+pub fn page_of(header: &Header) -> String {
+    page_id(&header.title, header.artist_id.as_deref(), header.channel_id.as_deref())
+}
+
+/// Whose liked songs a page has.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Artist<'a> {
+    name: &'a str,
+    /// None goes by name alone: all a link has, or one kept from before it
+    /// had both ids, which can't say which its one is.
+    page: Option<&'a str>,
+    own: Option<&'a str>,
+    /// Either id, for their picture.
+    pictured: Option<&'a str>,
+}
+
+fn artist_of(page_id: &str) -> Option<Artist<'_>> {
+    let mut parts = page_id.strip_prefix(PREFIX)?.split('\t');
+    let name = parts.next()?;
+    let first = parts.next().filter(|id| !id.is_empty());
+    let own = parts.next().map(|id| Some(id).filter(|id| !id.is_empty()));
+    Some(Artist { name, page: first.filter(|_| own.is_some()), own: own.flatten(), pictured: first.or(own.flatten()) })
 }
 
 /// Whether the liked songs were read lately, with none liked since.
@@ -112,40 +135,40 @@ pub fn read_first(client: &Client) {
 /// How many of the liked songs last read are by the artist of the page
 /// `page_id`. None before any were read.
 pub fn counted(page_id: &str) -> Option<usize> {
-    let (name, channel) = artist_of(page_id)?;
+    let artist = artist_of(page_id)?;
     let liked = kept().liked.clone()?;
-    Some(count(&liked.youtube, &liked.spotify, name, channel))
+    Some(count(&liked.youtube, &liked.spotify, artist))
 }
 
 /// Looks for the YouTube Music songs of the artist's Spotify likes not
 /// looked for yet, so the page `page_id` can play them. Blocks. Whether it
 /// looked.
 pub fn find(client: &Client, page_id: &str) -> bool {
-    let Some((name, channel)) = artist_of(page_id) else { return false };
+    let Some(artist) = artist_of(page_id) else { return false };
     let Some(liked) = kept().liked.clone() else { return false };
-    find_missing(client, &liked.youtube, &liked.spotify, name, channel)
+    find_missing(client, &liked.youtube, &liked.spotify, artist)
 }
 
 /// The page `page_id`, if it can be shown as it will stay: its songs read
 /// and its artist's picture known.
 pub fn ready(page_id: &str) -> Option<Page> {
-    let (_, channel) = artist_of(page_id)?;
-    page(page_id).filter(|_| channel.is_none_or(|channel| known_picture(channel).is_some()))
+    let artist = artist_of(page_id)?;
+    page(page_id).filter(|_| artist.pictured.is_none_or(|channel| known_picture(channel).is_some()))
 }
 
 /// The page `page_id`, from the liked songs last read, with the artist's
 /// picture, or the first song's cover until that is known. None before any
 /// were read.
 pub fn page(page_id: &str) -> Option<Page> {
-    let (name, channel) = artist_of(page_id)?;
+    let artist = artist_of(page_id)?;
     let liked = kept().liked.clone()?;
-    let items = songs(&liked.youtube, &liked.spotify, name, channel);
-    let title = format!("Liked songs by {name}");
+    let items = songs(&liked.youtube, &liked.spotify, artist);
+    let title = format!("Liked songs by {}", artist.name);
     let header = Header {
         kind: PageKind::Playlist,
         title: title.clone(),
         meta: format!("{} {}", items.len(), if items.len() == 1 { "song" } else { "songs" }),
-        thumb: channel.and_then(known_picture).or_else(|| items.first().map(|song| song.thumb.clone())).unwrap_or_default(),
+        thumb: artist.pictured.and_then(known_picture).or_else(|| items.first().map(|song| song.thumb.clone())).unwrap_or_default(),
         ..Header::default()
     };
     Some(Page { title, shelves: vec![Shelf { items, ..Shelf::default() }], header: Some(header), ..Page::default() })
@@ -155,7 +178,7 @@ pub fn page(page_id: &str) -> Option<Page> {
 /// first where they aren't yet. Blocks.
 pub fn open(client: &Client, page_id: &str) -> Result<Page, String> {
     let read = std::thread::scope(|scope| {
-        if let Some((_, Some(channel))) = artist_of(page_id) {
+        if let Some(channel) = artist_of(page_id).and_then(|artist| artist.pictured) {
             scope.spawn(move || client.artist_picture(channel));
         }
         let read = read(client);
@@ -184,9 +207,9 @@ pub(crate) fn forget() {
 
 /// The artist's liked songs: YouTube Music's, then each of Spotify's that
 /// isn't one of those already, once its YouTube Music song is known.
-fn songs(youtube: &[Item], liked_on_spotify: &[Track], name: &str, channel: Option<&str>) -> Vec<Item> {
-    let mut songs: Vec<Item> = youtube.iter().filter(|item| by_artist(item, name, channel)).cloned().collect();
-    for track in spotify_only(&songs, liked_on_spotify, name, channel) {
+fn songs(youtube: &[Item], liked_on_spotify: &[Track], artist: Artist) -> Vec<Item> {
+    let mut songs: Vec<Item> = youtube.iter().filter(|item| by_artist(item, artist)).cloned().collect();
+    for track in spotify_only(&songs, liked_on_spotify, artist) {
         let Some(Some(found)) = spotify::known(track) else { continue };
         if !songs.iter().any(|song| song.video_id.is_some() && song.video_id == found.video_id) {
             songs.push(spotify::song_item(track, Some(&found)));
@@ -197,16 +220,16 @@ fn songs(youtube: &[Item], liked_on_spotify: &[Track], name: &str, channel: Opti
 
 /// How many songs `songs` will have once every Spotify like is matched:
 /// the count to show while some are still being looked for.
-fn count(youtube: &[Item], liked_on_spotify: &[Track], name: &str, channel: Option<&str>) -> usize {
-    let youtube: Vec<Item> = youtube.iter().filter(|item| by_artist(item, name, channel)).cloned().collect();
-    youtube.len() + spotify_only(&youtube, liked_on_spotify, name, channel).into_iter().filter(|track| spotify::known(track) != Some(None)).count()
+fn count(youtube: &[Item], liked_on_spotify: &[Track], artist: Artist) -> usize {
+    let youtube: Vec<Item> = youtube.iter().filter(|item| by_artist(item, artist)).cloned().collect();
+    youtube.len() + spotify_only(&youtube, liked_on_spotify, artist).into_iter().filter(|track| spotify::known(track) != Some(None)).count()
 }
 
 /// Looks for the YouTube Music songs of the artist's Spotify likes not
 /// looked for yet, and keeps what it finds. Blocks. Whether it looked.
-fn find_missing(client: &Client, youtube: &[Item], liked_on_spotify: &[Track], name: &str, channel: Option<&str>) -> bool {
-    let youtube: Vec<Item> = youtube.iter().filter(|item| by_artist(item, name, channel)).cloned().collect();
-    let missing: Vec<&Track> = spotify_only(&youtube, liked_on_spotify, name, channel).into_iter().filter(|track| spotify::known(track).is_none()).collect();
+fn find_missing(client: &Client, youtube: &[Item], liked_on_spotify: &[Track], artist: Artist) -> bool {
+    let youtube: Vec<Item> = youtube.iter().filter(|item| by_artist(item, artist)).cloned().collect();
+    let missing: Vec<&Track> = spotify_only(&youtube, liked_on_spotify, artist).into_iter().filter(|track| spotify::known(track).is_none()).collect();
     for track in &missing {
         spotify::find(client, track);
     }
@@ -268,6 +291,7 @@ fn channel_of(card: &Item) -> Option<String> {
 /// `namesakes` gives the artists of a card's name that its page lists.
 fn swap_namesakes(page: &mut Page, page_id: &str, liked: &[(String, String)], namesakes: impl Fn(&str, &str) -> Vec<Item>) {
     let mut shown: Vec<String> = related(page).filter_map(channel_of).chain([page_id.to_string()]).collect();
+    shown.extend(page.header.as_ref().and_then(|header| header.artist_id.clone()));
     for card in page.shelves.iter_mut().filter(|shelf| is_related(shelf)).flat_map(|shelf| &mut shelf.items).filter(|item| item.kind == Kind::Artist) {
         let Some(channel) = channel_of(card) else { continue };
         let theirs: Vec<&str> = liked.iter().filter(|(name, _)| same_name(name, &card.title)).map(|(_, id)| id.as_str()).collect();
@@ -283,30 +307,32 @@ fn swap_namesakes(page: &mut Page, page_id: &str, liked: &[(String, String)], na
     }
 }
 
-/// By their channel, as two artists can share a name, and by name only where
-/// a channel isn't known.
-fn by_artist(item: &Item, name: &str, channel: Option<&str>) -> bool {
-    item.artists.iter().any(|(artist, id)| match (id.as_deref(), channel) {
-        (Some(id), Some(channel)) => id == channel,
-        _ => same_name(artist, name),
+/// By their ids, as two artists can share a name, and by name only where an
+/// id isn't known: a video's too, until their own channel is.
+fn by_artist(item: &Item, artist: Artist) -> bool {
+    item.artists.iter().any(|(name, id)| match (id.as_deref(), artist.page) {
+        (Some(id), Some(page)) => {
+            id == page || artist.own.map_or_else(|| crate::innertube::is_video(item) && same_name(name, artist.name), |own| id == own)
+        }
+        _ => same_name(name, artist.name),
     })
 }
 
 /// Whether the song is by another artist of the same name.
-fn by_namesake(item: &Item, name: &str, channel: Option<&str>) -> bool {
-    !by_artist(item, name, channel) && item.artists.iter().any(|(artist, _)| same_name(artist, name))
+fn by_namesake(item: &Item, artist: Artist) -> bool {
+    !by_artist(item, artist) && item.artists.iter().any(|(name, _)| same_name(name, artist.name))
 }
 
 /// The artist's Spotify likes that aren't among `youtube`, the same song
 /// as Spotify syncing judges it. Spotify's have only a name to go by, until
 /// their YouTube Music song says which artist of that name it is.
-fn spotify_only<'t>(youtube: &[Item], liked_on_spotify: &'t [Track], name: &str, channel: Option<&str>) -> Vec<&'t Track> {
+fn spotify_only<'t>(youtube: &[Item], liked_on_spotify: &'t [Track], artist: Artist) -> Vec<&'t Track> {
     liked_on_spotify
         .iter()
         .filter(|track| {
-            track.artists.iter().any(|artist| same_name(artist, name))
+            track.artists.iter().any(|name| same_name(name, artist.name))
                 && !youtube.iter().any(|item| spotify::same_song_in(std::slice::from_ref(*track), item).is_some())
-                && !spotify::known(track).flatten().is_some_and(|found| by_namesake(&found, name, channel))
+                && !spotify::known(track).flatten().is_some_and(|found| by_namesake(&found, artist))
         })
         .collect()
 }
@@ -318,6 +344,8 @@ fn same_name(a: &str, b: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const DICE: Artist = Artist { name: "Dice SoHo", page: Some("UC-Dice SoHo"), own: Some("UC-own"), pictured: Some("UC-Dice SoHo") };
 
     fn song(title: &str, artist: &str, video: &str) -> Item {
         Item {
@@ -339,21 +367,28 @@ mod tests {
         let youtube = [song("Switch Up", "Dice SoHo", "a"), song("Other", "Someone Else", "b")];
         let spotify = [track("Switch Up", "Dice SoHo"), track("Really Matter", "Dice SoHo"), track("Elsewhere", "Someone Else")];
         // Switch Up once, and Really Matter, not looked for yet, counted.
-        assert_eq!(count(&youtube, &spotify, "Dice SoHo", Some("UC-Dice SoHo")), 2);
+        assert_eq!(count(&youtube, &spotify, DICE), 2);
         // Only songs that can play are listed until Really Matter is found.
-        let listed = songs(&youtube, &spotify, "Dice SoHo", Some("UC-Dice SoHo"));
+        let listed = songs(&youtube, &spotify, DICE);
         assert_eq!(listed.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), ["Switch Up"]);
     }
 
     #[test]
     fn a_namesakes_songs_are_not_theirs() {
         let by = |id: Option<&str>| Item { artists: vec![("Shelly".into(), id.map(Into::into))], ..song("Cross Your Mind", "Shelly", "a") };
-        assert!(by_artist(&by(Some("UC-band")), "Shelly", Some("UC-band")));
-        assert!(!by_artist(&by(Some("UC-band")), "Shelly", Some("UC-other")));
-        assert!(by_namesake(&by(Some("UC-band")), "Shelly", Some("UC-other")));
-        // The name alone, where either channel isn't known.
-        assert!(by_artist(&by(None), "shelly", Some("UC-other")));
-        assert!(by_artist(&by(Some("UC-band")), "Shelly", None));
+        let shelly = |page: Option<&'static str>, own: Option<&'static str>| Artist { name: "Shelly", page, own, pictured: page };
+        let (band, other) = (shelly(Some("UC-band"), Some("UC-own")), shelly(Some("UC-other"), Some("UC-other")));
+        assert!(by_artist(&by(Some("UC-band")), band));
+        assert!(by_artist(&by(Some("UC-own")), band), "their videos name their own channel");
+        assert!(!by_artist(&by(Some("UC-band")), other));
+        assert!(by_namesake(&by(Some("UC-band")), other));
+        // The name alone, where an id isn't known.
+        assert!(by_artist(&by(None), other));
+        assert!(by_artist(&by(Some("UC-band")), shelly(None, None)));
+        // A link kept from before it had both ids goes by name.
+        let old = format!("{PREFIX}Shelly\tUC-own");
+        assert!(by_artist(&by(Some("UC-band")), artist_of(&old).unwrap()));
+        assert_eq!(artist_of(&old).unwrap().pictured, Some("UC-own"));
     }
 
     #[test]
@@ -376,6 +411,19 @@ mod tests {
         assert_eq!(after("UC-clairo", &[wrong, band], &["UC-band"], &lists), ["UC-wrong", "UC-band"], "there already");
     }
 
+    /// An artist's page knows the id their songs have, whichever of their two
+    /// it was opened by. Run by hand: it goes to YouTube Music.
+    #[test]
+    #[ignore]
+    fn an_artists_page_knows_both_ids() {
+        for (page, own) in [("UChC2OO1dG5Vge1Kuc-1QZRg", "UCa-iCk5rSuWnAb_VT9Hzs3w"), ("UC7YuW7TfjZqrjDiNiP47UBg", "UCZnM-msnWy4H6qjLJ4iGaMw")] {
+            for opened in [page, own] {
+                let header = Client::public().browse(opened, None).unwrap().header.unwrap();
+                assert_eq!((header.artist_id.as_deref(), header.channel_id.as_deref()), (Some(page), Some(own)), "{} by {opened}", header.title);
+            }
+        }
+    }
+
     /// Clairo's page lists another Shelly than the band she is in. Run by
     /// hand: it goes to YouTube Music, whose row changes between visits.
     #[test]
@@ -396,9 +444,10 @@ mod tests {
     /// One test, as they share what is kept.
     #[test]
     fn what_is_kept_follows_likes_and_accounts() {
-        let id = page_id("Dice SoHo", Some("UC-Dice SoHo"));
-        assert_eq!(artist_of(&id), Some(("Dice SoHo", Some("UC-Dice SoHo"))));
-        assert_eq!(artist_of(&page_id("Dice SoHo", None)), Some(("Dice SoHo", None)));
+        let id = page_id(DICE.name, DICE.page, DICE.own);
+        assert_eq!(artist_of(&id), Some(DICE));
+        let by_name = page_id(DICE.name, None, None);
+        assert_eq!(artist_of(&by_name), Some(Artist { page: None, own: None, pictured: None, ..DICE }));
         assert_eq!(counted(&id), None, "nothing read yet");
 
         let youtube = vec![song("Switch Up", "Dice SoHo", "a"), song("Giraffe", "Dice SoHo", "b")];
@@ -407,7 +456,7 @@ mod tests {
         let page = page(&id).unwrap();
         assert_eq!((page.title.as_str(), page.header.unwrap().meta.as_str()), ("Liked songs by Dice SoHo", "2 songs"));
         assert!(ready(&id).is_none(), "the artist's picture isn't known");
-        assert!(ready(&page_id("Dice SoHo", None)).is_some(), "there is none to wait for");
+        assert!(ready(&by_name).is_some(), "there is none to wait for");
 
         changed("a", false);
         assert_eq!((counted(&id), fresh()), (Some(1), true), "a like taken back goes at once");

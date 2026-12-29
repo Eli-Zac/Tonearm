@@ -174,8 +174,8 @@ impl App {
         let none = match route {
             Route::Browse { id, .. } => {
                 let page = match id.strip_prefix(detail::BY_NAME) {
-                    Some(name) => liked_by::page_id(name, None),
-                    None => liked_by::page_id("", Some(id)),
+                    Some(name) => liked_by::page_id(name, None, None),
+                    None => liked_by::page_id("", Some(id), None),
                 };
                 liked_by::counted(&page) == Some(0)
             }

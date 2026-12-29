@@ -72,6 +72,23 @@ fn mostly_by(page: &Page) -> Option<String> {
     songs.into_iter().max_by_key(|&(_, count)| count).map(|(id, _)| id.to_string())
 }
 
+/// The id an artist's songs name them by, on the page `id` of theirs: their
+/// page's, or their own YouTube channel's, which opens the same page.
+fn artist_id(page: &Page, id: &str, name: &str) -> String {
+    let mut named: BTreeMap<&str, usize> = BTreeMap::new();
+    for song in page.shelves.iter().flat_map(|s| &s.items).filter(|item| item.video_id.is_some() && !is_video(item)) {
+        for (_, id) in song.artists.iter().filter(|(artist, _)| artist.trim().eq_ignore_ascii_case(name.trim())) {
+            if let Some(id) = id {
+                *named.entry(id).or_default() += 1;
+            }
+        }
+    }
+    if named.contains_key(id) {
+        return id.to_string();
+    }
+    named.into_iter().max_by_key(|&(_, count)| count).map_or(id, |(named, _)| named).to_string()
+}
+
 /// Google's image hosts resize on request. Asking for the size we draw
 /// saves both download and decode work.
 pub fn sized(url: &str, px: u32) -> String {
@@ -1015,6 +1032,10 @@ impl Client {
                     }
                 }
             }
+        }
+        if let Some(name) = page.header.as_ref().filter(|h| h.kind == PageKind::Artist).map(|h| h.title.clone()) {
+            let named = artist_id(&page, model::artist_page(id).as_str(), &name);
+            page.header.iter_mut().for_each(|h| h.artist_id = Some(named.clone()));
         }
         self.picture_top_songs(id, &mut page);
         Ok(page)
