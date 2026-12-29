@@ -2812,9 +2812,9 @@ component IconButton inherits Rectangle {
     height: 36px;
     property <float> shade: enabled ? 1 : 0.35;
     animate shade { duration: Fade.hover; }
-    // An idle icon lights up under the mouse, as CloseButton's X does;
+    // An idle or soft icon lights up under the mouse, as CloseButton's X does;
     // on the white fill it is dark. Out, for an icon drawn as a child to take.
-    out property <IconTone> shown-tone: root.filled ? IconTone.dark : root.tone == IconTone.idle && root.hovered ? IconTone.strong : root.tone;
+    out property <IconTone> shown-tone: root.filled ? IconTone.dark : (root.tone == IconTone.idle || root.tone == IconTone.soft) && root.hovered ? IconTone.strong : root.tone;
     out property <color> shown-tint: IconColor.of(root.shown-tone);
     // Greyed out inside, so the button's own opacity is its caller's alone
     // and follows a panel's fade exactly.
