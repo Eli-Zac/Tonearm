@@ -275,10 +275,10 @@ impl App {
     }
 
     /// Fills the shortcuts, as the Android build fills Quick access after its
-    /// pins. Not with the liked songs, which Shuffle your likes is over them for.
+    /// pins, which are in the side menu here. Not with the liked songs, which
+    /// Shuffle your likes is over them for.
     pub(crate) fn fill_home_tiles(self: &Rc<Self>) {
-        let skip = ["LM", spotify::LIKED].map(str::to_string).into();
-        let picks = quick_access::picks(&self.taste.borrow(), &quick_access::suggested(), TILES, skip);
+        let picks = quick_access::picks(&self.quick_access.borrow(), &self.taste.borrow(), &quick_access::suggested(), TILES, &["LM", spotify::LIKED]);
         let (generation, model) = {
             let mut top = self.home_top.borrow_mut();
             top.generation += 1;

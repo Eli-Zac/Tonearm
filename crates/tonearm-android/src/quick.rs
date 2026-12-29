@@ -78,8 +78,7 @@ impl Tonearm {
         // where that has room for only a few.
         let pages = (out.len() + LEAST).div_ceil(PAGE);
         let count = (pages * PAGE).min(MOST).saturating_sub(out.len());
-        let skip = pins.items().iter().filter_map(quick_access::name_of).collect();
-        let picks = quick_access::picks(&self.taste.lock().unwrap(), &quick_access::suggested(), count, skip);
+        let picks = quick_access::picks(&pins, &self.taste.lock().unwrap(), &quick_access::suggested(), count, &[]);
         out.extend(picks.iter().map(|pick| QuickTile { item: pages::item(pick), pinned: false, folder: None }));
         out
     }
