@@ -48,15 +48,15 @@ class BackSwipe(private val scope: CoroutineScope) {
     var going by mutableStateOf(false)
         private set
 
-    /** How far a page has faded, 0 to 1. It runs on its own time once the
-     *  pull is far enough: tied to the finger, a quick swipe rushed it and a
-     *  slow one rested with both pages showing. */
+    /** How far a page has faded, 0 to 1: with the finger all along the
+     *  swipe, a little behind it so a quick one isn't rushed. */
     var faded by mutableFloatStateOf(0f)
         private set
 
     private var settling: Job? = null
     private var fading: Job? = null
     private var fadesTo = 0f
+    private var fadesAt = FOLLOWS
 
     /** What is left of the pull while a sheet's own slide takes over: both
      *  run on one curve, so together they only ever go down. */
@@ -64,21 +64,20 @@ class BackSwipe(private val scope: CoroutineScope) {
 
     internal fun follow(event: BackEventCompat) {
         settling?.cancel()
+        // The page before this one was still leaving.
         if (going) {
             fading?.cancel()
             faded = 0f
-            fadesTo = 0f
         }
         gone = 0f
         going = false
         held = true
         pull = curve.transform(event.progress)
-        // Further to start than to undo, so a still finger can't flicker it.
-        fade(if (pull > (if (fadesTo == 1f) FADES_UNTIL else FADES_FROM)) 1f else 0f)
+        fadeTo((event.progress / FADES_OVER).coerceAtMost(1f), FOLLOWS)
     }
 
     internal fun giveUp() {
-        fade(0f)
+        fadeTo(0f, FINISHES)
         settle {
             animate(pull, 0f, animationSpec = tween(200, easing = FastOutSlowInEasing)) { v, _ -> pull = v }
             fading?.join()
@@ -91,7 +90,7 @@ class BackSwipe(private val scope: CoroutineScope) {
         // A press of the back button has nothing to carry on from.
         if (pull == 0f) return
         going = true
-        fade(1f)
+        fadeTo(1f, FINISHES)
         settle {
             animate(0f, 1f, animationSpec = tween(220, easing = FastOutSlowInEasing)) { v, _ -> gone = v }
             fading?.join()
@@ -99,17 +98,29 @@ class BackSwipe(private val scope: CoroutineScope) {
             pull = 0f
             gone = 0f
             faded = 0f
-            fadesTo = 0f
         }
     }
 
-    private fun fade(to: Float) {
-        if (to == fadesTo) return
+    /** A spring without a bounce, stepped by one loop however often it is
+     *  sent elsewhere: an `animateTo` for each move of the finger was stopped
+     *  by the next before it had moved at all. */
+    private fun fadeTo(to: Float, speed: Float) {
         fadesTo = to
-        fading?.cancel()
+        fadesAt = speed
+        if (fading?.isActive == true) return
         fading = scope.launch {
-            val time = (FADE_MS * abs(to - faded)).toInt()
-            animate(faded, to, animationSpec = tween(time, easing = FastOutSlowInEasing)) { v, _ -> faded = v }
+            var moving = 0f
+            var last = withFrameNanos { it }
+            while (abs(fadesTo - faded) > 0.004f || abs(moving) > 0.05f) {
+                withFrameNanos { now ->
+                    val dt = ((now - last) / 1e9f).coerceAtMost(0.032f)
+                    last = now
+                    moving += (fadesAt * fadesAt * (fadesTo - faded) - 2f * fadesAt * moving) * dt
+                    moving = moving.coerceIn(-FADES_FASTEST, FADES_FASTEST)
+                    faded = (faded + moving * dt).coerceIn(0f, 1f)
+                }
+            }
+            faded = fadesTo
         }
     }
 
@@ -155,10 +166,17 @@ internal const val SINK = 0.2f
  *  never moves or shows twice, and a held swipe shows all of that page. */
 fun Modifier.fadesWith(swipe: BackSwipe): Modifier = graphicsLayer { alpha = 1f - swipe.faded }
 
-/** How long a page takes to fade, and how far the pull starts and undoes it. */
-private const val FADE_MS = 350
-private const val FADES_FROM = 0.3f
-private const val FADES_UNTIL = 0.2f
+/** How much of the longest swipe a page fades over: about as far as a thumb
+ *  goes. */
+private const val FADES_OVER = 0.45f
+
+/** How closely the fade keeps to the finger, and how gently it finishes once
+ *  let go. */
+private const val FOLLOWS = 26f
+private const val FINISHES = 13f
+
+/** The most it fades in a second, so a flick still shows it. */
+private const val FADES_FASTEST = 3f
 
 /**
  * The page in sight, [now], and while [swipe] is held the one Back leads to,
