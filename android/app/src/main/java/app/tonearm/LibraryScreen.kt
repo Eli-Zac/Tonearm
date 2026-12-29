@@ -443,6 +443,6 @@ private fun GridTile(item: Item, modifier: Modifier, onClick: () -> Unit, onLong
             Art(item.thumb, maxWidth, if (item.round()) androidx.compose.foundation.shape.CircleShape else Tonearm.artShape(maxWidth))
         }
         Title(item.title, size = 14.sp, modifier = Modifier.padding(top = 8.dp))
-        Dim(item.subtitle, 12.sp, modifier = Modifier.padding(bottom = 6.dp))
+        Dim(item.line(), 12.sp, modifier = Modifier.padding(bottom = 6.dp))
     }
 }

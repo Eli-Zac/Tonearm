@@ -190,7 +190,7 @@ private fun OrderRow(item: Item, was: Int, lifted: Boolean = false, modifier: Mo
         Art(item.thumb, 48.dp, Tonearm.artShape(48.dp), width = if (wide) 85.dp else 48.dp)
         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
             Title(item.title, size = 15.sp, weight = FontWeight.Medium)
-            val line = item.artist.ifEmpty { item.subtitle }
+            val line = item.line()
             if (line.isNotEmpty()) {
                 Spacer(Modifier.height(2.dp))
                 Dim(line, 13.sp)

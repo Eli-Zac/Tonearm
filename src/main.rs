@@ -86,6 +86,7 @@ mod waiting_page;
 mod wheel;
 mod you;
 
+use tonearm_core::item_line::{self, List};
 use tonearm_core::liked_by;
 use tonearm_core::now_panel;
 pub(crate) use tonearm_core::plain::plain;
@@ -1422,6 +1423,17 @@ fn credits(item: &Item) -> (String, f32) {
     (artist, seconds)
 }
 
+/// The line under a row's title, and beside an Album column, with its links.
+fn set_line(data: &mut ItemData, item: &Item, place: item_line::Place, list: List) {
+    let with_links = |place| {
+        let line = item_line::line(item, place, list);
+        let runs = detail::link_runs(&line, item);
+        (line.into(), ModelRc::new(VecModel::from(runs)))
+    };
+    (data.subtitle, data.runs) = with_links(place);
+    (data.beside_album, data.beside_album_runs) = with_links(item_line::Place::RowBesideAlbum);
+}
+
 /// The first credited artist, for scrobbling. YouTube's links name each
 /// artist on its own, so a duo like "Simon & Garfunkel" stays whole. With
 /// no links, the credit line is cut at the first ", " or " & ".
@@ -1432,7 +1444,7 @@ fn lead_artist(item: &Item, artist: &str) -> String {
 /// As `credits`, with the album in the middle. The album is empty when the
 /// subtitle has none, as for videos, which show a view count there.
 fn credits_with_album(item: &Item) -> (String, String, f32) {
-    let parts: Vec<&str> = item.subtitle.split(" • ").map(str::trim).collect();
+    let parts: Vec<&str> = item.subtitle.split(" • ").map(str::trim).collect(); // not shown: names it for scrobbling
     let labels = ["Song", "Video", "Single", "Album", "EP", "Episode"];
     let is_count = |p: &str| [" views", " plays", " likes"].iter().any(|w| p.ends_with(w));
     // "2:38" is the length, not a name.
@@ -1972,11 +1984,9 @@ impl App {
             None => self.thumb(&item.thumb, px, target),
         };
         let mixed = tonearm_core::dj::mixed_subtitle(item);
-        let subtitle = mixed.clone().unwrap_or_else(|| item.subtitle.clone());
-        let runs = detail::link_runs(&subtitle, item);
         let by = detail::by(item);
         let by_runs = detail::link_runs(&by, item);
-        let card_line = tonearm_core::card_line::of(item);
+        let card_line = item_line::of(item);
         let card_runs = detail::link_runs(&card_line, item);
         let (album, album_browse) = item.album.clone().unwrap_or_default();
         let mut data = ItemData {
@@ -1984,12 +1994,10 @@ impl App {
             song: item.kind == Kind::Song && item.video_id.is_some(),
             key: history::key_of(item).unwrap_or_default().into(),
             title: item.title.as_str().into(),
-            subtitle: subtitle.as_str().into(),
             mixed: mixed.is_some(),
             card_line: card_line.into(),
             card_runs: ModelRc::new(VecModel::from(card_runs)),
             because: item.because.as_str().into(),
-            runs: ModelRc::new(VecModel::from(runs)),
             by: by.into(),
             by_runs: ModelRc::new(VecModel::from(by_runs)),
             album: album.into(),
@@ -2023,6 +2031,7 @@ impl App {
             episode_line: if item.episode { item.episode_line().into() } else { Default::default() },
             ..ItemData::default()
         };
+        set_line(&mut data, item, item_line::Place::Row, List::Songs);
         self.collab_row(&mut data, item, Some(target));
         data
     }
@@ -3209,11 +3218,6 @@ impl App {
                     self.tailor_results(&query, &mut page, first && all);
                     if first && all {
                         search_results::group(&mut page, &query);
-                        for shelf in page.shelves.iter_mut().filter(|s| search_results::is_mixed(&s.title)) {
-                            for item in &mut shelf.items {
-                                item.subtitle = innertube::labelled_subtitle(item);
-                            }
-                        }
                     } else if first {
                         search_results::tidy_tab(&mut page, &query);
                     }
@@ -3800,6 +3804,12 @@ impl App {
             None if tonearm_core::explore::is_chart(&shelf) => 2,
             _ => track_style,
         };
+        // Search's groups of every kind say what each row is; the headings
+        // of the others do.
+        let list = match searching && self.ui.get_search_tab() == 0 && search_results::is_mixed(&shelf.title) {
+            true => List::Kinds,
+            false => List::of(&shelf),
+        };
         if shelf.carousel {
             // More of a wrapping grid with no title of its own, straight
             // after one (Library's later parts): its cards go on in the
@@ -3828,7 +3838,7 @@ impl App {
                     generation,
                     id: made.next_id,
                 };
-                let data = match shelf.layout {
+                let mut data = match shelf.layout {
                     // Small art beside each song.
                     Layout::Grid => self.list_data(&item, made.next_id, target),
                     // A video's own wide frame, not a square cut of it.
@@ -3844,6 +3854,7 @@ impl App {
                         self.item_data(&item, made.next_id, 192, target)
                     }
                 };
+                set_line(&mut data, &item, item_line::Place::Row, list);
                 cards.push(data);
                 made.places.push(Place::Card(cards.clone(), index));
                 made.items.push(item);
@@ -3912,14 +3923,13 @@ impl App {
                 // their plays in a column of their own, YouTube Music's
                 // count as it words it.
                 let plays_column = style == 1 || (style == 2 && kind == Some(PageKind::Artist));
+                let mut place = item_line::Place::Row;
                 if let Some(plays) = item.plays().filter(|_| plays_column) {
-                    let line = item.line_without_plays();
-                    let runs = detail::link_runs(&line, &item);
+                    place = item_line::Place::RowBesidePlays;
                     data.plays = plays.into();
-                    data.subtitle = line.into();
-                    data.runs = ModelRc::new(VecModel::from(runs));
                     self.ui.set_list_plays(true);
                 }
+                set_line(&mut data, &item, place, list);
                 if style >= 2 && !data.album.is_empty() {
                     self.ui.set_list_albums(true);
                 }
@@ -5904,7 +5914,7 @@ impl App {
     fn find_album(self: &Rc<Self>, index: usize, item: &Item, generation: u64) {
         let Some(video_id) = item.video_id.clone() else { return };
         // An episode has a show, not an album.
-        if item.subtitle.split(" • ").any(|p| p == "Episode") {
+        if innertube::kind_label(item) == "Episode" {
             return;
         }
         let client = self.client.clone();

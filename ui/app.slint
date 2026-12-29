@@ -160,7 +160,7 @@ export struct ItemData {
     // A playlist with mix mode on: its line says "Mixed playlist", with the mix mark.
     mixed: bool,
     // The line under its title on a card and its links, worded the same for
-    // every card (the core's `card_line`).
+    // every card (the core's `item_line`).
     card-line: string,
     card-runs: [Run],
     // Why it was picked, on a Daily discover card: "Sounds like X by Y".
@@ -169,9 +169,12 @@ export struct ItemData {
     // Empty means the subtitle is plain text.
     runs: [Run],
     // Its artists alone, from the song itself and never cut from a line,
-    // for the Artist column and beside an Album one.
+    // for the Artist column.
     by: string,
     by-runs: [Run],
+    // The subtitle beside an Album column: "Video • Eminem".
+    beside-album: string,
+    beside-album-runs: [Run],
     album: string,
     album-browse: string,
     // YouTube Music's count of its plays ("10M plays"), on an album's and an
@@ -8138,8 +8141,8 @@ component SongRow inherits SongSource {
                 }
                 RunLine {
                     bones: root.item.bones;
-                    text: root.columns.album ? item.by : item.subtitle;
-                    runs: root.columns.album ? item.by-runs : item.runs;
+                    text: root.columns.album ? item.beside-album : item.subtitle;
+                    runs: root.columns.album ? item.beside-album-runs : item.runs;
                     changed hovered => { root.sub-hot = self.hovered; }
                     open(b) => { root.open(b); }
                     menu => { root.menu(); }

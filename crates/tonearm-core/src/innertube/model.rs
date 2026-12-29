@@ -53,7 +53,7 @@ pub struct Item {
     /// and nothing to play.
     pub unreleased: bool,
     /// Listed on an artist's own page, where its card needn't name them
-    /// (`card_line`). Not kept with a saved item.
+    /// (`item_line`). Not kept with a saved item.
     pub on_artist: bool,
     /// Why it was picked for you, as YouTube Music's app words it under a
     /// daily discover card: "Sounds like Rendezvous by Don Toliver".
@@ -76,13 +76,6 @@ impl Item {
     /// YouTube Music's count of its plays, as its line has it: "10M plays".
     pub fn plays(&self) -> Option<&str> {
         self.subtitle.split(" \u{2022} ").map(str::trim).find(|part| part.ends_with(" plays"))
-    }
-
-    /// Its line without the count of its plays, for a list that shows that
-    /// in a column of its own.
-    pub fn line_without_plays(&self) -> String {
-        let parts: Vec<&str> = self.subtitle.split(" \u{2022} ").filter(|part| !part.trim().ends_with(" plays")).collect();
-        parts.join(" \u{2022} ")
     }
 
     /// Its artists as every song line shows them, YouTube Music's way:

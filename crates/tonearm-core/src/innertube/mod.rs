@@ -538,7 +538,7 @@ pub fn is_video(item: &Item) -> bool {
         return false;
     }
     let mut parts = item.subtitle.split(" • ");
-    if parts.clone().any(|p| p == "Video" || p.ends_with(" views")) {
+    if parts.clone().any(|p| p == "Video" || p.ends_with(" views") || p == "1 view") {
         return true;
     }
     item.thumb.contains("i.ytimg.com/vi") && !parts.any(|p| p.ends_with(" plays"))
@@ -610,20 +610,6 @@ pub fn kind_label(item: &Item) -> &'static str {
         Kind::Artist => "Artist",
         Kind::Playlist => "Playlist",
         _ => "",
-    }
-}
-
-/// The subtitle with its kind first, for the All search tab, where songs,
-/// videos, albums and the rest are mixed: as it is when it already says.
-pub fn labelled_subtitle(item: &Item) -> String {
-    let label = kind_label(item);
-    let first = item.subtitle.split(" • ").next().unwrap_or("").trim();
-    if label.is_empty() || first == label {
-        item.subtitle.clone()
-    } else if item.subtitle.is_empty() {
-        label.to_string()
-    } else {
-        format!("{label} • {}", item.subtitle)
     }
 }
 
@@ -2033,10 +2019,8 @@ mod tests {
     fn plays_come_out_of_the_line() {
         let item = Item { subtitle: "Dice SoHo \u{2022} 10M plays".into(), ..Item::default() };
         assert_eq!(item.plays(), Some("10M plays"));
-        assert_eq!(item.line_without_plays(), "Dice SoHo");
         let album = Item { subtitle: "Don Toliver \u{2022} NITROUS".into(), ..Item::default() };
         assert_eq!(album.plays(), None);
-        assert_eq!(album.line_without_plays(), "Don Toliver \u{2022} NITROUS");
     }
 
     #[test]
@@ -2066,23 +2050,6 @@ mod tests {
         let (item, year) = latest_release(&shelves).expect("a release");
         assert_eq!((item.title.as_str(), year), ("New", 2025));
         assert!(latest_release(&shelves[..1]).is_none());
-    }
-
-    #[test]
-    fn all_tab_rows_say_what_they_are() {
-        let item = |kind: Kind, subtitle: &str| Item {
-            kind,
-            subtitle: subtitle.into(),
-            video_id: matches!(kind, Kind::Song).then(|| "v".to_string()),
-            ..Item::default()
-        };
-        // Said already: left as it is.
-        assert_eq!(labelled_subtitle(&item(Kind::Song, "Song • Rick Astley • 2B plays")), "Song • Rick Astley • 2B plays");
-        assert_eq!(labelled_subtitle(&item(Kind::Album, "Album • Rick Astley • 1987")), "Album • Rick Astley • 1987");
-        // A video that leaves "Video" out, and a song with only its artist.
-        assert_eq!(labelled_subtitle(&item(Kind::Song, "OxYy • 502K views • 4:17")), "Video • OxYy • 502K views • 4:17");
-        assert_eq!(labelled_subtitle(&item(Kind::Song, "Rick Astley • Whenever You Need Somebody")), "Song • Rick Astley • Whenever You Need Somebody");
-        assert_eq!(labelled_subtitle(&item(Kind::Artist, "")), "Artist");
     }
 
     #[test]

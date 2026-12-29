@@ -8,7 +8,7 @@
 //! typed, so deleting a letter shows its results at once and pressing
 //! Enter opens the results page without asking again.
 
-use crate::card_line;
+use crate::item_line;
 use crate::history;
 use crate::innertube::model::{Item, Page};
 use crate::innertube::Client;
@@ -132,7 +132,7 @@ pub fn items(page: &Page, query: &str) -> Vec<Item> {
     for item in top.iter().chain(yours.into_iter().take(2)).chain(rest) {
         let key = history::key_of(item);
         // Two versions of one song (explicit and clean) read the same.
-        let looks = |i: &Item| i.title.eq_ignore_ascii_case(&item.title) && card_line::of(i) == card_line::of(item);
+        let looks = |i: &Item| i.title.eq_ignore_ascii_case(&item.title) && item_line::of(i) == item_line::of(item);
         if key.is_some() && !items.iter().any(|i| history::key_of(i) == key || looks(i)) {
             items.push(item.clone());
             if items.len() == ITEMS {

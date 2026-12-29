@@ -5,6 +5,7 @@
 
 use crate::pages::{self, Item};
 use crate::{Tonearm, TonearmError};
+use tonearm_core::item_line::{self, List, Place};
 use tonearm_core::suggest;
 
 /// What the search box lists for what was typed.
@@ -47,11 +48,7 @@ fn suggestions(typed: &str, found: &suggest::Suggested) -> Suggestions {
         searches: searches(typed, suggest::queries(found)),
         items: suggest::items(&found.page, typed)
             .iter()
-            .map(|item| {
-                let mut row = pages::item(item);
-                row.subtitle = row.card_line.clone();
-                row
-            })
+            .map(pages::item)
             .collect(),
     }
 }
@@ -201,7 +198,7 @@ fn labelled(page: &tonearm_core::innertube::model::Page) -> pages::Page {
             continue;
         }
         for (item, from) in shelf.items.iter_mut().zip(&source.items) {
-            item.label = tonearm_core::innertube::kind_label(from).to_string();
+            item.row_line = item_line::line(from, Place::ShortRow, List::Kinds);
         }
     }
     shown

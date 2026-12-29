@@ -50,7 +50,7 @@ fn computer_name() -> String {
 /// The artists of a song, as the device shows them.
 fn artist_of(item: &crate::Item) -> String {
     if item.artists.is_empty() {
-        item.subtitle.split(" • ").next().unwrap_or_default().to_string()
+        tonearm_core::item_line::Parts::of(item).by
     } else {
         item.artists.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ")
     }

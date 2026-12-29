@@ -125,7 +125,7 @@ private fun SuggestItemRow(item: Item, onClick: () -> Unit, onLongClick: () -> U
         Art(item.thumb, 44.dp, if (item.round()) CircleShape else Tonearm.artShape(44.dp))
         Column(Modifier.weight(1f).padding(start = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Title(item.title, size = 16.sp)
-            Dim(item.subtitle, 13.sp)
+            Dim(item.cardLine, 13.sp)
         }
     }
 }

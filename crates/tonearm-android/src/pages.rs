@@ -3,6 +3,7 @@
 //! items, as on the desktop. The core's own types, with what Kotlin needs.
 
 use tonearm_core::innertube::{self, model};
+use tonearm_core::item_line::{self, List, Place};
 
 #[derive(uniffi::Enum, Clone, Copy, PartialEq, Debug)]
 pub enum ItemKind {
@@ -48,10 +49,6 @@ pub struct Item {
     /// take that one out.
     #[uniffi(default = None)]
     pub set_video_id: Option<String>,
-    /// What kind of thing it is ("Song", "Video", "Album" and so on), on
-    /// the All search tab's rows, where kinds are mixed. Empty elsewhere.
-    #[uniffi(default = "")]
-    pub label: String,
     /// A video in search results: its row shows the thumbnail 16:9, as
     /// the video is, rather than a square cut of it.
     #[uniffi(default = false)]
@@ -85,9 +82,15 @@ pub struct Item {
     #[uniffi(default = false)]
     pub mixed: bool,
     /// The line under its title on a card, worded the same for every card
-    /// (the core's `card_line`).
+    /// (the core's `item_line`).
     #[uniffi(default = "")]
     pub card_line: String,
+    /// The same in a row of a list, as that list words it.
+    #[uniffi(default = "")]
+    pub row_line: String,
+    /// The same among an artist's own top songs.
+    #[uniffi(default = "")]
+    pub top_song_line: String,
     /// A podcast episode on its show's page, drawn as Spotify draws one.
     #[uniffi(default = None)]
     pub episode: Option<Episode>,
@@ -321,7 +324,9 @@ pub fn item(i: &model::Item) -> Item {
         },
         title: i.title.clone(),
         mixed: mixed.is_some(),
-        card_line: tonearm_core::card_line::of(i),
+        card_line: item_line::of(i),
+        row_line: item_line::line(i, Place::ShortRow, List::Songs),
+        top_song_line: item_line::line(i, Place::TopSong, List::Songs),
         episode: i.episode.then(|| Episode { about: i.about.clone(), line: i.episode_line() }),
         subtitle: mixed.unwrap_or_else(|| i.subtitle.clone()),
         thumb: art(&i.thumb, 544),
@@ -346,7 +351,6 @@ pub fn item(i: &model::Item) -> Item {
             model::Trend::Same => Trend::Same,
         },
         set_video_id: i.set_video_id.clone(),
-        label: String::new(),
         // A video keeps its 16:9 shape in song rows, as YouTube Music's
         // app draws them (issue #10).
         wide: tonearm_core::innertube::wide_art(i),
@@ -387,6 +391,7 @@ pub fn core_item(i: &Item) -> model::Item {
 }
 
 pub(crate) fn shelf(s: &model::Shelf) -> Shelf {
+    let list = List::of(s);
     Shelf {
         title: s.title.clone(),
         layout: if !s.carousel {
@@ -404,6 +409,7 @@ pub(crate) fn shelf(s: &model::Shelf) -> Shelf {
             .iter()
             .map(|i| {
                 let mut out = item(i);
+                out.row_line = item_line::line(i, Place::ShortRow, list);
                 // A big card nearly the screen's width wants sharper art.
                 if s.layout == model::Layout::Feature {
                     out.thumb = art(&i.thumb, 1080);

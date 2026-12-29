@@ -381,7 +381,7 @@ impl QuickAccess {
             self.folders.remove(k);
             false
         } else {
-            self.items.push(crate::card_line::kept(item));
+            self.items.push(crate::item_line::kept(item));
             true
         }
     }
@@ -486,7 +486,7 @@ impl QuickAccess {
     pub fn place(&mut self, item: &Item, folder: Option<&str>) {
         let Some(k) = key(item).map(str::to_string) else { return };
         if !self.contains(item) {
-            self.items.push(crate::card_line::kept(item));
+            self.items.push(crate::item_line::kept(item));
         }
         match folder.map(str::trim).filter(|f| !f.is_empty()) {
             Some(folder) => {

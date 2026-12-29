@@ -482,7 +482,7 @@ impl History {
             .filter(|e| e.item.video_id.is_some() || e.item.browse_id.is_some())
             .collect();
         entries.sort_by(|a, b| b.at.cmp(&a.at));
-        entries.into_iter().take(limit).map(|e| with_cover(crate::card_line::kept(&e.item))).collect()
+        entries.into_iter().take(limit).map(|e| with_cover(crate::item_line::kept(&e.item))).collect()
     }
 
     /// The artists you play most, best first, as folded names.

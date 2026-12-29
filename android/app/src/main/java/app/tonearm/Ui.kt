@@ -331,36 +331,11 @@ fun Art(url: String?, size: Dp, shape: Shape = Tonearm.artShape(size), modifier:
     }
 }
 
-/** What a row says under its title: the artist for a song (a phone row
- *  has no room for the album too), YouTube Music's own line for the rest.
- *  On the All search tab it starts with what kind of thing it is, unless
- *  the line says so already. */
-fun Item.line(): String {
-    val base = if (wide) {
-        // A video in search results: who put it up and how many have
-        // watched it, as YouTube Music says. Its length is at the right.
-        subtitle.split(" • ").filterNot { it.matches(Regex("\\d+(:\\d\\d)+")) }.joinToString(" • ")
-    } else if (kind == ItemKind.SONG && artist.isNotEmpty()) {
-        artist
-    } else {
-        subtitle
-    }
-    return when {
-        label.isEmpty() || base.substringBefore(" • ") == label -> base
-        base.isEmpty() -> label
-        else -> "$label • $base"
-    }
-}
+/** What a row says under its title, worded by the core's `item_line`. An
+ *  item made here, from the playing song, has only its artist. */
+fun Item.line(): String = rowLine.ifEmpty { artist.ifEmpty { subtitle } }
 
 fun Item.round(): Boolean = kind == ItemKind.ARTIST
-
-/** A song's line among an artist's own top songs: its album and how many
- *  plays it has, without the artist, whose page it is. */
-fun Item.popularLine(): String {
-    val plays = subtitle.split(" • ").filter { it.contains(Regex("\\b(plays?|views?)\\b", RegexOption.IGNORE_CASE)) }
-    val parts = listOf(album).filter { it.isNotEmpty() } + plays
-    return if (parts.isEmpty()) line() else parts.joinToString(" • ")
-}
 
 /** How song rows write the line under their title, where a list wants its
  *  own (an artist's top songs leave the artist out). Null: their usual. */
@@ -1078,7 +1053,7 @@ fun PopularSongs(shelf: Shelf, actions: Actions) {
             onPlayAll = if (songs.isNotEmpty()) ({ actions.playList(songs, 0, all = true) }) else null,
         )
         val shown = songs.take(POPULAR_SONGS)
-        CompositionLocalProvider(LocalSongLine provides { it.popularLine() }) {
+        CompositionLocalProvider(LocalSongLine provides { it.topSongLine }) {
             SongPages(shown, actions) { item -> actions.playList(songs, songs.indexOf(item).coerceAtLeast(0)) }
         }
     }

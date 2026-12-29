@@ -2040,7 +2040,7 @@ private fun blankOf(id: String) = when {
 fun PageScreen(route: Route, core: Core, actions: Actions, libraryEpoch: Int, onMissing: (String) -> Unit, onBack: () -> Unit) {
     // An artist's whole list of top songs: its rows leave the artist out, as
     // the Popular songs they came from do.
-    val songLine: ((Item) -> String)? = if (route.title == POPULAR_TITLE) ({ it.popularLine() }) else null
+    val songLine: ((Item) -> String)? = if (route.title == POPULAR_TITLE) ({ it.topSongLine }) else null
     // Unreached for want of a connection, the page below says so, and
     // brings the id with it once it loads.
     var pageId by remember(route.id) { mutableStateOf(route.id.takeUnless { it.startsWith(PERSON) }) }

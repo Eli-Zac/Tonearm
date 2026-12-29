@@ -335,3 +335,19 @@ val checkSettingsRows = tasks.register("checkSettingsRows") {
     }
 }
 tasks.named("preBuild") { dependsOn(checkSettingsRows) }
+
+// An item's line is read and worded by the core (item_line.rs), which gives
+// each row its own (`rowLine`, `cardLine`, `topSongLine`): cutting one up
+// here stops the build.
+val checkItemLines = tasks.register("checkItemLines") {
+    val sources = fileTree("src/main/java/app/tonearm") { include("**/*.kt") }
+    inputs.files(sources)
+    doLast {
+        val cut = Regex("subtitle\\.(split|substring|removePrefix|replace)")
+        val wrong = sources.flatMap { file ->
+            file.readLines().mapIndexedNotNull { i, line -> if (cut in line) "${file.name}:${i + 1}: ${line.trim()}" else null }
+        }
+        if (wrong.isNotEmpty()) throw GradleException("An item's line cut up by hand; have item_line word it:\n" + wrong.joinToString("\n"))
+    }
+}
+tasks.named("preBuild") { dependsOn(checkItemLines) }

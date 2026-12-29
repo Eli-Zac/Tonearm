@@ -883,7 +883,7 @@ pub fn page(v: &Value) -> Page {
                 songs.items.truncate(5);
             }
         }
-        crate::card_line::name_artist(&mut page);
+        crate::item_line::name_artist(&mut page);
     }
     // A track YouTube Music sends as its artist's "- Topic" video for a
     // while: the song's own audio, shown as the album's other tracks.
