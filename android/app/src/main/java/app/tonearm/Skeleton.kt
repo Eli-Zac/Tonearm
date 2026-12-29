@@ -199,10 +199,14 @@ class Laid(val across: Dp? = null) {
  *  Goes just before `coming`. */
 fun Modifier.onEdge(laid: Laid): Modifier = layout { measurable, constraints ->
     val words = measurable.measure(constraints)
-    val lead = laid.text?.let { (spaceBefore(it) * it.layoutInput.style.fontSize.toPx()).roundToInt() } ?: 0
+    val lead = laid.text?.let(::leadOf) ?: 0
     laid.lead = lead
     layout((words.width - lead).coerceAtLeast(constraints.minWidth), words.height) { words.place(-lead, 0) }
 }
+
+/** How far left of its place a text starts, for its first letter to be on it. */
+fun leadOf(words: TextLayoutResult): Int =
+    with(words.layoutInput.density) { (spaceBefore(words) * words.layoutInput.style.fontSize.toPx()).roundToInt() }
 
 private val spaces = HashMap<Pair<Typeface, Char>, Float>()
 

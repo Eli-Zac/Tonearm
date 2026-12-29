@@ -54,7 +54,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.pullToRefresh
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
-import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -267,15 +266,13 @@ fun Actions.tap(item: Item) {
 
 @Composable
 fun Title(text: String, size: TextUnit = 16.sp, color: Color = Tonearm.text, weight: FontWeight = FontWeight.SemiBold, lines: Int = 1, align: TextAlign? = null, modifier: Modifier = Modifier) {
-    val laid = remember { Laid() }
-    Text(text, modifier = modifier.onEdge(laid).coming(laid), onTextLayout = { laid.text = it }, color = color, textAlign = align, fontFamily = Tonearm.font, fontWeight = weight,
+    Text(text, modifier = modifier, bone = true, color = color, textAlign = align, fontFamily = Tonearm.font, fontWeight = weight,
         fontSize = size, maxLines = linesFor(lines), overflow = TextOverflow.Ellipsis, lineHeight = size * 1.25f)
 }
 
 @Composable
 fun Dim(text: String, size: TextUnit = 14.sp, lines: Int = 1, modifier: Modifier = Modifier) {
-    val laid = remember { Laid() }
-    Text(text, modifier = modifier.onEdge(laid).coming(laid), onTextLayout = { laid.text = it }, color = Tonearm.dim, fontFamily = Tonearm.font, fontSize = size,
+    Text(text, modifier = modifier, bone = true, color = Tonearm.dim, fontFamily = Tonearm.font, fontSize = size,
         maxLines = linesFor(lines), overflow = TextOverflow.Ellipsis, lineHeight = size * 1.3f)
 }
 
@@ -824,9 +821,8 @@ fun FeatureCard(item: Item, size: Dp, actions: Actions) {
                 if (!song) Icon(Icons.right, role = IconRole.Small, modifier = Modifier.padding(start = 6.dp))
             }
             Spacer(Modifier.height(2.dp))
-            val laid = remember { Laid() }
             Text(
-                item.cardLine, modifier = Modifier.onEdge(laid).coming(laid), onTextLayout = { laid.text = it }, color = Color(0xD9FFFFFF), fontFamily = Tonearm.font, fontSize = 15.sp,
+                item.cardLine, bone = true, color = Color(0xD9FFFFFF), fontFamily = Tonearm.font, fontSize = 15.sp,
                 maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 20.sp,
             )
         }

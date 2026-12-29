@@ -6,7 +6,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.wrapContentWidth
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
@@ -53,7 +52,7 @@ fun Marquee(text: AnnotatedString, style: TextStyle, modifier: Modifier = Modifi
     BoxWithConstraints(modifier.clipToBounds()) {
         val room = constraints.maxWidth.toFloat()
         val full = remember(text, style) {
-            measurer.measure(text, style, maxLines = 1, softWrap = false).size.width.toFloat()
+            measurer.measure(text, style, maxLines = 1, softWrap = false).let { it.size.width - leadOf(it) }.toFloat()
         }
         val travel = (full - room).coerceAtLeast(0f)
         val long = travel > 0.5f

@@ -316,6 +316,23 @@ val checkPageColour = tasks.register("checkPageColour") {
 }
 tasks.named("preBuild") { dependsOn(checkPageColour) }
 
+// Every text starts exactly on its edge, which Words.kt's Text sees to:
+// Material's own anywhere else stops the build, but for the icons
+// (Theme.kt) and lyrics, laid out letter by letter.
+val checkWords = tasks.register("checkWords") {
+    val sources = fileTree("src/main/java") {
+        include("**/*.kt")
+        exclude("**/Words.kt", "**/Theme.kt", "**/LyricsView.kt", "**/LyricsFinding.kt")
+    }
+    inputs.files(sources)
+    doLast {
+        val plain = Regex("""material3\.(Text\b|\*)""")
+        val found = sources.files.filter { file -> plain.containsMatchIn(file.readText()) }.map { it.name }
+        if (found.isNotEmpty()) throw GradleException("Use Tonearm's Text (Words.kt), not Material's, in " + found.joinToString())
+    }
+}
+tasks.named("preBuild") { dependsOn(checkWords) }
+
 // A cover has the same corners on both apps: Theme.kt's artShape has the
 // steps of the Windows build's Theme.cover-corner, or the build stops.
 val checkCoverCorners = tasks.register("checkCoverCorners") {
