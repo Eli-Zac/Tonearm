@@ -20,6 +20,7 @@ use tonearm_core::connect::HandOff;
 use tonearm_core::connect_link::{self, Asked, Command, Link, Role, Row, Todo};
 use tonearm_core::innertube::model::Item;
 use tonearm_core::play_status::{self, Now, Viewer};
+use tonearm_core::playing_from::PlayingFrom;
 use tonearm_core::{account, settings};
 
 /// The link while signed in and on, with what the desktop keeps beside it.
@@ -446,9 +447,16 @@ impl App {
             }
             // A place to start from keeps the list in order, as a
             // transition's play button does here.
-            Command::PlayList { items, index, start_ms, mix, transition, preview } => {
+            Command::PlayList { items, index, start_ms, mix, transition, preview, from } => {
                 tonearm_core::queue_log::note("Tonearm Connect command", items.len(), items.get(index).map_or("", |i| i.title.as_str()));
-                let from = crate::PlayingFrom::keyed(if mix || transition.is_some() { CONNECT_MIX_KEY } else { "" });
+                // The phone leaves out a playlist page's "VL", which the cards
+                // here have.
+                let key = crate::page_of_key(&from.key).unwrap_or_default();
+                let from = from.with_key(&key);
+                // It mixes here as it did there, whether or not this
+                // computer knows its playlist for a mixed one.
+                let mixes = self.mixed_playlists.borrow().contains(&from.key);
+                let from = if (mix || transition.is_some()) && !mixes { from.with_key(CONNECT_MIX_KEY) } else { from };
                 // A remote's mix editor previews: its choices, saved or not,
                 // for this pair, until a song outside it comes on.
                 let pair = items.get(index).and_then(|i| i.video_id.clone()).zip(items.get(index + 1).and_then(|i| i.video_id.clone()));
@@ -592,7 +600,7 @@ impl App {
         let seconds = self.seek_hold.apply(0, false) as f32 / 1000.0;
         self.play_hold.set(false);
         self.audio.stop();
-        self.ui.set_buffering(false);
+        self.show_loading(false);
         let id = {
             let mut player = self.player.borrow_mut();
             player.generation += 1;
@@ -782,7 +790,7 @@ impl App {
     /// A song picked from a list while a remote: the list goes with it,
     /// with `start` seconds into the song to start at and whether it mixes.
     /// `from` is the card or page it came from, if any.
-    pub(crate) fn connect_play_list(self: &Rc<Self>, items: &[Item], index: usize, from: &str, start: Option<f32>, mix: bool, preview: bool) -> bool {
+    pub(crate) fn connect_play_list(self: &Rc<Self>, items: &[Item], index: usize, from: &PlayingFrom, start: Option<f32>, mix: bool, preview: bool) -> bool {
         let playable = |i: &&Item| i.video_id.is_some();
         let at = items.iter().take(index).filter(playable).count();
         let songs: Vec<Item> = items.iter().filter(playable).cloned().collect();
@@ -797,13 +805,15 @@ impl App {
                 .filter(|(a, b, _)| songs.get(at).and_then(|i| i.video_id.as_ref()) == Some(a) && next.as_ref() == Some(b))
                 .map(|(_, _, s)| *s)
         };
-        let sent = self.with_remote(|link| link.remote_play_list(&songs, at, start_ms, mix, transition.as_ref(), preview));
+        // The mix key is this app's own, no list there.
+        let told = if from.key == CONNECT_MIX_KEY { from.clone().with_key("") } else { from.clone() };
+        let sent = self.with_remote(|link| link.remote_play_list(&songs, at, start_ms, mix, transition.as_ref(), preview, &told));
         if sent && preview {
             self.preview_on_remote.set(true);
         }
         if sent {
             let song = self.player.borrow().queue.current().and_then(|i| i.video_id.clone());
-            let asked = (!from.is_empty() && !preview).then(|| Asked::new(from, &songs, song));
+            let asked = (!from.key.is_empty() && !preview).then(|| Asked::new(&from.key, &songs, song));
             if let Some(linked) = self.connect.borrow_mut().as_mut() {
                 linked.asked = asked;
             }

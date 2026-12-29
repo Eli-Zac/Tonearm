@@ -384,6 +384,7 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
     }
     // For the bars over the playing song's art in every list (`PlayingArt`).
     PlayState.running = now?.playing == true
+    PlayState.loading = now?.playing == true && now.loading
     // Which card or page the queue came from, for their play buttons.
     LaunchedEffect(now?.queueVersion, now?.id) {
         PlayState.from = withContext(Dispatchers.IO) { core.playingFrom()?.key.orEmpty() }

@@ -66,6 +66,7 @@ impl App {
                 if result.as_ref().is_ok_and(|targets| targets.iter().any(|t| t.contains && t.id != LIKED)) {
                     app.tick_player_for(&asked_item);
                 }
+                app.fade_in();
                 app.ui.set_save_loading(false);
                 if let Err(message) = result {
                     app.ui.set_save_open(false);

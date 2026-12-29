@@ -17,7 +17,7 @@ mod swap;
 
 use crate::{on_ui, App};
 use serde_json::{json, Value};
-use slint::{ComponentHandle, Image, Model, ModelRc, Timer, TimerMode, VecModel};
+use slint::{Image, Model, ModelRc, Timer, TimerMode, VecModel};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
@@ -1595,13 +1595,13 @@ impl App {
             self.show_song_cover(Image::default());
             // The colours kept as well, or the next wave draws them back.
             self.backdrop_of(&Image::default());
-            ui.set_buffering(false);
+            self.show_loading(false);
             ui.set_liked(false);
             ui.set_in_playlist(false);
             ui.set_progress(0.0);
             ui.set_position_text("0:00".into());
             ui.set_duration_text("0:00".into());
-            ui.set_playing(false);
+            self.show_playing(false);
             return;
         }
         if let Some((item, _)) = self.change_by("queue put back").show_track(index) {
@@ -2023,8 +2023,7 @@ impl App {
     pub(crate) fn run_remote_clock(&self, clock: &Clock, playing: bool) -> u64 {
         let ui = &self.ui;
         if ui.get_playing() != playing {
-            ui.set_playing(playing);
-            ui.global::<crate::Now>().set_playing(playing);
+            self.show_playing(playing);
             #[cfg(windows)]
             {
                 crate::taskbar::set_playing(playing);
@@ -2035,7 +2034,7 @@ impl App {
                 }
             }
         }
-        ui.set_buffering(false);
+        self.show_loading(false);
         // The host's length beats the guess from the song's details, which
         // a song added from a list without one doesn't have.
         let mut duration = clock.duration_ms() as f32 / 1000.0;

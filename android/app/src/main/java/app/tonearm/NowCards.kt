@@ -85,6 +85,7 @@ private fun NextCard(core: Core, now: NowPlaying, onQueue: () -> Unit, onMenu: (
         looked = true
     }
     val coming = (next as? UpNext.Track)?.song
+    ArrivesAfter(next == null)
     NowCard("Next in queue", "Open queue", onQueue) {
         Box(Modifier.fillMaxWidth().height(queueRow + 8.dp).padding(start = INSET - 4.dp, end = INSET - 8.dp), contentAlignment = Alignment.TopStart) {
             when (val row = next) {
@@ -114,6 +115,7 @@ private fun ArtistCard(
         value = core.artistKnown(song) ?: withContext(Dispatchers.IO) { runCatching { core.songArtist(song) }.getOrNull() }
         looked = true
     }
+    ArrivesAfter(artist == null)
     if (looked && artist == null) return
     val shown = artist
     BoxWithConstraints(
@@ -168,6 +170,7 @@ private fun CreditsCard(core: Core, song: Song, onOpenArtist: (String, String) -
         value = core.creditsKnown(song) ?: withContext(Dispatchers.IO) { runCatching { core.songCredits(song) }.getOrDefault(emptyList()) }
     }
     val lines = credits
+    ArrivesAfter(lines == null)
     if (lines != null && lines.isEmpty()) return
     var open by remember(song.videoId) { mutableStateOf(false) }
     val people = lines.orEmpty().filter { it.person }

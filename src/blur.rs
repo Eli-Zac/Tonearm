@@ -82,10 +82,37 @@ fn letter_width(c: char) -> f32 {
 }
 
 /// Draws `text` white on clear at `px` physical pixels in bold, blurred by
-/// about `radius` pixels. The image is the line's advance plus `margin` on
-/// each side, and the line's ascent plus descent plus `margin` above and
-/// below. `margin` should be about three times the radius, so the blur fits.
+/// about `radius` pixels, with the room `Letters` leaves around it.
 pub fn render(text: &str, px: f32, radius: f32, margin: u32) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
+    let letters = letters(text, px, margin)?;
+    let mut pixels = SharedPixelBuffer::<Rgba8Pixel>::new(letters.width as u32, letters.height as u32);
+    for (out, a) in pixels.make_mut_slice().iter_mut().zip(letters.blurred(radius)) {
+        // Premultiplied is not asked for: Slint takes plain RGBA here.
+        *out = Rgba8Pixel { r: 255, g: 255, b: 255, a };
+    }
+    Some(pixels)
+}
+
+/// A line in bold, as how solid each pixel is: the line's advance plus a
+/// margin on each side, and its ascent plus descent plus the margin above and
+/// below. The margin should be about three times the widest blur, so it fits.
+pub struct Letters {
+    pub width: usize,
+    pub height: usize,
+    alpha: Vec<f32>,
+}
+
+impl Letters {
+    /// Blurred by about `radius` pixels.
+    pub fn blurred(&self, radius: f32) -> Vec<u8> {
+        let mut alpha = self.alpha.clone();
+        gaussian(&mut alpha, self.width, self.height, radius);
+        alpha.iter().map(|a| (a * 255.0).round().clamp(0.0, 255.0) as u8).collect()
+    }
+}
+
+/// Draws `text` at `px` physical pixels.
+pub fn letters(text: &str, px: f32, margin: u32) -> Option<Letters> {
     let fonts: Vec<FontRef> = fonts()
         .iter()
         .filter_map(|data| FontRef::from_index(data, 0))
@@ -157,15 +184,7 @@ pub fn render(text: &str, px: f32, radius: f32, margin: u32) -> Option<SharedPix
     for a in &mut alpha {
         *a = a.powf(1.0 / 2.2);
     }
-    gaussian(&mut alpha, width as usize, height as usize, radius);
-
-    let mut pixels = SharedPixelBuffer::<Rgba8Pixel>::new(width, height);
-    for (out, a) in pixels.make_mut_slice().iter_mut().zip(&alpha) {
-        let a = (a * 255.0).round().clamp(0.0, 255.0) as u8;
-        // Premultiplied is not asked for: Slint takes plain RGBA here.
-        *out = Rgba8Pixel { r: 255, g: 255, b: 255, a };
-    }
-    Some(pixels)
+    Some(Letters { width: width as usize, height: height as usize, alpha })
 }
 
 /// Three box blurs one way and then the other come close to a Gaussian of

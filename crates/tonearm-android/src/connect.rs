@@ -565,7 +565,7 @@ impl Tonearm {
                     self.changed();
                 }
             }
-            Command::PlayList { items, index, start_ms, mix, transition, preview } => {
+            Command::PlayList { items, index, start_ms, mix, transition, preview, from } => {
                 tonearm_core::queue_log::note("Tonearm Connect command", items.len(), items.get(index).map_or("", |i| i.title.as_str()));
                 let picked = items.get(index).and_then(|i| i.video_id.clone());
                 let songs: Vec<Song> = items.iter().filter_map(song).collect();
@@ -577,6 +577,7 @@ impl Tonearm {
                 }
                 let pair = (songs.get(at).cloned(), songs.get(at + 1).cloned());
                 self.preview_start.store(preview, Ordering::SeqCst);
+                self.playing_from_next(crate::playing_from::shown(from));
                 let _ = self.start_list(songs, at as u32, None, start_ms.is_some(), mix || transition.is_some());
                 // A remote's mix editor previews: its choices, saved or not,
                 // for this pair while either plays. The player lets it go
@@ -778,7 +779,8 @@ impl Tonearm {
         preview: bool,
     ) -> bool {
         let items: Vec<_> = songs.iter().map(resume::to_saved).collect();
-        let sent = with_remote(|link| link.remote_play_list(&items, index, start_ms, mix, transition, preview));
+        let from = if preview { Default::default() } else { self.said_next() };
+        let sent = with_remote(|link| link.remote_play_list(&items, index, start_ms, mix, transition, preview, &from));
         if sent && preview {
             self.preview_on_remote.store(true, Ordering::SeqCst);
         }

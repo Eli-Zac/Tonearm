@@ -191,6 +191,7 @@ impl App {
         self.api.run(|| {
             let list = mix_report::reported();
             on_ui(move |app| {
+                app.fade_in();
                 app.ui.set_fix_loading(false);
                 match list {
                     Ok(list) => app.show_fix_list(&list),

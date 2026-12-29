@@ -130,6 +130,7 @@ impl App {
                 (beats.join().unwrap_or_default(), used.join().unwrap_or_else(|_| Err("something went wrong".into())), mine)
             });
             on_ui(move |app| {
+                app.fade_in();
                 app.ui.set_lab_loading(false);
                 if app.lab.borrow().batch.is_some() {
                     return;

@@ -2428,6 +2428,8 @@ fun playlistItem(playlistId: String, title: String) = Item(
  *  over its art in lists and the queue. Set by the app as it changes. */
 object PlayState {
     var running by mutableStateOf(false)
+    /** The song playing is being opened, not heard yet. */
+    var loading by mutableStateOf(false)
     /** The card or page the queue playing came from (`PlayingFrom.key`):
      *  its play button pauses rather than starting it over. */
     var from by mutableStateOf("")
@@ -2447,6 +2449,7 @@ fun isPlayingList(vararg ids: String?): Boolean =
  *  it starts, pause while its list plays, otherwise play. */
 fun playFace(vararg ids: String?): Int = when {
     PlayState.starting.isNotEmpty() && ids.any { listKey(it) == PlayState.starting } -> 1
+    PlayState.loading && isPlayingList(*ids) -> 1
     PlayState.running && isPlayingList(*ids) -> 3
     else -> 0
 }
@@ -2502,14 +2505,16 @@ fun MixedMark(
 }
 
 /** A row's art, with the playing song's moving bars over it (still while
- *  paused) on a dark wash, as YouTube Music marks the song playing. */
+ *  paused) on a dark wash, as YouTube Music marks the song playing. It spins
+ *  until the song is heard. */
 @Composable
 fun PlayingArt(url: String, size: Dp, shape: Shape, playing: Boolean, width: Dp = size) {
     Box(contentAlignment = Alignment.Center) {
         Art(url, size, shape, width = width)
         if (playing) {
             Box(Modifier.size(width, size).clip(shape).background(Color(0x99000000)))
-            PlayingBars(PlayState.running, Color.White, height = 16.dp)
+            if (PlayState.loading) CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
+            else PlayingBars(PlayState.running, Color.White, height = 16.dp)
         }
     }
 }

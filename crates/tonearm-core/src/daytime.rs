@@ -49,6 +49,12 @@ pub fn greeting(hour: f32, name: &str) -> String {
     }
 }
 
+/// The longest greeting `name` gets: they are all sized to fit as it does,
+/// so none is of another size than the one before.
+pub fn longest(name: &str) -> String {
+    greeting(13.0, name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -68,6 +74,13 @@ mod tests {
         assert!((moon(5.75) - 1.0).abs() < 0.001);
         // Where it went out, and where it comes in.
         assert_eq!((moon(9.0), moon(18.0)), (1.0, 0.0));
+    }
+
+    #[test]
+    fn no_greeting_is_longer_than_the_longest() {
+        for name in ["", "Ada"] {
+            assert!((0..24).all(|h| greeting(h as f32, name).len() <= longest(name).len()));
+        }
     }
 
     #[test]

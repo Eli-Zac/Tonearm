@@ -1141,7 +1141,7 @@ private fun ConnectionsPage(core: Core, onOpen: (String) -> Unit, spotify: Boole
         title = "Last.fm",
         logo = R.drawable.logo_lastfm,
         brand = brandLastfm,
-        about = "Keeps a record of what you listen to. A track scrobbles after it has played for half its length or four minutes." +
+        about = "Keeps a record of what you listen to. A track scrobbles after it has played for half its duration or four minutes." +
             if (c.lastfmBuiltin) "" else " This build has no Last.fm keys of its own. Enter an API key and shared secret from last.fm/api/account/create.",
     ) {
         if (!c.lastfmBuiltin && c.lastfmUser.isEmpty()) {

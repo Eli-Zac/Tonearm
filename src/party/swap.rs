@@ -127,6 +127,7 @@ impl App {
             picker.found.retain(|song| song.video_id.is_some() && song.video_id != old);
             (picker.found.clone(), picker.others.len())
         };
+        self.fade_in();
         self.ui.set_swap_loading(false);
         self.ui.set_swap_found(self.party_swap_rows(generation, &found, first));
     }

@@ -36,6 +36,7 @@ pub mod explore;
 pub mod friends;
 pub mod fix_check;
 pub mod fmp4;
+pub mod hello;
 pub mod history;
 pub mod home;
 pub mod hook;

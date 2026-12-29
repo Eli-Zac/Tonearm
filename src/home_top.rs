@@ -4,8 +4,9 @@
 //! than the page, so it is there before anything has loaded.
 
 use super::*;
-use crate::{blur, Hello, HomeTop};
-use tonearm_core::daytime;
+use crate::{blur, home_sky, HelloFrame, HomeTop};
+use slint::{Rgba8Pixel, SharedPixelBuffer};
+use tonearm_core::{daytime, hello};
 
 /// The row kind of Home's top: `style` is its rows of shortcuts.
 pub(crate) const TOP: i32 = 22;
@@ -23,9 +24,85 @@ pub(crate) struct State {
     tiles: Vec<Item>,
     model: Rc<VecModel<ItemData>>,
     generation: u64,
-    /// The greeting showing, or on its way in.
+    /// The last greeting asked for.
     said: String,
+    /// The one showing, or on its way in, and the one to follow it.
+    greeting: Option<Greeting>,
+    next: Option<Greeting>,
+    /// One is on its way in.
+    changing: bool,
     timer: slint::Timer,
+}
+
+/// A greeting with the name, and without for one too long for the page.
+#[derive(Clone)]
+struct Greeting {
+    named: Arc<Words>,
+    plain: Arc<Words>,
+}
+
+impl Greeting {
+    fn show(&self, global: &HomeTop) {
+        global.set_hello(self.named.text.as_str().into());
+        global.set_hello_plain(self.plain.text.as_str().into());
+    }
+}
+
+/// A greeting, drawn at each of `hello::blurs`.
+struct Words {
+    text: String,
+    width: usize,
+    height: usize,
+    /// The clear room around the letters.
+    margin: usize,
+    /// Its pixels to one of the page's.
+    scale: f32,
+    pictures: [Vec<u8>; hello::BLURS],
+}
+
+impl Words {
+    fn draw(text: String, px: f32, scale: f32) -> Option<Words> {
+        let blurs = hello::blurs(px);
+        let margin = (blurs[hello::BLURS - 1] * 3.0).ceil() as u32 + 1;
+        let letters = blur::letters(&text, px, margin)?;
+        let pictures = blurs.map(|blur| letters.blurred(blur));
+        Some(Words { text, width: letters.width, height: letters.height, margin: margin as usize, scale, pictures })
+    }
+
+    /// How wide the letters are.
+    fn wide(&self) -> usize {
+        self.width - self.margin * 2
+    }
+
+    /// This greeting coming in, `at` of the way, in the place of `before`.
+    fn frame(&self, before: Option<&Words>, at: f32) -> SharedPixelBuffer<Rgba8Pixel> {
+        // One drawn for another screen's scale has no place in this one's picture.
+        let before = before.filter(|b| b.height == self.height && b.margin == self.margin);
+        let width = self.width.max(before.map_or(0, |b| b.width));
+        let wide = (width - self.margin * 2).max(1) as f32;
+        let looks: Vec<_> = (0..width)
+            .map(|x| hello::look(at, ((x as f32 - self.margin as f32) / wide).clamp(0.0, 1.0), before.is_none()))
+            .collect();
+        let mut alpha = vec![0f32; width * self.height];
+        for (words, coming) in before.map(|b| (b, false)).into_iter().chain([(self, true)]) {
+            for (n, picture) in words.pictures.iter().enumerate() {
+                let shares: Vec<f32> = looks[..words.width].iter().map(|(old, new)| if coming { new[n] } else { old[n] }).collect();
+                if shares.iter().all(|s| *s <= 0.0) {
+                    continue;
+                }
+                for (out, line) in alpha.chunks_mut(width).zip(picture.chunks(words.width)) {
+                    for ((out, a), share) in out.iter_mut().zip(line).zip(&shares) {
+                        *out += *a as f32 * share;
+                    }
+                }
+            }
+        }
+        let mut out = SharedPixelBuffer::new(width as u32, self.height as u32);
+        for (out, a) in out.make_mut_slice().iter_mut().zip(&alpha) {
+            *out = Rgba8Pixel { r: 255, g: 255, b: 255, a: a.round().min(255.0) as u8 };
+        }
+        out
+    }
 }
 
 /// The hour now, with its minutes as a fraction. TONEARM_TEST_HOUR=20.6 has
@@ -99,11 +176,14 @@ impl App {
             && self.ui.get_ro_scroll() > -self.ui.global::<HomeSky>().get_foot()
     }
 
-    /// Greets you for the hour. The words before go out as the new ones come
-    /// in, once those are drawn out of focus too (`BlurText`).
+    /// Greets you for the hour, once the words are drawn at each blur they
+    /// come in through (`tonearm_core::hello`).
     fn greet(self: &Rc<Self>, hour: f32) {
         let name = self.ui.get_you_name();
-        let name = if name.is_empty() && self.client.signed_in() {
+        // TONEARM_TEST_NAME greets someone else, to see a long name.
+        let name = if let Ok(name) = std::env::var("TONEARM_TEST_NAME") {
+            name
+        } else if name.is_empty() && self.client.signed_in() {
             store::load(NAME).unwrap_or_default()
         } else {
             if store::load(NAME).unwrap_or_default() != name.as_str() {
@@ -116,40 +196,75 @@ impl App {
             return;
         }
         self.home_top.borrow_mut().said = says.clone();
+        let global = self.ui.global::<HomeTop>();
+        global.set_hello_longest(daytime::longest(&name).into());
+        global.set_hello_plain_longest(daytime::longest("").into());
+        let plain = daytime::greeting(hour, "");
         let scale = self.ui.window().scale_factor();
-        let px = self.ui.global::<HomeTop>().get_hello_size() * scale;
+        let px = global.get_hello_size() * scale;
         std::thread::spawn(move || {
-            // As the lyrics' own blurs, grown with the letters.
-            let blurs = [1.5, 3.0, 5.6].map(|blur| blur * scale);
-            let margin = (blurs[2] * 3.0).ceil() as u32 + 1;
-            let drawn = blurs.map(|blur| blur::render(&says, px, blur, margin));
+            let (Some(named), Some(plain)) = (Words::draw(says, px, scale), Words::draw(plain, px, scale)) else { return };
+            let greeting = Greeting { named: Arc::new(named), plain: Arc::new(plain) };
             on_ui(move |app| {
-                if app.home_top.borrow().said != says {
-                    return;
-                }
-                let mut hello = Hello { text: says.into(), ..Hello::default() };
-                if let [Some(soft), Some(softer), Some(softest)] = drawn {
-                    hello.pad = margin as f32 / scale;
-                    hello.height = soft.height() as f32 / scale;
-                    [hello.soft, hello.softer, hello.softest] = [soft, softer, softest].map(Image::from_rgba8);
-                }
-                let global = app.ui.global::<HomeTop>();
-                // The first one has no other to take over from.
-                let front = global.get_b_front();
-                let b = if global.get_here() { !front } else { front };
-                if b { global.set_hello_b(hello) } else { global.set_hello_a(hello) }
-                global.set_b_front(b);
+                app.home_top.borrow_mut().next = Some(greeting);
                 app.home_arrives();
+                app.greet_next();
+            });
+        });
+    }
+
+    /// Brings the next greeting in: at once when no one is looking.
+    fn greet_next(self: &Rc<Self>) {
+        let global = self.ui.global::<HomeTop>();
+        if !global.get_here() || self.home_top.borrow().changing {
+            return;
+        }
+        let (before, next) = {
+            let mut top = self.home_top.borrow_mut();
+            let Some(next) = top.next.take() else { return };
+            (top.greeting.replace(next.clone()), next)
+        };
+        if before.is_some() && !self.home_top_seen() {
+            next.show(&global);
+            return;
+        }
+        self.home_top.borrow_mut().changing = true;
+        // As the page has room for.
+        let pick = |greeting: Greeting| if global.get_hello_named() { greeting.named } else { greeting.plain };
+        let (words, before) = (pick(next.clone()), before.map(pick));
+        std::thread::spawn(move || {
+            home_sky::play(Duration::from_millis(hello::TIME.into()), |at| {
+                let frame = words.frame(before.as_deref(), at);
+                let (words, next) = (words.clone(), next.clone());
+                move |app: &Rc<App>| {
+                    let global = app.ui.global::<HomeTop>();
+                    global.set_hello_frame(HelloFrame {
+                        width: frame.width() as f32 / words.scale,
+                        height: frame.height() as f32 / words.scale,
+                        pad: words.margin as f32 / words.scale,
+                        words: words.wide() as f32 / words.scale,
+                        text: words.text.as_str().into(),
+                        picture: Image::from_rgba8(frame),
+                    });
+                    next.show(&global);
+                }
+            });
+            on_ui(move |app| {
+                let global = app.ui.global::<HomeTop>();
+                global.set_hello_frame(HelloFrame::default());
+                next.show(&global);
+                app.home_top.borrow_mut().changing = false;
+                app.greet_next();
             });
         });
     }
 
     /// Lets Home's top come in, the first time, once it has all it shows.
-    pub(crate) fn home_arrives(&self) {
+    pub(crate) fn home_arrives(self: &Rc<Self>) {
         let global = self.ui.global::<HomeTop>();
-        let greeted = !global.get_hello_a().text.is_empty() || !global.get_hello_b().text.is_empty();
-        if greeted && self.sky_ready() {
+        if !global.get_here() && self.home_top.borrow().next.is_some() && self.sky_ready() {
             global.set_here(true);
+            self.greet_next();
         }
     }
 
@@ -198,7 +313,25 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::left;
+    use super::{left, Words};
+
+    #[test]
+    fn a_greeting_ends_as_its_own_sharp_picture() {
+        let words = |text: &str| Words::draw(text.into(), 30.0, 1.0).expect("a font");
+        let (before, next) = (words("Good afternoon, Ada"), words("Good evening, Ada"));
+        let row = |words: &Words, y: usize| words.pictures[0][y * words.width..(y + 1) * words.width].to_vec();
+        let same = |frame: slint::SharedPixelBuffer<slint::Rgba8Pixel>, words: &Words| {
+            let wide = frame.width() as usize;
+            (0..words.height).all(|y| {
+                let line = &frame.as_slice()[y * wide..][..words.width];
+                line.iter().zip(row(words, y)).all(|(p, a)| p.a.abs_diff(a) <= 1)
+            })
+        };
+        assert!(same(next.frame(Some(&before), 0.0), &before));
+        assert!(same(next.frame(Some(&before), 1.0), &next));
+        assert!(same(next.frame(None, 1.0), &next));
+        assert!(next.frame(None, 0.0).as_slice().iter().all(|p| p.a == 0));
+    }
 
     #[test]
     fn says_what_is_left_of_a_song() {

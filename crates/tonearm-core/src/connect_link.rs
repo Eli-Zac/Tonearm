@@ -27,6 +27,7 @@ use crate::party_mode::Mode;
 use crate::party::{self, Clock, Pacer, Ticket};
 use crate::party_turns::Turns;
 use crate::party_votes::Vote;
+use crate::playing_from::PlayingFrom;
 use crate::session::{fitting, Repeat, Session};
 use crate::transition::Settings;
 use serde_json::{json, Value};
@@ -218,8 +219,9 @@ pub enum Command {
     /// these choices, saved or not, as the editor that sent it shows. With
     /// `preview` the list is only a preview: the device sets its own queue
     /// aside for it, to put back on [`Command::EndPreview`] (a device too old
-    /// to read it takes the list as its queue, as before).
-    PlayList { items: Vec<Item>, index: usize, start_ms: Option<u64>, mix: bool, transition: Option<Settings>, preview: bool },
+    /// to read it takes the list as its queue, as before). `from` is where the
+    /// list came from, empty from a device too old to say.
+    PlayList { items: Vec<Item>, index: usize, start_ms: Option<u64>, mix: bool, transition: Option<Settings>, preview: bool, from: PlayingFrom },
     /// The editor that sent a preview closed: the queue set aside for it
     /// comes back.
     EndPreview,
@@ -351,7 +353,8 @@ fn list_from(args: &Value) -> Option<Command> {
     let mix = args["mix"].as_bool().unwrap_or(false);
     let transition = args["transition"].as_str().and_then(Settings::from_json);
     let preview = args["preview"].as_bool().unwrap_or(false);
-    (items.get(at)?.video_id == picked.video_id).then_some(Command::PlayList { items, index: at, start_ms, mix, transition, preview })
+    let from = PlayingFrom::from_json(&args["from"]);
+    (items.get(at)?.video_id == picked.video_id).then_some(Command::PlayList { items, index: at, start_ms, mix, transition, preview, from })
 }
 
 /// The most of a list that is sent: the hub takes messages up to 64 KB.
@@ -1543,9 +1546,12 @@ impl Link {
         mix: bool,
         transition: Option<&Settings>,
         preview: bool,
+        from: &PlayingFrom,
     ) -> bool {
         let Some(item) = items.get(index) else { return self.remote.is_some() };
-        if items.len() == 1 && start_ms.is_none() && !mix && transition.is_none() {
+        // With where it came from it is a queue of its own, as a song's radio,
+        // in place of the one there; without, it only goes into that one.
+        if items.len() == 1 && start_ms.is_none() && !mix && transition.is_none() && *from == PlayingFrom::default() {
             return self.remote_play(item, None);
         }
         let (list, at) = list_window(items, index);
@@ -1561,6 +1567,9 @@ impl Link {
         }
         if preview {
             args["preview"] = json!(true);
+        }
+        if *from != PlayingFrom::default() {
+            args["from"] = from.to_json();
         }
         self.remote_command("play_item", args)
     }
@@ -1757,8 +1766,17 @@ mod tests {
     #[test]
     fn only_a_device_may_send_a_list() {
         let args = json!({"item": {"video_id": "b"}, "list": [{"video_id": "a"}, {"video_id": "b"}], "at": 1});
-        let Some(Command::PlayList { items, index, start_ms, mix, transition, preview }) = Command::from_device("play_item", &args) else { panic!() };
+        let Some(Command::PlayList { items, index, start_ms, mix, transition, preview, from }) = Command::from_device("play_item", &args) else { panic!() };
         assert_eq!((items.len(), index, start_ms, mix, transition, preview), (2, 1, None, false, None, false));
+        assert_eq!(from, PlayingFrom::default());
+        // Where it came from goes with it.
+        let mix = PlayingFrom::page("RDTMAK5uy_x", "Raw Intensity");
+        let mut named = args.clone();
+        named["from"] = mix.to_json();
+        assert!(matches!(Command::from_device("play_item", &named), Some(Command::PlayList { from, .. }) if from == mix));
+        // One song with it is a list too: its own radio.
+        let alone = json!({"item": {"video_id": "b"}, "list": [{"video_id": "b"}], "at": 0, "from": PlayingFrom::radio("so good").to_json()});
+        assert!(matches!(Command::from_device("play_item", &alone), Some(Command::PlayList { items, from, .. }) if items.len() == 1 && from.name == "so good Radio"));
         // A transition's play button: from a place in the song, mixed.
         let mut from_place = args.clone();
         from_place["start_ms"] = json!(184_500);

@@ -95,7 +95,13 @@ impl App {
             let to = decode(file(next));
             over();
             if let (Some((up, from)), true) = (before, seen) {
-                change(&from, &to, up == Sky::Night, next == Sky::Night);
+                let (from_night, to_night) = (up == Sky::Night, next == Sky::Night);
+                play(CHANGE, |at| {
+                    let frame = blend(&from, &to, at, !to_night);
+                    // The moon goes before the daylight reaches it, and comes once it is dark.
+                    let moonlight = if from_night { 1.0 - at * 2.2 } else if to_night { at * 2.0 - 1.0 } else { 0.0 }.clamp(0.0, 1.0);
+                    move |app: &Rc<App>| app.draw_sky(frame, moonlight)
+                });
             }
             on_ui(move |app| {
                 app.draw_sky(to.clone(), f32::from(next == Sky::Night));
@@ -129,23 +135,22 @@ impl App {
     }
 }
 
-/// Plays the change, each frame once the one before is on screen, so a slow
-/// computer gets fewer of them rather than a queue.
-fn change(from: &Pixels, to: &Pixels, from_night: bool, to_night: bool) {
+/// Plays a change `over` a time, off the UI thread: `frame` works out how it
+/// is part way (0 to 1) and gives what shows that. Each comes once the one
+/// before is on screen, so a slow computer gets fewer rather than a queue.
+pub(crate) fn play<S: FnOnce(&Rc<App>) + Send + 'static>(over: Duration, frame: impl Fn(f32) -> S) {
     let start = Instant::now();
     let (shown, wait) = std::sync::mpsc::channel();
     loop {
         let begun = Instant::now();
-        let at = start.elapsed().as_secs_f32() / CHANGE.as_secs_f32();
+        let at = start.elapsed().as_secs_f32() / over.as_secs_f32();
         if at >= 1.0 {
             return;
         }
-        let frame = blend(from, to, at, !to_night);
-        // The moon goes before the daylight reaches it, and comes once it is dark.
-        let moonlight = if from_night { 1.0 - at * 2.2 } else if to_night { at * 2.0 - 1.0 } else { 0.0 }.clamp(0.0, 1.0);
+        let show = frame(at);
         let shown = shown.clone();
         on_ui(move |app| {
-            app.draw_sky(frame, moonlight);
+            show(app);
             let _ = shown.send(());
         });
         if wait.recv_timeout(Duration::from_secs(1)).is_err() {

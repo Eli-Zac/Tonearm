@@ -1,23 +1,36 @@
 package app.tonearm
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import androidx.compose.animation.Crossfade
+import android.graphics.BitmapShader
+import android.graphics.BlurMaskFilter
+import android.graphics.ComposeShader
+import android.graphics.LinearGradient
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
+import android.graphics.Shader
+import android.os.SystemClock
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -27,16 +40,24 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -66,7 +87,13 @@ private const val CHANGE_MS = 2400
  * back on screen has it at once.
  */
 private object HomeSky {
-    var greeting by mutableStateOf("")
+    var day by mutableStateOf<HomeDay?>(null)
+    /** Someone else to greet ([greetForTesting]). */
+    var testName: String? = null
+    /** The greeting up, and the one on its way in over it. Kept here, not by
+     *  the page: Home made again meanwhile goes on where it was. */
+    var greeted by mutableStateOf("")
+    var turn by mutableStateOf<HelloTurn?>(null)
     /** The picture up, and the one taking over from it, [at] of the way. */
     var up by mutableStateOf<ImageBitmap?>(null)
     var next by mutableStateOf<ImageBitmap?>(null)
@@ -128,6 +155,12 @@ private object HomeSky {
     }
 }
 
+/** Greets someone else until the app restarts, to see a long name:
+ *  `am start -n app.tonearm/.MainActivity --es greet_name Name`. */
+fun greetForTesting(name: String) {
+    HomeSky.testName = name
+}
+
 /** Looks at the clock while Home is on screen, for its sky and greeting. */
 @Composable
 fun HomeSkyClock(core: Core) {
@@ -143,8 +176,8 @@ fun HomeSkyClock(core: Core) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
                 val hour = LocalTime.now().toSecondOfDay() / 3600f
-                val day = withContext(Dispatchers.IO) { uniffi.tonearm_android.homeDay(hour, name) }
-                HomeSky.greeting = day.greeting
+                val day = withContext(Dispatchers.IO) { uniffi.tonearm_android.homeDay(hour, HomeSky.testName ?: name) }
+                HomeSky.day = day
                 HomeSky.show(context, day)
                 delay(LOOK_MS)
             }
@@ -237,9 +270,9 @@ private fun DrawScope.over(scrolled: Float) {
         clipRect(bottom = foot - scrolled) { picture(it, x, y - scrolled / 2f, side / it.width, moonlight) }
     }
     HomeSky.trees?.let {
-        // Solid from three quarters down, which is where the page begins.
+        // Solid from six sevenths down, which is where the page begins.
         val scale = max(size.width, 720.dp.toPx()) / it.width
-        picture(it, (size.width - it.width * scale) / 2f, foot - it.height * scale * 0.78f - scrolled, scale)
+        picture(it, (size.width - it.width * scale) / 2f, foot - it.height * scale * 6f / 7f - scrolled, scale)
     }
 }
 
@@ -253,8 +286,133 @@ fun HomeHello() {
             .padding(horizontal = 16.dp, vertical = 16.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Crossfade(HomeSky.greeting, animationSpec = tween(600), label = "greeting") {
-            Title(it, size = 29.sp, color = Color.White, weight = FontWeight.ExtraBold, align = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+        BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { HomeSky.day?.let { Hello(it, constraints.maxWidth) } }
+    }
+}
+
+/** The greeting, in one line [room] wide, smaller where the longest of the
+ *  day has no room, and without a name too long for that. It comes in, and turns into the
+ *  next, as the core says (its `hello`). */
+@Composable
+private fun Hello(day: HomeDay, room: Int) {
+    val measurer = rememberTextMeasurer(cacheSize = 0)
+    val density = LocalDensity.current
+    val style = LocalTextStyle.current.merge(
+        TextStyle(color = Color.White, fontFamily = Tonearm.font, fontWeight = FontWeight.ExtraBold, textAlign = TextAlign.Center),
+    )
+    val (named, fit) = remember(day.longest, room, density) {
+        // A hair less: letters don't shrink quite as their size does.
+        fun fits(text: String) =
+            room * 0.98f / max(1, measurer.measure(text, style.copy(fontSize = 29.sp), softWrap = false, maxLines = 1).size.width)
+        val named = fits(day.longest) >= LEAST
+        named to (if (named) fits(day.longest) else fits(day.plainLongest)).coerceIn(LEAST, 1f)
+    }
+    val says = if (named) day.greeting else day.plain
+    val size = 29.sp * fit
+    val sized = style.copy(fontSize = size, lineHeight = size * 1.25f)
+    fun laid(text: String) =
+        measurer.measure(text, sized, TextOverflow.Ellipsis, maxLines = 1, constraints = Constraints(minWidth = room, maxWidth = room))
+    LaunchedEffect(says, sized, room) {
+        val going = HomeSky.turn
+        if (going != null && going.says != says) {
+            HomeSky.greeted = going.says
+            HomeSky.turn = null
         }
+        if (says.isEmpty() || says == HomeSky.greeted) return@LaunchedEffect
+        val turn = going?.takeIf { it.says == says && it.size == size && it.room == room } ?: run {
+            val before = HomeSky.greeted.takeIf { it.isNotEmpty() }?.let { laid(it) }
+            val next = laid(says)
+            withContext(Dispatchers.Default) {
+                val look = uniffi.tonearm_android.helloLook(with(density) { size.toPx() })
+                HelloTurn(says, size, room, look.time.toInt(), HelloDrawn(before?.let { HelloWords(it, look.blurs) }, HelloWords(next, look.blurs)))
+            }
+        }
+        HomeSky.turn = turn
+        val gone = turn.gone()
+        animate(gone, 1f, animationSpec = tween((turn.time * (1f - gone)).toInt(), easing = LinearEasing)) { v, _ -> turn.at = v }
+        HomeSky.greeted = says
+        HomeSky.turn = null
+    }
+    val turn = HomeSky.turn
+    Box {
+        Title(HomeSky.greeted, size = size, color = Color.White, weight = FontWeight.ExtraBold, align = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth().graphicsLayer { alpha = if (turn == null) 1f else 0f })
+        Canvas(Modifier.matchParentSize()) { turn?.run { drawn.run { draw(at) } } }
+    }
+}
+
+/** A greeting coming in, [at] of the way, laid out at [size] in [room]. */
+private class HelloTurn(val says: String, val size: TextUnit, val room: Int, val time: Int, val drawn: HelloDrawn) {
+    private val since = SystemClock.uptimeMillis()
+    var at by mutableFloatStateOf(0f)
+
+    fun gone() = ((SystemClock.uptimeMillis() - since) / time.toFloat()).coerceIn(0f, 1f)
+}
+
+/** The least of its size the greeting is shown at. */
+private const val LEAST = 0.6f
+/** Places along the words the blur is worked out at; it is even between. */
+private const val PLACES = 48
+
+/** A greeting drawn at each of [blurs], white on clear. */
+private class HelloWords(laid: TextLayoutResult, blurs: List<Float>) {
+    val left = laid.getLineLeft(0)
+    val right = laid.getLineRight(0)
+    private val margin = (blurs.last() * 3f).toInt() + 2
+    private val x = left.toInt() - margin
+    private val pictures: List<BitmapShader>
+
+    init {
+        val width = right.toInt() - left.toInt() + 2 * margin + 2
+        val height = laid.size.height + 2 * margin
+        val sharp = ImageBitmap(width, height)
+        val canvas = androidx.compose.ui.graphics.Canvas(sharp)
+        canvas.translate(-x.toFloat(), margin.toFloat())
+        laid.multiParagraph.paint(canvas, Color.White)
+        val white = Paint().apply { color = android.graphics.Color.WHITE }
+        pictures = blurs.map { blur ->
+            // The filter's radius for a standard deviation, as Skia has it.
+            val radius = (blur - 0.5f) / 0.57735f
+            val picture = if (radius <= 0f) sharp.asAndroidBitmap() else {
+                val offset = IntArray(2)
+                val soft = sharp.asAndroidBitmap().extractAlpha(Paint().apply { maskFilter = BlurMaskFilter(radius, BlurMaskFilter.Blur.NORMAL) }, offset)
+                Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also {
+                    android.graphics.Canvas(it).drawBitmap(soft, offset[0].toFloat(), offset[1].toFloat(), white)
+                }
+            }
+            // Clear at its edges, so nothing is drawn past them.
+            BitmapShader(picture, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply {
+                setLocalMatrix(Matrix().apply { setTranslate(x.toFloat(), -margin.toFloat()) })
+            }
+        }
+    }
+
+    /** Each picture as solid along the words as [shares] has it from [from]
+     *  on, added together. */
+    fun draw(canvas: android.graphics.Canvas, shares: ByteArray, from: Int, start: Float, end: Float) {
+        val paint = Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.ADD) }
+        pictures.forEachIndexed { n, picture ->
+            val first = from + n * PLACES
+            val colors = IntArray(PLACES) { android.graphics.Color.argb(shares[first + it].toInt() and 0xFF, 255, 255, 255) }
+            if (colors.all { it ushr 24 == 0 }) return@forEachIndexed
+            val along = LinearGradient(start, 0f, end, 0f, colors, null, Shader.TileMode.CLAMP)
+            paint.shader = ComposeShader(picture, along, PorterDuff.Mode.DST_IN)
+            canvas.drawPaint(paint)
+        }
+    }
+}
+
+/** The greeting before, if there was one, and the one coming in. */
+private class HelloDrawn(private val before: HelloWords?, private val next: HelloWords) {
+    fun DrawScope.draw(at: Float) {
+        val shares = uniffi.tonearm_android.helloShares(at, PLACES.toUInt(), before == null)
+        val start = minOf(next.left, before?.left ?: next.left)
+        val end = maxOf(next.right, before?.right ?: next.right)
+        val canvas = drawContext.canvas.nativeCanvas
+        val room = size.height
+        val layer = canvas.saveLayer(-room, -room, size.width + room, size.height + room, null)
+        before?.draw(canvas, shares, 0, start, end)
+        next.draw(canvas, shares, shares.size / 2, start, end)
+        canvas.restoreToCount(layer)
     }
 }

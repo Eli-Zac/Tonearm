@@ -93,6 +93,7 @@ impl App {
         if studio.generation != generation {
             return;
         }
+        self.fade_in();
         self.ui.set_studio_loading(false);
         self.ui.set_studio_note(match &found {
             Ok(_) if self.ui.get_studio_query().trim().is_empty() => "Search for any song on YouTube Music.".into(),

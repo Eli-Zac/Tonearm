@@ -1305,6 +1305,14 @@ export global Now {
     // The key of what was asked to play and isn't heard yet: its play sign
     // spins until the sound starts, wherever it shows.
     in property <string> starting;
+    // The song showing is being opened, by whatever way it came.
+    in property <bool> loading;
+    // The sign (`PlayFace`) of every row, card and page that plays, `current`
+    // while it is what is on, which a list may know better than its key says.
+    public pure function face(key: string, current: bool, hovered: bool) -> int {
+        return (key != "" && key == starting) || (current && loading) ? 1
+            : !(current && playing) ? 0 : hovered ? 3 : 2;
+    }
     // Whether the item keyed `key` is playing or paused right now.
     public pure function is-current(key: string) -> bool {
         return key != "" && (key == song || key == from);
@@ -6558,6 +6566,8 @@ component RunLine inherits Rectangle {
     property <int> hot;
     // A link is under the mouse, which the row around it no longer sees.
     out property <bool> hovered: root.hot > 0 && !Scroll.active;
+    // How far it has faded in, for what stands beside it.
+    out property <float> shown: base.shown;
     // A link removed while under the mouse never says it left. New text
     // means new links, so start the count again.
     changed line => { root.hot = 0; }
@@ -6634,9 +6644,6 @@ component WaveIcon inherits Rectangle {
 // accent colour with a dark triangle; in mix mode a brushed metal disc in a
 // glowing ring. The two fade into each other as mix mode turns on or off.
 component PlayDisc inherits Rectangle {
-    in property <bool> playing;
-    // Asked to play and not heard yet: the sign spins.
-    in property <bool> starting;
     in property <bool> mixed;
     in property <length> size: 56px;
     in property <string> tip;
@@ -6646,7 +6653,8 @@ component PlayDisc inherits Rectangle {
     property <float> mix-level: mixed ? 1 : 0;
     animate mix-level { duration: 300ms; easing: ease-in-out; }
     property <bool> hot: (touch.has-hover && !Scroll.active);
-    property <int> face: root.starting ? 1 : root.playing ? 3 : 0;
+    // It plays the page that is open.
+    out property <int> face: Now.face(Now.page, Now.page != "" && Now.page == Now.from, true);
     // The usual look.
     Rectangle {
         opacity: 1 - root.mix-level;
@@ -6914,10 +6922,8 @@ component BarHeader inherits Rectangle {
         PlayDisc {
             opacity: disc.shown;
             size: Hero.disc;
-            playing: Now.page != "" && Now.page == Now.from && Now.playing;
-            starting: Now.page != "" && Now.page == Now.starting;
             mixed: root.data.mixing;
-            tip: self.playing ? "Pause" : "Play";
+            tip: self.face == 3 ? "Pause" : "Play";
             clicked => { root.play(); }
         }
     }
@@ -7220,8 +7226,9 @@ component ItemLine inherits HorizontalLayout {
         fill: true;
         tone: IconTone.on;
         role: IconRole.mark;
+        opacity: run-line.shown;
     }
-    if root.item.mixed: MixedMark { }
+    if root.item.mixed: MixedMark { opacity: run-line.shown; }
     if root.badge.width > 0: VerticalLayout {
         alignment: center;
         Image {
@@ -7231,7 +7238,10 @@ component ItemLine inherits HorizontalLayout {
             colorize: root.badge-color;
         }
     }
-    if root.item.explicit || root.item.version != "": SongBadges { item: root.item; }
+    if root.item.explicit || root.item.version != "": SongBadges {
+        item: root.item;
+        opacity: run-line.shown;
+    }
     run-line := RunLine {
         horizontal-stretch: 1;
         runs: root.links ? root.runs : [];
@@ -7299,6 +7309,8 @@ component ArtRow inherits Rectangle {
     // The mouse on its name underlines it.
     in property <bool> name-live: root.hovered && root.song-source >= 0 && root.item.song;
     out property <bool> name-over: name.over;
+    // How far its words have faded in, for a row's own extras.
+    out property <float> shown: name.shown;
     out property <bool> dragged: drag.dragging;
     out property <length> art-w: root.item.wide ? root.art-size * 16 / 9 : root.art-size;
     // The art's play button is under the mouse.
@@ -7318,7 +7330,7 @@ component ArtRow inherits Rectangle {
     border-radius: Theme.radius;
     background: root.hovered ? Theme.hover : transparent;
     animate background { duration: Fade.hover; }
-    property <bool> starting: Now.starting != "" && Now.starting == root.item.key;
+    property <int> face: Now.face(root.item.key, root.is-now, root.hovered);
     drag := SongSource {
         source: root.song-source;
         song-id: root.item.id;
@@ -7350,7 +7362,7 @@ component ArtRow inherits Rectangle {
             border-radius: Theme.cover-corner(self.height);
             background: root.plain-color;
         }
-        if root.playable && (root.hovered || root.is-now || root.starting): Rectangle {
+        if root.playable && (root.hovered || root.is-now || root.face == 1): Rectangle {
             x: root.art-x;
             y: (root.height - self.height) / 2;
             width: root.art-w;
@@ -7358,7 +7370,7 @@ component ArtRow inherits Rectangle {
             border-radius: Theme.cover-corner(self.height);
             background: #00000080;
             PlayFace {
-                face: root.starting ? 1 : !(root.is-now && Now.playing) ? 0 : root.hovered ? 3 : 2;
+                face: root.face;
                 tone: IconTone.art;
                 role: IconRole.small;
             }
@@ -7933,6 +7945,7 @@ component SongRow inherits SongSource {
     song-id: root.item.id;
     song: root.item.song && !root.editing;
     property <bool> is-now: Now.is-current(item.key) && !root.mix-hides-now;
+    property <int> face: Now.face(item.key, root.is-now, root.hovered);
     // The mouse over a button or link inside the row leaves the row's own
     // touch area, so each of those says when it has the mouse too.
     property <bool> num-hot;
@@ -8003,7 +8016,7 @@ component SongRow inherits SongSource {
         if root.number > 0: Rectangle {
             width: root.num-w;
             // A chart's mark: up green, down red, level a grey dot.
-            if item.trend != 0 && !(root.hovered || root.is-now): Rectangle {
+            if item.trend != 0 && !(root.hovered || root.is-now || root.face == 1): Rectangle {
                 opacity: number-words.shown;
                 x: 2px;
                 width: 12px;
@@ -8031,20 +8044,17 @@ component SongRow inherits SongSource {
                 across: 16px;
                 x: root.wide-number ? 14px : 0px;
                 width: parent.width - self.x;
-                text: root.hovered || root.is-now ? "" : root.number;
+                text: root.hovered || root.is-now || root.face == 1 ? "" : root.number;
                 tone: root.current ? Theme.accent : Theme.dim;
                 font-size: 16px;
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }
-            if root.is-now && !root.hovered: Bars {
+            if root.hovered || root.is-now || root.face == 1: PlayFace {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
-                running: Now.playing;
-            }
-            if root.hovered: Icon {
-                text: root.is-now && Now.playing ? Icons.pause : Icons.play;
-                fill: true;
+                face: root.face;
+                tone: root.hovered ? IconTone.strong : IconTone.on;
                 role: IconRole.small;
             }
             // Always there: made only while the row had the mouse, it took
@@ -8070,16 +8080,11 @@ component SongRow inherits SongSource {
                     round: item.round;
                 }
                 // With no number column, the play button sits on the art.
-                if root.number == 0 && (root.hovered || root.is-now): Rectangle {
+                if root.number == 0 && (root.hovered || root.is-now || root.face == 1): Rectangle {
                     border-radius: item.round ? 20px : Theme.cover-corner(self.height);
                     background: #000000a0;
-                    if root.is-now && !(art-touch.has-hover && !Scroll.active): Bars {
-                        tint: #ffffff;
-                        running: Now.playing;
-                    }
-                    if (art-touch.has-hover && !Scroll.active) || !root.is-now: Icon {
-                        text: root.is-now && Now.playing ? Icons.pause : Icons.play;
-                        fill: true;
+                    PlayFace {
+                        face: Now.face(item.key, root.is-now, art-touch.has-hover && !Scroll.active);
                         tone: IconTone.art;
                         role: IconRole.small;
                     }
@@ -9419,6 +9424,7 @@ component QueueRow inherits ArtRow {
         width: self.preferred-width;
         height: self.preferred-height;
         visible: root.has-sound;
+        opacity: root.shown;
         spacing: 2px;
         if root.item.camelot != "": HorizontalLayout {
             alignment: end;
@@ -9854,13 +9860,8 @@ component TopResult inherits Rectangle {
             animate opacity { duration: Fade.arrive; easing: ease-out; }
             background: (play-touch.has-hover && !Scroll.active) ? #ff6b84 : Theme.accent;
             animate background { duration: Fade.hover; }
-            if root.is-now && !(play-touch.has-hover && !Scroll.active): Bars {
-                tint: IconColor.dark;
-                running: Now.playing;
-            }
-            if !root.is-now || (play-touch.has-hover && !Scroll.active): Icon {
-                text: root.is-now && Now.playing ? Icons.pause : Icons.play;
-                fill: true;
+            PlayFace {
+                face: Now.face(root.item.key, root.is-now, play-touch.has-hover && !Scroll.active);
                 tone: IconTone.dark;
                 role: IconRole.control;
             }
@@ -9985,13 +9986,8 @@ component EpisodeRow inherits Rectangle {
         border-radius: 18px;
         background: (play-touch.has-hover && !Scroll.active) ? #ffffff : #f0f0f3;
         animate background { duration: Fade.hover; }
-        if root.is-now && !(play-touch.has-hover && !Scroll.active): Bars {
-            tint: IconColor.dark;
-            running: Now.playing;
-        }
-        if !root.is-now || (play-touch.has-hover && !Scroll.active): Icon {
-            text: root.is-now && Now.playing ? Icons.pause : Icons.play;
-            fill: true;
+        PlayFace {
+            face: Now.face(root.item.key, root.is-now, play-touch.has-hover && !Scroll.active);
             tone: IconTone.dark;
             role: IconRole.control;
         }
@@ -10092,19 +10088,17 @@ component Card inherits Rectangle {
             y: 118px;
             width: 40px;
             height: 40px;
-            border-radius: 20px;
+            border-radius: 20px; // round: an icon
             background: (play-touch.has-hover && !Scroll.active) ? #ff6b84 : Theme.accent;
             opacity: root.hot || root.is-now
-                || (Now.starting != "" && Now.starting == root.item.key) ? 1 : 0;
+                || play-face.face == 1 ? 1 : 0;
             animate opacity { duration: 150ms; }
             animate background { duration: Fade.hover; }
             drop-shadow-blur: 12px;
             drop-shadow-color: #00000080;
             drop-shadow-offset-y: 4px;
-            PlayFace {
-                face: Now.starting != "" && Now.starting == root.item.key ? 1
-                    : !(root.is-now && Now.playing) ? 0
-                    : (play-touch.has-hover && !Scroll.active) ? 3 : 2;
+            play-face := PlayFace {
+                face: Now.face(root.item.key, root.is-now, play-touch.has-hover && !Scroll.active);
                 tone: IconTone.art;
                 role: IconRole.control;
             }
@@ -10249,7 +10243,7 @@ export global HomeSky {
     out property <length> foot: 299px;
     out property <float> units: 1440;
     // How far above the foot the treeline's picture starts, in units.
-    out property <float> trees-up: 72;
+    out property <float> trees-up: 120;
     out property <length> moon-size: 120px;
     // A unit's size: the sky as wide as the page, but always tall enough.
     public pure function zoom(width: length) -> length {
@@ -10275,22 +10269,29 @@ export global HomeSky {
     }
 }
 
-// A greeting, with its words drawn out of focus (`BlurText`).
-export struct Hello {
+// The greeting on its way in: its picture and size, the clear room around the
+// words, and how wide those are.
+export struct HelloFrame {
+    picture: image,
+    width: float,
+    height: float,
+    pad: float,
+    words: float,
     text: string,
-    soft: image,
-    softer: image,
-    softest: image,
-    pad: length,
-    height: length,
 }
 
-// Home's top (`home_top`): the greeting, in two places that take turns so
-// one can go as the next comes, and Quick access's shortcuts.
+// Home's top (`home_top`): the greeting and Quick access's shortcuts.
 export global HomeTop {
-    in property <Hello> hello-a;
-    in property <Hello> hello-b;
-    in property <bool> b-front;
+    in property <string> hello;
+    in property <string> hello-longest;
+    // The same without a name, for one too long even at `hello-least` of the size.
+    in property <string> hello-plain;
+    in property <string> hello-plain-longest;
+    out property <float> hello-least: 0.5;
+    // The page has room for the name, for Rust.
+    in-out property <bool> hello-named: true;
+    // Empty but while the greeting comes in.
+    in property <HelloFrame> hello-frame;
     // It has all it shows, and comes in: once, as Tonearm starts.
     in property <bool> here;
     in property <[ItemData]> tiles;
@@ -10589,13 +10590,9 @@ component VideoCard inherits Rectangle {
             y: root.pad;
             width: VideoCards.card-w;
             height: VideoCards.art-h;
-            if root.is-now && Now.playing: Bars {
-                tint: #ffffff;
-                running: true;
-            }
-            if !(root.is-now && Now.playing): Icon {
-                text: Icons.play;
-                fill: true;
+            PlayFace {
+                // A click opens the video, so never pause.
+                face: Now.face(card.key, root.is-now, false);
                 tone: IconTone.art;
                 role: IconRole.nav;
                 opacity: card.bones ? 0 : (touch.has-hover && !Scroll.active) || root.is-now ? 1 : 0.85;
@@ -11551,7 +11548,7 @@ component TrackColumns inherits Rectangle {
             width: 40px;
             height: parent.height;
             icon: Icons.clock;
-            tip: "Length";
+            tip: "Duration";
             right: true;
             sorts: !root.editing;
             order: root.order(5);
@@ -12260,10 +12257,8 @@ component DetailHeader inherits Rectangle {
                 PlayDisc {
                     opacity: disc-room.shown;
                     size: root.disc;
-                    playing: Now.page != "" && Now.page == Now.from && Now.playing;
-                    starting: Now.page != "" && Now.page == Now.starting;
                     mixed: root.data.mixing;
-                    tip: self.playing ? "Pause" : "Play";
+                    tip: self.face == 3 ? "Pause" : "Play";
                     clicked => { root.play(); }
                 }
             }
@@ -12988,35 +12983,56 @@ component BlurText inherits Rectangle {
     }
 }
 
-// One greeting coming in or going out as the lyrics do: up and out of focus,
-// the next from under it into focus. `come` is how far in the page is.
+// The greeting, smaller where the longest of the day has no room. Coming in,
+// it is a picture `home_top` draws, laid over where its words will be.
 component HelloLine inherits Rectangle {
-    in property <Hello> hello;
-    in property <bool> front;
-    in property <float> come;
-    property <float> rise: root.front ? 1 : 0;
-    animate rise { duration: root.front ? 800ms : 0ms; delay: root.front ? 430ms : 0ms; easing: cubic-bezier(0.228, 0.481, 0.069, 1.05); }
-    property <float> clear: root.front ? 1 : 0;
-    animate clear { duration: root.front ? 500ms : 320ms; delay: root.front ? 430ms : 250ms; easing: ease-out; }
-    property <float> gone: root.front ? 0 : 1;
-    animate gone { duration: root.front ? 0ms : 800ms; delay: root.front ? 0ms : 250ms; easing: cubic-bezier(0.228, 0.481, 0.069, 1.05); }
-    opacity: min(root.clear, root.come);
-    // The rise is read while hidden too: a move first read when shown is over at once.
-    visible: self.opacity > 0 || root.rise > 0;
-    BlurText {
-        x: 0;
-        y: 18px * (1 - root.rise) * (root.front ? 1 : 0) - 34px * root.gone;
-        width: parent.width;
-        height: parent.height;
-        text: root.hello.text;
+    longest := Text {
+        text: HomeTop.hello-longest;
+        font-family: "Figtree";
         font-size: HomeTop.hello-size;
-        level: 3 * (1 - min(root.clear, root.come));
-        soft: root.hello.soft;
-        softer: root.hello.softer;
-        softest: root.hello.softest;
-        soft-pad: root.hello.pad;
-        soft-height: root.hello.height;
-        transform-rotation: self.y == 0 ? 0deg : Glide.turn;
+        font-weight: 700;
+        visible: false;
+    }
+    plain-longest := Text {
+        text: HomeTop.hello-plain-longest;
+        font-family: "Figtree";
+        font-size: HomeTop.hello-size;
+        font-weight: 700;
+        visible: false;
+    }
+    words := Text {
+        text: root.moving ? root.frame.text : "";
+        font-family: "Figtree";
+        font-size: HomeTop.hello-size;
+        font-weight: 700;
+        visible: false;
+    }
+    init => { HomeTop.hello-named = self.named; }
+    changed named => { HomeTop.hello-named = self.named; }
+    property <bool> named: longest.preferred-width * HomeTop.hello-least <= root.width;
+    property <float> fit: clamp(root.width / max(1px, root.named ? longest.preferred-width : plain-longest.preferred-width), HomeTop.hello-least, 1);
+    property <HelloFrame> frame: HomeTop.hello-frame;
+    property <bool> moving: root.frame.width > 0;
+    if !root.moving: Text {
+        width: 100%;
+        height: 100%;
+        text: root.named ? HomeTop.hello : HomeTop.hello-plain;
+        color: #ffffff;
+        font-family: LyricFont.of(self.font-size, "Figtree");
+        font-size: HomeTop.hello-size * root.fit;
+        font-weight: 700;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    if root.moving: Image {
+        // As wide as the window lays the words out, a hair from Rust's own.
+        property <float> stretch: root.fit * words.preferred-width / max(1px, root.frame.words * 1px);
+        x: -root.frame.pad * 1px * self.stretch;
+        y: round((root.height - self.height) / 2 / 1phx) * 1phx;
+        width: root.frame.width * 1px * self.stretch;
+        height: root.frame.height * 1px * root.fit;
+        source: root.frame.picture;
+        image-fit: fill;
     }
 }
 
@@ -13058,14 +13074,11 @@ component HomeTopRow inherits Rectangle {
     property <bool> song: root.title != "";
     property <int> across: HomeTop.across(root.width);
     property <length> tile-w: (root.width - (root.across - 1) * HomeTop.tile-gap) / root.across;
-    for b in [false, true]: HelloLine {
+    HelloLine {
         x: 0;
         y: 65px;
         width: root.width;
         height: 64px;
-        hello: b ? HomeTop.hello-b : HomeTop.hello-a;
-        front: b == HomeTop.b-front;
-        come: LyricsIn.come(root.now, 0);
     }
     Text {
         x: 0;
@@ -18725,7 +18738,7 @@ export component AppWindow inherits Window {
                     // the file instead of the stream.
                     Section {
                         title: "Lossless files";
-                        about: "Songs you have as FLAC, ALAC, WAV or AIFF play from your file instead of YouTube Music's stream, wherever you play them. Files are matched by their tags: the same title, artist and length.";
+                        about: "Songs you have as FLAC, ALAC, WAV or AIFF play from your file instead of YouTube Music's stream, wherever you play them. Files are matched by their tags: the same title, artist and duration.";
                         SettingRow {
                             title: "Folder";
                             subtitle: root.local-folder != "" ? root.local-folder : "None chosen";
@@ -19513,7 +19526,7 @@ export component AppWindow inherits Window {
                         title: "Last.fm";
                         logo: @image-url("lastfm.svg");
                         brand: #d51007;
-                        about: "Keeps a record of what you listen to. A track scrobbles after it has played for half its length or four minutes." + (root.lastfm-builtin ? "" : " This build has no Last.fm keys of its own. Enter an API key and shared secret from last.fm/api/account/create.");
+                        about: "Keeps a record of what you listen to. A track scrobbles after it has played for half its duration or four minutes." + (root.lastfm-builtin ? "" : " This build has no Last.fm keys of its own. Enter an API key and shared secret from last.fm/api/account/create.");
                         if !root.lastfm-builtin && root.lastfm-user == "": HorizontalLayout {
                             spacing: 8px;
                             Field {
@@ -25894,7 +25907,7 @@ export component AppWindow inherits Window {
         width: root.width;
         height: root.height;
         title: "Not matched";
-        about: "No YouTube Music song surely matched these files, so their songs still stream. Check their title, artist and length tags, then scan again.";
+        about: "No YouTube Music song surely matched these files, so their songs still stream. Check their title, artist and duration tags, then scan again.";
         card-width: 560px;
         spacing: 10px;
         closed => { root.local-unmatched-shown = false; }

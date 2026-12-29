@@ -26,7 +26,7 @@ pub struct PlayingFrom {
 }
 
 /// None for a line with no name.
-fn shown(line: Line) -> Option<PlayingFrom> {
+pub(crate) fn shown(line: Line) -> Option<PlayingFrom> {
     let key = line.key.strip_prefix("VL").unwrap_or(&line.key).to_string();
     (!line.name.is_empty()).then_some(PlayingFrom { label: line.label, name: line.name, key })
 }
@@ -98,6 +98,11 @@ impl Tonearm {
     pub(crate) fn take_playing_from(&self) {
         let from = self.from_next.lock().unwrap().take();
         self.keep_playing_from(from);
+    }
+
+    /// The line said for the next play, left for it to take.
+    pub(crate) fn said_next(&self) -> Line {
+        self.from_next.lock().unwrap().clone().map(line).unwrap_or_default()
     }
 
     /// The queue was replaced some other way, or by a play that went

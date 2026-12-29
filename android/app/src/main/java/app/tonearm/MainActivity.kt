@@ -138,6 +138,7 @@ class MainActivity : ComponentActivity() {
             }
             return
         }
+        intent.getStringExtra("greet_name")?.let { greetForTesting(it) }
         if (intent.getBooleanExtra("preview_update", false)) {
             intent.removeExtra("preview_update")
             Updater.preview(tonearmCore, applicationContext)

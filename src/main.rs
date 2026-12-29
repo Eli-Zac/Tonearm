@@ -5205,7 +5205,7 @@ impl App {
             // A remote's list goes with where to start and whether it mixes,
             // so a transition's play button starts there too.
             let mix = from.key == tonearm_connect::CONNECT_MIX_KEY || self.mixed_playlists.borrow().contains(&from.key);
-            if self.connect_play_list(&items, index, &from.key, at, mix, preview) {
+            if self.connect_play_list(&items, index, &from, at, mix, preview) {
                 if waits {
                     self.set_starting("");
                 }
@@ -5425,7 +5425,11 @@ impl App {
         // A remote's Next is the other device's.
         self.ui.set_dj_picking(player.queue.picking() && !self.party_showing() && !self.connect_showing());
         // Nothing after this song yet, but a radio is on its way for it.
-        self.ui.set_up_next_loading(rows.is_empty() && player.extending);
+        let loading = rows.is_empty() && player.extending;
+        if self.ui.get_up_next_loading() && !loading {
+            self.fade_in();
+        }
+        self.ui.set_up_next_loading(loading);
         player.up_next.set_vec(rows);
         player.up_next_at.set_vec(at);
         self.ui.set_up_next_adders(ModelRc::new(VecModel::from(adders)));
@@ -5808,7 +5812,7 @@ impl App {
         let video_id = item.video_id.unwrap_or_default();
         // A downloaded or cached copy needs no stream lookup and no network.
         if let Some(path) = offline::local_file(&video_id) {
-            self.ui.set_buffering(true);
+            self.show_loading(true);
             self.load_audio(audio::Input::File(path), generation);
             self.prefetch_next();
             return;
@@ -5816,11 +5820,11 @@ impl App {
         let Some(resolver) = self.resolver.clone() else {
             self.audio.stop();
             self.services.send(services::Event::Stopped);
-            self.ui.set_buffering(false);
+            self.show_loading(false);
             self.toast("Playback is not set up yet. The README explains the missing piece.");
             return;
         };
-        self.ui.set_buffering(true);
+        self.show_loading(true);
         let latest = self.latest_pick.clone();
         self.api.run(move || {
             // Skipping on quickly queues a lookup for each song passed, and
@@ -5855,7 +5859,7 @@ impl App {
                         app.audio.stop();
                         app.show_stopped();
                         app.seek_hold.clear();
-                        app.ui.set_buffering(false);
+                        app.show_loading(false);
                         if app.player.borrow().queue.dj() && innertube::player::only_this_song(&message) {
                             app.dj_over(0.0, 0.0);
                             app.change_by("Tonearm DJ's pick can't play").next();
@@ -6050,7 +6054,7 @@ impl App {
         ui.set_progress(if seconds > 0.0 { (start / seconds).min(1.0) } else { 0.0 });
         ui.set_position_text(clock_text(start));
         ui.set_duration_text(clock_text(seconds));
-        ui.set_playing(false);
+        self.show_playing(false);
         *self.cover.borrow_mut() = None;
         // Large enough for the Now playing panel, which fills its card with
         // the cover (taller than wide, so cropped from a bigger square), and
@@ -6694,11 +6698,23 @@ impl App {
         }
     }
 
+    /// Whether music plays, for the player bar and every play sign alike.
+    fn show_playing(&self, playing: bool) {
+        self.ui.set_playing(playing);
+        self.ui.global::<Now>().set_playing(playing);
+    }
+
+    /// Whether the song showing is being opened, for the player bar and every
+    /// play sign alike.
+    fn show_loading(&self, loading: bool) {
+        self.ui.set_buffering(loading);
+        self.ui.global::<Now>().set_loading(loading);
+    }
+
     /// Nothing plays any more, on the pages' play signs and the taskbar too:
     /// the tick only tells them when the player bar's own changes.
     fn show_stopped(&self) {
-        self.ui.set_playing(false);
-        self.ui.global::<Now>().set_playing(false);
+        self.show_playing(false);
         #[cfg(windows)]
         {
             if let Some(keys) = self.keys.borrow_mut().as_mut() {
@@ -7319,7 +7335,7 @@ impl App {
         };
         start(self, generation);
         // Playing all along: the button never shows Play in between.
-        self.ui.set_playing(self.audio.status.state.load(Ordering::SeqCst) == audio::PLAYING);
+        self.show_playing(self.audio.status.state.load(Ordering::SeqCst) == audio::PLAYING);
         self.apply_gain(generation);
         if duration > 0.0 {
             self.player.borrow_mut().duration = duration;
@@ -8739,8 +8755,7 @@ impl App {
                 self.starting_heard();
             }
             if ui.get_playing() != playing {
-                ui.set_playing(playing);
-                ui.global::<Now>().set_playing(playing);
+                self.show_playing(playing);
                 #[cfg(windows)]
                 {
                     if let Some(keys) = self.keys.borrow_mut().as_mut() {
@@ -8749,7 +8764,7 @@ impl App {
                     taskbar::set_playing(playing);
                 }
             }
-            ui.set_buffering(state == audio::LOADING);
+            self.show_loading(state == audio::LOADING);
             self.track_listening(generation, playing, duration);
             if playing && self.session_saved.get().elapsed() >= SESSION_EVERY {
                 self.save_session();

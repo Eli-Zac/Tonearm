@@ -113,8 +113,17 @@ impl PlayingFrom {
 
     /// Kept with the queue, for the next start.
     pub fn save(&self) {
-        let json = serde_json::json!({ "label": self.label, "name": self.name, "key": self.key });
-        store::save_soon(KEY, &json.to_string());
+        store::save_soon(KEY, &self.to_json().to_string());
+    }
+
+    /// For the store, or for the device asked to play it.
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({ "label": self.label, "name": self.name, "key": self.key })
+    }
+
+    pub fn from_json(v: &serde_json::Value) -> Self {
+        let text = |name: &str| v[name].as_str().unwrap_or_default().to_string();
+        Self { label: text("label"), name: text("name"), key: text("key") }
     }
 
     /// The one saved with the queue last time.
@@ -123,9 +132,7 @@ impl PlayingFrom {
     }
 
     fn parse(json: &str) -> Self {
-        let v: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
-        let text = |name: &str| v[name].as_str().unwrap_or_default().to_string();
-        Self { label: text("label"), name: text("name"), key: text("key") }
+        Self::from_json(&serde_json::from_str(json).unwrap_or_default())
     }
 }
 

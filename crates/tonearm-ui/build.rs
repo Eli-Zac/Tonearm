@@ -11,8 +11,30 @@ fn main() {
     check_song_columns("../../ui/app.slint");
     check_bones("../../ui/app.slint");
     check_cover_rows("../../ui/app.slint");
+    check_play_signs("../../ui/app.slint");
     let config = slint_build::CompilerConfiguration::new().with_style("fluent-dark".into());
     slint_build::compile_with_config("../../ui/app.slint", config).expect("slint build failed");
+}
+
+/// Stops the build when a row or card works out its own play sign: they are
+/// all `PlayFace`, its face from `Now.face`, so each spins while its song
+/// loads and none says pause before it is heard.
+fn check_play_signs(path: &str) {
+    let text = std::fs::read_to_string(path).expect("ui/app.slint");
+    let mut inside = "";
+    let mut wrong = Vec::new();
+    for (i, line) in text.lines().enumerate() {
+        if let Some(name) = line.strip_prefix("component ") {
+            inside = name.split_whitespace().next().unwrap_or_default();
+        }
+        let own = line.contains("running: Now.playing") || (line.contains("Now.playing") && line.contains("Icons."));
+        if own && inside != "PlayFace" {
+            wrong.push(format!("  ui/app.slint:{}: {}", i + 1, line.trim()));
+        }
+    }
+    if !wrong.is_empty() {
+        panic!("a play sign of its own; use PlayFace, its face from Now.face:\n{}", wrong.join("\n"));
+    }
 }
 
 /// Writes ui/icons.slint from the icon list both apps share: the glyphs,
