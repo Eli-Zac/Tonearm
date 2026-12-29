@@ -511,7 +511,6 @@ pub fn blank_page(kind: Blank, signed_in: bool) -> Page {
         match kind {
             Blank::Artist => {
                 header.label = "Artist".into();
-                header.about = "Who they are and what they are known for, in the few lines there are to say it before it is cut short at the third of them.".into();
                 header.channel_id = signed_in.then(String::new);
                 header.followed = signed_in.then_some(false);
             }
@@ -532,6 +531,15 @@ pub fn blank_page(kind: Blank, signed_in: bool) -> Page {
 #[uniffi::export]
 pub fn blank_item(seed: u32) -> Item {
     item(&tonearm_core::bones::item(seed as usize))
+}
+
+impl Header {
+    /// The way to the listener's liked songs by the artist, of those last read.
+    pub(crate) fn know_liked(&mut self, name: &str, channel: Option<&str>) {
+        let liked = tonearm_core::liked_by::page_id(name, channel);
+        self.liked_count = tonearm_core::liked_by::counted(&liked).unwrap_or(0) as u32;
+        self.liked_page = Some(liked).filter(|_| self.liked_count > 0);
+    }
 }
 
 pub fn page(p: &model::Page) -> Page {

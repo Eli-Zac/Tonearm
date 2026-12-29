@@ -2074,6 +2074,7 @@ fun PageScreen(route: Route, core: Core, actions: Actions, libraryEpoch: Int, on
             // What kind of page it is shows in its id, so its blanks fit
             // before anything has loaded; the rest keep their title up.
             blank = blankOf(route.id),
+            standIn = if (blankOf(route.id) == Blank.ARTIST) ({ core.blankArtist(route.id, route.title) }) else null,
             // A page with art draws its title over the art once it is
             // there, so no title goes above it while it loads.
             topWhileLoading = blankOf(route.id) == Blank.SHELVES,

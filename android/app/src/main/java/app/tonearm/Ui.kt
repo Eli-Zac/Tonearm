@@ -1924,9 +1924,6 @@ fun PageHeader(
                 }
             }
         }
-        if (header.about.isNotEmpty() && header.banner) {
-            Dim(header.about, 13.sp, lines = 3, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
-        }
         header.likedPage?.let { LikedByRow(header, it, actions) }
     }
 }
@@ -3722,6 +3719,14 @@ private fun PageViewBody(
                 // The next shelves on their way: rows of bones, as the
                 // desktop shows under a list still loading.
                 if (loadingMore) items(3) { BlankRow(it + 5) }
+                // An artist's words about themselves, at the page's foot.
+                val about = shown.header?.takeIf { it.banner && shown.continuation == null }?.about.orEmpty()
+                if (about.isNotEmpty()) {
+                    item(contentType = "title") { SectionHeader("About", onShowAll = null) }
+                    item(contentType = "about") {
+                        Dim(about, 14.sp, lines = 100, modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 16.dp))
+                    }
+                }
                 // The user's own playlist with nothing in it yet: says so,
                 // with songs to add under it.
                 if (emptyOwn) {

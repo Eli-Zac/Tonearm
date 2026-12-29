@@ -697,16 +697,25 @@ impl Tonearm {
         }
         let artist = page.header.as_ref().filter(|h| h.kind == PageKind::Artist && self.client.signed_in());
         if let (Some(artist), Some(header)) = (artist, shown.header.as_mut()) {
-            let liked = liked_by::page_id(&artist.title, artist.channel_id.as_deref());
-            let mut count = liked_by::counted(&liked).unwrap_or(0);
-            if let Some(reading) = reading_liked.filter(|_| count == 0) {
+            header.know_liked(&artist.title, artist.channel_id.as_deref());
+            if let Some(reading) = reading_liked.filter(|_| header.liked_count == 0) {
                 let _ = reading.recv_timeout(LIKED_WAIT);
-                count = liked_by::counted(&liked).unwrap_or(0);
+                header.know_liked(&artist.title, artist.channel_id.as_deref());
             }
-            header.liked_count = count as u32;
-            header.liked_page = Some(liked).filter(|_| count > 0);
         }
         Ok(shown)
+    }
+
+    /// What stands in for the page `id` of the artist `name` while it loads:
+    /// `blank_page`, with the way to the listener's liked songs by them where
+    /// those are known already.
+    pub fn blank_artist(&self, id: String, name: String) -> Page {
+        let signed_in = self.client.signed_in();
+        let mut page = pages::blank_page(pages::Blank::Artist, signed_in);
+        if let Some(header) = page.header.as_mut().filter(|_| signed_in) {
+            header.know_liked(&name, Some(id.trim_start_matches("MPLA")));
+        }
+        page
     }
 
     /// How many songs the page `page_id` of liked songs by an artist has,
