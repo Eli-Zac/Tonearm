@@ -75,7 +75,7 @@ impl Item {
 
     /// YouTube Music's count of its plays, as its line has it: "10M plays".
     pub fn plays(&self) -> Option<&str> {
-        self.subtitle.split(" \u{2022} ").map(str::trim).find(|part| part.ends_with(" plays"))
+        crate::item_line::said(self).find(|part| part.ends_with(" plays"))
     }
 
     /// Its artists as every song line shows them, YouTube Music's way:
@@ -94,11 +94,9 @@ impl Item {
     /// An episode's line under its description: "1.9K views • Aug 31,
     /// 2019 • 44 min".
     pub fn episode_line(&self) -> String {
-        self.subtitle
-            .split(" • ")
+        crate::item_line::said(self)
             .filter(|p| *p != "Episode")
-            .chain(Some(self.duration.as_str()))
-            .filter(|p| !p.is_empty())
+            .chain(Some(self.duration.as_str()).filter(|p| !p.is_empty()))
             .collect::<Vec<_>>()
             .join(" • ")
     }

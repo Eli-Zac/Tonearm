@@ -797,7 +797,7 @@ impl App {
             return true;
         }
         let name = self.ui.get_account_name();
-        !name.is_empty() && item.subtitle.split(" • ").any(|part| part.trim() == name.as_str()) // not shown: whether it is theirs
+        !name.is_empty() && tonearm_core::item_line::said(item).any(|part| part == name.as_str())
     }
 
     pub(crate) fn on_library_page(&self) -> bool {

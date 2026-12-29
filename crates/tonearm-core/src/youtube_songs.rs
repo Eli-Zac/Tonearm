@@ -8,7 +8,9 @@
 //! YouTube Music plays, under the same video id.
 
 use crate::innertube::model::{Item, Kind, Layout, Page, Shelf};
+use crate::history::artist_of;
 use crate::innertube::{kind_label, Client};
+use crate::item_line::said;
 use crate::library_search::title_words as words;
 use crate::search_results::{answers, asks_for, bare_copy, is_variant, popularity, TOP};
 use serde_json::Value;
@@ -248,7 +250,7 @@ pub fn join(page: &mut Page, found: Vec<Item>, query: &str, tab: usize) {
         let plays = found
             .iter()
             .filter(|f| f.video_id.is_some() && f.video_id == item.video_id)
-            .find_map(|f| f.subtitle.split(" • ").find(|p| p.ends_with(" plays")));
+            .find_map(Item::plays);
         if let Some(plays) = plays {
             item.subtitle = [item.subtitle.trim(), plays].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" • ");
         }
@@ -614,7 +616,7 @@ fn own_details(page: &mut Page, all: &Page) {
 /// A found song's line as YouTube Music's Songs tab writes its own:
 /// "Artist • Album • 41M plays", the length left to the row.
 fn as_listed(item: &mut Item) {
-    let parts: Vec<&str> = item.subtitle.split(" • ").filter(|p| !p.is_empty() && *p != item.duration).collect();
+    let parts: Vec<&str> = said(item).filter(|p| *p != item.duration).collect();
     let (plays, rest): (Vec<&str>, Vec<&str>) = parts.into_iter().partition(|p| p.ends_with(" plays"));
     item.subtitle = rest.into_iter().chain(plays).collect::<Vec<_>>().join(" • ");
 }
@@ -632,9 +634,7 @@ fn full_copies(client: &Client, page: &mut Page) {
         .enumerate()
         .flat_map(|(s, shelf)| shelf.items.iter().enumerate().map(move |(n, i)| (s, n, i)))
         .filter_map(|(s, n, i)| {
-            let artist = i.artists.first().map(|a| a.0.clone()).or_else(|| {
-                i.subtitle.split(" • ").find(|p| !matches!(p.trim(), "" | "Song" | "Video")).map(str::to_string)
-            })?;
+            let artist = i.artists.first().map_or_else(|| artist_of(i), |a| a.0.clone());
             (kind_label(i) == "Song" && popularity(i) == 0 && !artist.trim().is_empty())
                 .then(|| (s, n, format!("{} {}", i.title, artist.trim())))
         })
@@ -679,9 +679,9 @@ fn full_copies(client: &Client, page: &mut Page) {
         let plays = youtube
             .iter()
             .filter(|f| f.video_id.is_some() && f.video_id == item.video_id)
-            .find_map(|f| f.subtitle.split(" • ").find(|p| p.ends_with(" plays")).map(str::to_string));
+            .find_map(Item::plays);
         if let Some(plays) = plays {
-            item.subtitle = [item.subtitle.trim(), plays.as_str()].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" • ");
+            item.subtitle = [item.subtitle.trim(), plays].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" • ");
         }
     }
 }

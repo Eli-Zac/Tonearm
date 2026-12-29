@@ -280,7 +280,7 @@ fn song_menu(item: &Item, video_id: &str, context: &Context) -> Menu {
     }
     if let Some((_, id)) = &item.album {
         lines.push(Line::new("Go to album", Icon::Album, Action::Browse(id.clone())));
-    } else if !item.subtitle.split(" • ").any(|p| p == "Episode") {
+    } else if crate::innertube::kind_label(item) != "Episode" {
         // An episode has a show, not an album.
         lines.push(Line::new("Go to album", Icon::Album, Action::FindAlbum));
     }

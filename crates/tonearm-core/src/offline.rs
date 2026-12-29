@@ -304,7 +304,7 @@ pub(crate) fn lyrics_song(video_id: &str) -> Option<crate::lyrics_saved::Song> {
     let listed = item.duration_secs();
     Some(crate::lyrics_saved::Song {
         title: item.title.clone(),
-        artist: if artist.is_empty() { song_artist(item) } else { artist },
+        artist: if artist.is_empty() { crate::item_line::credit(item) } else { artist },
         seconds: if listed > 0.0 { listed } else { saved.seconds },
         video: crate::innertube::is_video(item),
     })
@@ -740,7 +740,7 @@ fn fetch_cover(http: &ureq::Agent, item: &Item) -> Option<Vec<u8>> {
 /// The name a song is saved to a file under, "Artist - Title.m4a", with
 /// what file systems refuse taken out.
 pub fn file_name(item: &Item) -> String {
-    let artist = song_artist(item);
+    let artist = crate::item_line::credit(item);
     let name = if artist.is_empty() { item.title.clone() } else { format!("{artist} - {}", item.title) };
     let clean: String = name
         .chars()
@@ -753,15 +753,6 @@ pub fn file_name(item: &Item) -> String {
     // Room for the extension under the usual 255.
     let clean: String = clean.chars().take(200).collect();
     format!("{clean}.{AUDIO}")
-}
-
-/// Who a song is by, for its file: the linked artists, or the subtitle's.
-fn song_artist(item: &Item) -> String {
-    if item.artists.is_empty() {
-        crate::history::artist_of(item)
-    } else {
-        item.artists.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ")
-    }
 }
 
 /// Saves a song as an .m4a file at `path`, with its title, artist, album
@@ -801,7 +792,7 @@ pub fn save_to_file(
 fn tag(path: &std::path::Path, item: &Item, cover: Option<Vec<u8>>) -> Result<(), String> {
     let mut tag = mp4ameta::Tag::read_from_path(path).map_err(|e| e.to_string())?;
     tag.set_title(item.title.clone());
-    let artist = song_artist(item);
+    let artist = crate::item_line::credit(item);
     if !artist.is_empty() {
         tag.set_artist(artist.clone());
         tag.set_album_artist(artist);

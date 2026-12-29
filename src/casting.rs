@@ -6,6 +6,7 @@
 //! This computer's volume is kept and put back when the cast ends.
 
 use crate::{cast, on_ui, App, CastDevice};
+use tonearm_core::item_line::credit;
 use slint::{ModelRc, SharedString, VecModel};
 use std::rc::Rc;
 
@@ -45,15 +46,6 @@ fn computer_name() -> String {
         .filter(|n| !n.is_empty())
         .map(|n| format!("Playing from {n}"))
         .unwrap_or_else(|| "Playing from this computer".into())
-}
-
-/// The artists of a song, as the device shows them.
-fn artist_of(item: &crate::Item) -> String {
-    if item.artists.is_empty() {
-        tonearm_core::item_line::Parts::of(item).by
-    } else {
-        item.artists.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ")
-    }
 }
 
 /// A song's cover as a link the device can fetch, or empty (a downloaded
@@ -259,7 +251,7 @@ impl App {
         let Some(item) = player.queue.current() else {
             return;
         };
-        let artist = artist_of(item);
+        let artist = credit(item);
         let cover = cover_of(item, 720);
         let id = item.video_id.clone().unwrap_or_else(|| item.title.clone());
         // The song's synced lyrics, once they're found.
@@ -363,7 +355,7 @@ impl App {
                     cast::QueueSong {
                         id: item.video_id.clone().unwrap_or_else(|| item.title.clone()),
                         title: item.title.clone(),
-                        artist: artist_of(item),
+                        artist: credit(item),
                         cover: cover_of(item, 160),
                         added_by: by,
                         added_by_avatar: None,

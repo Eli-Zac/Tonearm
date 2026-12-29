@@ -108,10 +108,7 @@ fn choices<T>(lists: &mut [T], id: impl Fn(&T) -> &str, has: impl Fn(&T) -> bool
 /// The artist, else the part of the line under the title after its kind
 /// ("Playlist • Eli" gives "Eli").
 fn creator(item: &Item) -> String {
-    if !item.artists.is_empty() {
-        return item.artists.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ");
-    }
-    item.subtitle.split(" • ").nth(1).unwrap_or(&item.subtitle).to_string()
+    Some(crate::item_line::credit(item)).filter(|by| !by.is_empty()).unwrap_or_else(|| item.subtitle.clone())
 }
 
 /// Once, notes the plays from before they were kept: the record of queues

@@ -4,6 +4,7 @@
 /// NAME=value lines at the top of the repo, which stays out of git. A build
 /// without them still works. It asks the user for keys.
 fn main() {
+    check_lines();
     const NAMES: [&str; 4] = [
         "TONEARM_DISCORD_APP",
         "TONEARM_LASTFM_KEY",
@@ -29,4 +30,26 @@ fn main() {
             println!("cargo:rustc-env={name}={value}");
         }
     }
+}
+
+/// An item's line is read and worded in one place (`item_line`): cut up anywhere else, the same song says different things in
+/// different lists.
+fn check_lines() {
+    println!("cargo:rerun-if-changed=src");
+    let mut folders = vec![std::path::PathBuf::from("src")];
+    let mut wrong = Vec::new();
+    while let Some(folder) = folders.pop() {
+        for path in std::fs::read_dir(&folder).expect("src").map(|e| e.unwrap().path()) {
+            if path.is_dir() {
+                folders.push(path);
+            // Those two read what comes in and write the lines.
+            } else if ["item_line.rs", "parse.rs"].iter().any(|own| path.ends_with(own)) {
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                let source = std::fs::read_to_string(&path).expect("source");
+                let cuts = |l: &str| l.contains("subtitle") && l.contains("split") && !l.contains("// rewrites the line");
+                wrong.extend(source.lines().enumerate().filter(|(_, l)| cuts(l)).map(|(i, l)| format!("{}:{}: {}", path.display(), i + 1, l.trim())));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "an item's line cut up by hand; take what it says from item_line (Parts, said, line):\n{}", wrong.join("\n"));
 }

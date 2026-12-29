@@ -22,10 +22,10 @@ fn check_lines() {
                 folders.push(path);
             } else if path.extension().is_some_and(|e| e == "rs") {
                 let source = std::fs::read_to_string(&path).expect("source");
-                let cuts = |l: &str| l.contains("subtitle") && l.contains("split") && !l.contains("// not shown: ");
+                let cuts = |l: &str| l.contains("subtitle") && l.contains("split");
                 wrong.extend(source.lines().enumerate().filter(|(_, l)| cuts(l)).map(|(i, l)| format!("{}:{}: {}", path.display(), i + 1, l.trim())));
             }
         }
     }
-    assert!(wrong.is_empty(), "an item's line cut up by hand; take what it says from item_line (Parts, line):\n{}", wrong.join("\n"));
+    assert!(wrong.is_empty(), "an item's line cut up by hand; take what it says from item_line (Parts, said, line):\n{}", wrong.join("\n"));
 }

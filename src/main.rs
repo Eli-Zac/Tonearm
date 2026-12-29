@@ -1444,54 +1444,9 @@ fn lead_artist(item: &Item, artist: &str) -> String {
 /// As `credits`, with the album in the middle. The album is empty when the
 /// subtitle has none, as for videos, which show a view count there.
 fn credits_with_album(item: &Item) -> (String, String, f32) {
-    let parts: Vec<&str> = item.subtitle.split(" • ").map(str::trim).collect(); // not shown: names it for scrobbling
-    let labels = ["Song", "Video", "Single", "Album", "EP", "Episode"];
-    let is_count = |p: &str| [" views", " plays", " likes"].iter().any(|w| p.ends_with(w));
-    // "2:38" is the length, not a name.
-    let is_duration =
-        |p: &str| p.contains(':') && p.chars().all(|c| c.is_ascii_digit() || c == ':');
-    let mut names = parts
-        .iter()
-        .filter(|p| !labels.contains(*p) && !is_duration(p))
-        .copied();
-    // A play count in the artist's place is no artist. Fall back to the
-    // linked artists, which the subtitle does not always carry.
-    let artist = match names.next() {
-        Some(p) if !is_count(p) => p.to_string(),
-        _ => item
-            .artists
-            .iter()
-            .map(|(name, _)| name.as_str())
-            .collect::<Vec<_>>()
-            .join(", "),
-    };
-    let album = names
-        .next()
-        // After an episode's show comes its date.
-        .filter(|_| !parts.contains(&"Episode"))
-        .filter(|p| {
-            let count = [" views", " plays", " likes"].iter().any(|w| p.ends_with(w));
-            let year = p.len() == 4 && p.chars().all(|c| c.is_ascii_digit());
-            !count && !year && !p.contains(':')
-        })
-        .unwrap_or("")
-        .to_string();
-    // The album's link, when the song came with one, names it for sure.
-    let album = match &item.album {
-        Some((name, _)) if !name.is_empty() => name.clone(),
-        _ => album,
-    };
-    let mut seconds = item.duration_secs();
-    if seconds == 0.0 {
-        if let Some(last) = parts.iter().rev().find(|p| is_duration(p)) {
-            seconds = Item {
-                duration: last.to_string(),
-                ..Item::default()
-            }
-            .duration_secs();
-        }
-    }
-    (artist, album, seconds)
+    let parts = item_line::Parts::of(item);
+    let seconds = Some(item.duration_secs()).filter(|s| *s > 0.0).or(parts.seconds()).unwrap_or(0.0);
+    (parts.by, parts.album, seconds)
 }
 
 /// What a toast is about, shown as an icon at its start. The numbers are
@@ -12424,6 +12379,7 @@ mod tests {
         };
         assert_eq!(credits_with_album(&item).0, "Wisp");
         let plain = Item {
+            kind: Kind::Song,
             subtitle: "Wisp • If Not Winter".into(),
             ..Item::default()
         };

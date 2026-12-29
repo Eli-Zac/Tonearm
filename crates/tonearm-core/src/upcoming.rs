@@ -284,10 +284,9 @@ fn add_channel_videos(client: &Client, page: &mut Page, id: &str) {
         // YouTube channel, which has the videos.
         let subscribers = [&header.meta, &header.byline, &header.label]
             .iter()
-            .flat_map(|s| s.split(" • "))
+            .flat_map(|s| crate::item_line::pieces(s))
             .find(|p| p.ends_with(" subscribers"))
             .unwrap_or("")
-            .trim()
             .to_string();
         if let Some(own) = crate::youtube_songs::own_channel(client, &artist, &subscribers, id) {
             videos = crate::youtube_songs::channel_videos(client, &own, &artist).unwrap_or_default();
@@ -362,7 +361,7 @@ fn built(client: &Client, u: &Upcoming, artist_page: &str, upcoming: bool) -> Pa
                 // album in its line, as on any album's page.
                 item.title = t.title.clone();
                 let album = item.album.as_ref().map(|a| a.0.clone()).unwrap_or_else(|| u.title.clone());
-                item.subtitle = item.subtitle.split(" • ").filter(|p| *p != album).collect::<Vec<_>>().join(" • ");
+                item.subtitle = crate::item_line::said(&item).filter(|p| *p != album).collect::<Vec<_>>().join(" • ");
                 item
             }
             None => Item {
@@ -441,7 +440,7 @@ fn is_album(item: &Item, name: &str, artist: &str) -> bool {
     item.browse_id.as_deref().is_some_and(|b| b.starts_with("MPREb"))
         && fold(&item.title) == fold(name)
         && !key.is_empty()
-        && item.subtitle.split(" • ").any(|part| fold(part).contains(&key))
+        && crate::item_line::said(item).any(|part| fold(part).contains(&key))
 }
 
 /// An album's page as everyone gets it, signed out, when it has its songs.

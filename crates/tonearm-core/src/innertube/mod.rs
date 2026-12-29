@@ -9,6 +9,7 @@ pub mod model;
 pub mod parse;
 pub mod player;
 
+use crate::item_line::{said, Parts};
 use model::*;
 use serde_json::{json, Value};
 use sha1::{Digest, Sha1};
@@ -537,11 +538,10 @@ pub fn is_video(item: &Item) -> bool {
     if item.video_id.is_none() {
         return false;
     }
-    let mut parts = item.subtitle.split(" • ");
-    if parts.clone().any(|p| p == "Video" || p.ends_with(" views") || p == "1 view") {
+    if said(item).any(|p| p == "Video" || p.ends_with(" views") || p == "1 view") {
         return true;
     }
-    item.thumb.contains("i.ytimg.com/vi") && !parts.any(|p| p.ends_with(" plays"))
+    item.thumb.contains("i.ytimg.com/vi") && item.plays().is_none()
 }
 
 /// A video for drawing: the same as `is_video`, so the list, the player and
@@ -563,12 +563,7 @@ pub fn popular(shelves: &[Shelf]) -> Option<&Shelf> {
 /// first listed, as each shelf lists its newest first. None when no release
 /// on the page gives its year.
 pub fn latest_release(shelves: &[Shelf]) -> Option<(&Item, i32)> {
-    let year = |item: &Item| {
-        item.subtitle
-            .split(" • ")
-            .filter_map(|part| part.trim().parse::<i32>().ok())
-            .find(|year| (1900..=2200).contains(year))
-    };
+    let year = |item: &Item| Parts::of(item).year.parse::<i32>().ok().filter(|year| (1900..=2200).contains(year));
     shelves
         .iter()
         .flat_map(|shelf| &shelf.items)
@@ -597,7 +592,7 @@ const KIND_LABELS: [&str; 10] = [
 /// the item (a video's subtitle often leaves "Video" out). Empty when it
 /// can't tell.
 pub fn kind_label(item: &Item) -> &'static str {
-    let first = item.subtitle.split(" • ").next().unwrap_or("").trim();
+    let first = said(item).next().unwrap_or_default();
     if let Some(label) = KIND_LABELS.iter().find(|l| **l == first) {
         return label;
     }
@@ -1371,11 +1366,7 @@ impl Client {
             return Ok(stated);
         }
         // Search rows put the length among the subtitle's parts.
-        let in_subtitle = item.subtitle.split(" • ").find_map(|part| {
-            let probe = Item { duration: part.trim().to_string(), ..Item::default() };
-            (part.contains(':')).then(|| probe.duration_secs()).filter(|s| *s > 0.0)
-        });
-        if let Some(seconds) = in_subtitle {
+        if let Some(seconds) = Parts::of(item).seconds() {
             return Ok(seconds);
         }
         let Some(id) = item.video_id.as_deref() else { return Ok(0.0) };
@@ -2036,6 +2027,7 @@ mod tests {
     #[test]
     fn the_latest_release_is_the_first_of_the_newest_year() {
         let release = |title: &str, subtitle: &str| Item {
+            kind: Kind::Album,
             title: title.into(),
             subtitle: subtitle.into(),
             browse_id: Some(format!("MPREb_{title}")),

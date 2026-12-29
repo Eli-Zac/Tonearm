@@ -1471,11 +1471,7 @@ mod tests {
         audio.route(Some(pipe));
         let routed = Instant::now();
 
-        let artist =if item.artists.is_empty() {
-            item.subtitle.split(" • ").next().unwrap_or_default().to_string()
-        } else {
-            item.artists.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", ")
-        };
+        let artist = crate::item_line::credit(&item);
         let cover = crate::innertube::sized(&item.thumb, 720);
         let cover = if cover.starts_with("//") { format!("https:{cover}") } else { cover };
         let until = Instant::now() + Duration::from_secs(seconds);

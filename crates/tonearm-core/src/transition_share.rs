@@ -110,16 +110,11 @@ pub fn id_from_link(text: &str) -> Option<String> {
     (6..=20).contains(&id.len()).then_some(id)
 }
 
-fn artist_of(item: &Item) -> String {
-    let names: Vec<&str> = item.artists.iter().map(|(name, _)| name.as_str()).collect();
-    if names.is_empty() { item.subtitle.split(" • ").next().unwrap_or_default().to_string() } else { names.join(", ") }
-}
-
 fn song_json(item: &Item, length: f64) -> Value {
     json!({
         "video_id": item.video_id,
         "title": item.title,
-        "artist": artist_of(item),
+        "artist": crate::item_line::credit(item),
         "cover": item.thumb,
         "length": length,
         "item": crate::party::song_json(item),

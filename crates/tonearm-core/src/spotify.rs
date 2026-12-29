@@ -15,6 +15,7 @@
 
 use crate::innertube::model::{Header, Item, Kind, Page, PageKind, Shelf};
 use crate::innertube::Client;
+use crate::item_line::Parts;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -975,11 +976,11 @@ pub fn delete(playlist: &str) -> Result<(), String> {
 /// album and length, read from its title and subtitle.
 fn as_track(item: &Item) -> Track {
     let artists: Vec<String> = if item.artists.is_empty() {
-        vec![item.subtitle.split(" • ").next().unwrap_or("").to_string()]
+        vec![crate::history::artist_of(item)]
     } else {
         item.artists.iter().map(|(n, _)| n.clone()).collect()
     };
-    let secs = if item.duration.is_empty() { seconds_in(&item.subtitle).unwrap_or(0.0) } else { item.duration_secs() };
+    let secs = seconds_of(item).unwrap_or(0.0);
     Track {
         id: item.video_id.clone().unwrap_or_default(),
         title: video_title(&item.title, &artists),
@@ -1658,7 +1659,7 @@ pub fn known(track: &Track) -> Option<Option<Item>> {
             // A match kept from before it was looked for properly: a video,
             // or a song of another length or name, is searched for once
             // more, and what that finds is kept.
-            let video = item.subtitle.split(" • ").any(|part| part.trim().ends_with("views"));
+            let video = crate::innertube::is_video(&item);
             let stale = entry.get("v").and_then(Value::as_u64) != Some(MATCHING_VERSION);
             if stale && (video || score(track, &item).is_none_or(|s| s < ENOUGH)) {
                 return None;
@@ -1812,22 +1813,7 @@ fn versions(title: &str) -> Vec<&'static str> {
 /// A search result's length: its own, which a video keeps apart from its
 /// subtitle, or else the subtitle's "Artist • Album • 3:04".
 fn seconds_of(candidate: &Item) -> Option<f32> {
-    Some(candidate.duration_secs()).filter(|s| *s > 0.0).or_else(|| seconds_in(&candidate.subtitle))
-}
-
-/// A search result's length, from its subtitle: "Artist • Album • 3:04".
-fn seconds_in(subtitle: &str) -> Option<f32> {
-    subtitle.split(" • ").find_map(|part| {
-        let pieces: Vec<&str> = part.trim().split(':').collect();
-        if pieces.len() < 2 || pieces.len() > 3 {
-            return None;
-        }
-        let mut total = 0u32;
-        for piece in pieces {
-            total = total * 60 + piece.parse::<u32>().ok()?;
-        }
-        Some(total as f32)
-    })
+    Some(candidate.duration_secs()).filter(|s| *s > 0.0).or_else(|| Parts::of(candidate).seconds())
 }
 
 /// How well a search result fits the song, or None when it is a
@@ -1842,7 +1828,7 @@ fn score(track: &Track, candidate: &Item) -> Option<f32> {
         return None;
     };
     let theirs: Vec<String> = if candidate.artists.is_empty() {
-        vec![plain(candidate.subtitle.split(" • ").next().unwrap_or(""))]
+        vec![plain(&crate::history::artist_of(candidate))]
     } else {
         candidate.artists.iter().map(|(n, _)| plain(n)).collect()
     };
@@ -1871,8 +1857,8 @@ fn score(track: &Track, candidate: &Item) -> Option<f32> {
         };
     }
     // The same album breaks a tie with a compilation or a reissue.
-    let their_album = candidate.subtitle.split(" • ").nth(1).unwrap_or("");
-    if !track.album.is_empty() && core_title(&track.album) == core_title(their_album) {
+    let their_album = Parts::of(candidate).album;
+    if !track.album.is_empty() && core_title(&track.album) == core_title(&their_album) {
         score += 0.5;
     }
     // Another recording, however well the rest fits.
@@ -1892,7 +1878,7 @@ fn other_cut(wanted: bool, has: bool) -> f32 {
 /// How a result ranks among those that are the song: by its score, then the
 /// one played most, the original over a re-upload.
 fn rank(track: &Track, score: f32, item: &Item) -> f64 {
-    (score - other_cut(track.explicit, item.explicit)) as f64 + 0.1 * (1.0 + plays_in(&item.subtitle)).log10()
+    (score - other_cut(track.explicit, item.explicit)) as f64 + 0.1 * (1.0 + Parts::of(item).played()).log10()
 }
 
 /// The song of yours that is surely this one: the same title, artist and
@@ -1919,28 +1905,6 @@ const ENOUGH: f32 = 3.5;
 /// How far, in seconds, the artist's own video upload may run from Spotify's
 /// length: the same song in another edit.
 const OWN_UPLOAD_SLACK: f32 = 12.0;
-
-/// A search result's plays, from its subtitle: "… • 1.9M plays", or a
-/// video's "… • 182K views".
-fn plays_in(subtitle: &str) -> f64 {
-    subtitle
-        .split(" • ")
-        .find_map(|part| {
-            let part = part.trim();
-            let number = ["plays", "play", "views", "view"]
-                .iter()
-                .find_map(|word| part.strip_suffix(word))?
-                .trim_end();
-            let (digits, scale) = match number.chars().last()? {
-                'K' => (&number[..number.len() - 1], 1e3),
-                'M' => (&number[..number.len() - 1], 1e6),
-                'B' => (&number[..number.len() - 1], 1e9),
-                _ => (number, 1.0),
-            };
-            Some(digits.replace(',', "").parse::<f64>().ok()? * scale)
-        })
-        .unwrap_or(0.0)
-}
 
 /// A video's title as a song title: "hannah ponce - beautiful places
 /// (official audio)" is "beautiful places", once the artist in front is
@@ -2597,6 +2561,7 @@ mod tests {
 
     fn result(title: &str, artists: &[&str], length: &str) -> Item {
         Item {
+            kind: Kind::Song,
             title: title.into(),
             subtitle: format!("{} • Album • {length} • 1M plays", artists.join(" & ")),
             artists: artists.iter().map(|a| (a.to_string(), None)).collect(),
@@ -2714,21 +2679,6 @@ mod tests {
         let mut video = result("x", &["luu_muu"], "3:37");
         video.title = video_title("hannah ponce - beautiful places   slowed and reverb", &t.artists);
         assert!(score(&t, &video).is_none_or(|s| s < ENOUGH));
-    }
-
-    #[test]
-    fn plays_read_from_the_subtitle() {
-        assert_eq!(plays_in("Hannah Ponce • 182K views • 2:57"), 182e3);
-        assert_eq!(plays_in("Muse • The Resistance • 5:05 • 1.9M plays"), 1.9e6);
-        assert_eq!(plays_in("Luqman • Altered Thinking • 2:06 • 273 plays"), 273.0);
-        assert_eq!(plays_in("Muse • The Resistance"), 0.0);
-    }
-
-    #[test]
-    fn lengths_read_from_the_subtitle() {
-        assert_eq!(seconds_in("Muse • The Resistance • 5:05 • 300M plays"), Some(305.0));
-        assert_eq!(seconds_in("Muse • 1:02:03"), Some(3723.0));
-        assert_eq!(seconds_in("Muse • The Resistance"), None);
     }
 
     #[test]

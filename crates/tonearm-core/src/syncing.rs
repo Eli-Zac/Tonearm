@@ -13,6 +13,7 @@
 
 use crate::innertube::model::{Header, Item, Kind, Page, PageKind, Shelf};
 use crate::innertube::Client;
+use crate::item_line::credit;
 use crate::spotify::{self, Track};
 use crate::sync::{self, Plan, Side};
 use serde_json::{json, Value};
@@ -438,14 +439,6 @@ fn names(track: &Track) -> String {
     track.artists.join(", ")
 }
 
-fn item_artists(item: &Item) -> String {
-    if item.artists.is_empty() {
-        item.subtitle.split(" • ").next().unwrap_or("").to_string()
-    } else {
-        item.artists.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", ")
-    }
-}
-
 /// Reads both sides of a pair and keys their songs. Songs are matched to
 /// the other service as needed, and the matches are remembered, so a sync
 /// cut short carries on where it stopped.
@@ -515,7 +508,7 @@ fn read(client: &Client, http: &ureq::Agent, cookie: &str, pair: &Pair) -> Resul
                     k.songs.entry(key.clone()).or_insert_with(|| Song {
                         key: key.clone(),
                         title: item.title.clone(),
-                        artists: item_artists(item),
+                        artists: credit(item),
                         video_id: Some(video.clone()),
                         track_id: None,
                     });

@@ -82,7 +82,7 @@ pub fn from_page(header: &Header, id: &str, params: Option<&str>) -> Option<Item
 /// The " • " part of a line that counts songs: "25 songs", "1 song",
 /// "12 tracks", "40 episodes".
 fn count_part(line: &str) -> Option<&str> {
-    line.split(" • ").map(str::trim).find(|part| {
+    crate::item_line::pieces(line).find(|part| {
         let mut words = part.split_whitespace();
         let number = words.next().is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit() || c == ','));
         let unit = words.next().is_some_and(|u| matches!(u, "song" | "songs" | "track" | "tracks" | "episode" | "episodes"));

@@ -22,12 +22,6 @@ const LIMIT: usize = 1500;
 const FILE: &str = "history";
 
 /// Kind labels and play counts YouTube Music mixes into subtitles.
-const LABELS: [&str; 10] = [
-    "Song", "Video", "Single", "Album", "EP", "Playlist", "Episode", "Podcast", "Profile",
-    "Mixed playlist",
-];
-const COUNTS: [&str; 6] = [" views", " plays", " likes", " audience", " subscribers", " songs"];
-
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -71,25 +65,9 @@ pub fn fold(s: &str) -> String {
     s.to_lowercase()
 }
 
-/// Who made an item: the first part of its subtitle that is not a kind
-/// label or a count. For an artist, its own name.
+/// Who made an item. For an artist, its own name.
 pub fn artist_of(item: &Item) -> String {
-    if item.kind == Kind::Artist {
-        return item.title.clone();
-    }
-    item.subtitle
-        .split(" • ")
-        .map(str::trim)
-        .find(|p| {
-            !p.is_empty()
-                // An artist's page lists their albums by the year alone.
-                && !(item.kind == Kind::Album && p.len() == 4 && p.chars().all(|c| c.is_ascii_digit()))
-                && !LABELS.contains(p)
-                && !COUNTS.iter().any(|c| p.ends_with(c))
-                && !(p.contains(':') && p.chars().all(|c| c.is_ascii_digit() || c == ':'))
-        })
-        .unwrap_or("")
-        .to_string()
+    crate::item_line::Parts::of(item).by
 }
 
 /// The id that names an item, whatever kind it is.

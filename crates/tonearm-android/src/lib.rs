@@ -2630,21 +2630,6 @@ pub fn is_library_page(id: String) -> bool {
 
 use tonearm_core::menu::songs_of;
 
-/// The artist in a subtitle such as "Song • The Weeknd • Starboy • 3:50":
-/// the first part that isn't the kind, a length or a count. As the
-/// desktop's `credits_with_album`.
-fn credit(subtitle: &str) -> String {
-    let labels = ["Song", "Video", "Single", "Album", "EP", "Episode"];
-    let is_count = |p: &str| [" views", " plays", " likes"].iter().any(|w| p.ends_with(w));
-    let is_duration = |p: &str| p.contains(':') && p.chars().all(|c| c.is_ascii_digit() || c == ':');
-    subtitle
-        .split(" • ")
-        .map(str::trim)
-        .find(|p| !p.is_empty() && !labels.contains(p) && !is_duration(p) && !is_count(p))
-        .unwrap_or_default()
-        .to_string()
-}
-
 /// The language picked in Settings to translate lyrics into; empty for off.
 fn translate_target() -> &'static str {
     tonearm_core::settings::TRANSLATE_CHOICES[tonearm_core::settings::translate()]
@@ -2671,7 +2656,7 @@ fn song_item(song: &Song) -> innertube::model::Item {
 }
 
 fn song(item: &innertube::model::Item) -> Option<Song> {
-    let artist = if item.artists.is_empty() { credit(&item.subtitle) } else { item.artist_line() };
+    let artist = if item.artists.is_empty() { tonearm_core::history::artist_of(item) } else { item.artist_line() };
     let cover = innertube::sized(&item.thumb, 544);
     Some(Song {
         video_id: item.video_id.clone()?,

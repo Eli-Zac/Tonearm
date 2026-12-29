@@ -5,6 +5,7 @@
 //! lists, then artists, albums, playlists and the rest as rows of cards.
 
 use crate::innertube::kind_label;
+use crate::item_line::Parts;
 use crate::library_search::{is_yours, split_brackets, title_words as plain_words, words};
 use crate::innertube::model::{Item, Layout, Page, Shelf};
 use std::cmp::Reverse;
@@ -149,7 +150,7 @@ pub fn group(page: &mut Page, query: &str) {
         // keep "Single" and "EP", which the heading does not say.
         if group != Group::Other {
             for item in &mut items {
-                if let Some((first, rest)) = item.subtitle.split_once(" • ") {
+                if let Some((first, rest)) = item.subtitle.split_once(" • ") { // rewrites the line
                     if first == kind_label(item) && first != "Single" && first != "EP" {
                         item.subtitle = rest.to_string();
                     }
@@ -385,20 +386,7 @@ fn rank(item: &Item) -> (bool, u64) {
 /// How many times a song was played or a video watched, from its line:
 /// "31M views", "4.2M plays". Zero when the line does not say.
 pub fn popularity(item: &Item) -> u64 {
-    item.subtitle
-        .split(" • ")
-        .find_map(|part| {
-            let number = part.strip_suffix(" views").or_else(|| part.strip_suffix(" plays"))?;
-            let number = number.trim().replace(',', "");
-            let (digits, times) = match number.chars().last()? {
-                'K' => (&number[..number.len() - 1], 1e3),
-                'M' => (&number[..number.len() - 1], 1e6),
-                'B' => (&number[..number.len() - 1], 1e9),
-                _ => (number.as_str(), 1.0),
-            };
-            Some((digits.parse::<f64>().ok()? * times) as u64)
-        })
-        .unwrap_or(0)
+    Parts::of(item).played() as u64
 }
 
 /// Writes a song's or video's line one way, whichever part of the results
@@ -407,31 +395,9 @@ pub fn popularity(item: &Item) -> u64 {
 /// the songs found through YouTube say the album and length, and some
 /// rows left the artist out.
 fn uniform_line(item: &mut Item) {
-    let parts: Vec<&str> = item.subtitle.split(" • ").map(str::trim).filter(|p| !p.is_empty()).collect();
-    let count = |p: &str| p.ends_with(" plays") || p.ends_with(" views");
-    let length = |p: &str| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit() || c == ':') && p.contains(':');
-    let plays = parts.iter().find(|p| count(p)).map(|p| p.to_string());
-    let names: Vec<&str> = item.artists.iter().map(|(n, _)| n.trim()).filter(|n| !n.is_empty()).collect();
-    // The artists as the line wrote them (so their links still find
-    // them), else as listed.
-    let artist = parts
-        .iter()
-        .find(|p| names.first().is_some_and(|n| p.contains(n)))
-        .map(|p| p.to_string())
-        .or_else(|| (!names.is_empty()).then(|| names.join(", ")))
-        .or_else(|| parts.iter().find(|p| !count(p) && !length(p) && **p != "Song" && **p != "Video").map(|p| p.to_string()));
-    let album = item
-        .album
-        .as_ref()
-        .map(|(name, _)| name.clone())
-        .or_else(|| {
-            parts
-                .iter()
-                .find(|p| !count(p) && !length(p) && **p != "Song" && **p != "Video" && Some(p.to_string()) != artist)
-                .map(|p| p.to_string())
-        });
-    let second = plays.or(album);
-    item.subtitle = [artist, second].into_iter().flatten().collect::<Vec<_>>().join(" • ");
+    let parts = Parts::of(item);
+    let second = if parts.plays.is_empty() { parts.album } else { parts.plays };
+    item.subtitle = [parts.by, second].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" • ");
     item.duration.clear();
 }
 
@@ -753,11 +719,7 @@ fn same(a: &Item, b: &Item) -> bool {
 /// Whether two songs are one song listed twice, once without its plays:
 /// "VOGUE" beside "VOGUE (feat. Tame Impala & FKA Twigs)" with 10M plays.
 pub fn bare_copy(a: &Item, b: &Item) -> bool {
-    let artist = |i: &Item| {
-        first_artist(i).or_else(|| {
-            i.subtitle.split(" • ").map(str::trim).find(|p| !matches!(*p, "" | "Song" | "Video")).map(str::to_lowercase)
-        })
-    };
+    let artist = |i: &Item| first_artist(i).or_else(|| Some(Parts::of(i).by.to_lowercase()).filter(|by| !by.is_empty()));
     Group::of(a) == Group::Songs
         && Group::of(b) == Group::Songs
         && (popularity(a) == 0) != (popularity(b) == 0)

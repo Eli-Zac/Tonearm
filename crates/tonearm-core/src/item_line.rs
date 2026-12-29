@@ -3,7 +3,8 @@
 //! "Single • 2026", "2025"; a song's plays now before its album, now after),
 //! so its line is read once, into `Parts`, and each `Place` names the parts
 //! it shows, in order. What a place shows is changed in `Place::shows`,
-//! never by cutting a line up where it is drawn.
+//! never by cutting a line up where it is drawn. Finding and comparing songs
+//! takes what a line says from `Parts` too; the builds refuse code of its own.
 //!
 //! | `Place` | Song | Video | Album, single, EP | Playlist | Artist |
 //! |---|---|---|---|---|---|
@@ -11,7 +12,7 @@
 //! | `Card`, on the artist's own page | Eminem • 2.6B plays | Video • 1.6B views | Album • 2025 | Playlist • Owner | Artist |
 //! | `Row` | Eminem • 2.6B plays • Recovery | Video • Eminem • 1.6B views | its whole line | its whole line | its whole line |
 //!
-//! `Item::subtitle` keeps the whole line, for the code that finds songs by it.
+//! `Item::subtitle` keeps the whole line as it came.
 
 use crate::innertube::kind_label;
 use crate::innertube::model::{Item, Kind, Page, PageKind, Shelf};
@@ -83,6 +84,8 @@ pub struct Parts {
     pub year: String,
     /// Whether the line names the album, or only the song itself does.
     album_said: bool,
+    /// "3:04", where the line gives it.
+    length: String,
     rest: Vec<String>,
 }
 
@@ -98,8 +101,42 @@ fn is_year(part: &str) -> bool {
     part.len() == 4 && part.bytes().all(|b| b.is_ascii_digit())
 }
 
-fn said(item: &Item) -> impl Iterator<Item = &str> {
-    item.subtitle.split(DOT).map(str::trim).filter(|p| !p.is_empty())
+/// The pieces of an item's line, as they came.
+pub fn said(item: &Item) -> impl Iterator<Item = &str> {
+    pieces(&item.subtitle)
+}
+
+/// The pieces of any line written that way, as a page's heading.
+pub fn pieces(line: &str) -> impl Iterator<Item = &str> {
+    line.split(DOT).map(str::trim).filter(|p| !p.is_empty())
+}
+
+/// The first piece of a line that can be a name. For an artist, its own.
+fn first_name(item: &Item) -> String {
+    const LABELS: [&str; 10] =
+        ["Song", "Video", "Single", "Album", "EP", "Playlist", "Episode", "Podcast", "Profile", "Mixed playlist"];
+    const COUNTS: [&str; 4] = [" likes", " audience", " subscribers", " songs"];
+    if item.kind == Kind::Artist {
+        return item.title.clone();
+    }
+    said(item)
+        .find(|p| {
+            // An artist's page lists their albums by the year alone.
+            !(item.kind == Kind::Album && is_year(p))
+                && !LABELS.contains(p)
+                && !is_count(p)
+                && !COUNTS.iter().any(|c| p.ends_with(c))
+                && !is_length(p)
+        })
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// Who an item is by, for matching and for other services: its artists, or
+/// the one its line names.
+pub fn credit(item: &Item) -> String {
+    let names: Vec<&str> = item.artists.iter().map(|(name, _)| name.as_str()).collect();
+    if names.is_empty() { Parts::of(item).by } else { names.join(", ") }
 }
 
 impl Parts {
@@ -107,9 +144,9 @@ impl Parts {
         let kind = kind_label(item);
         let names: Vec<&str> = item.artists.iter().map(|(name, _)| name.trim()).filter(|n| !n.is_empty()).collect();
         let by = said(item)
-            .find(|p| names.first().is_some_and(|n| p.contains(n)) && item.kind != Kind::Artist)
+            .find(|p| names.first().is_some_and(|n| p.contains(n)) && !is_count(p) && item.kind != Kind::Artist)
             .map(str::to_string)
-            .unwrap_or_else(|| crate::history::artist_of(item));
+            .unwrap_or_else(|| first_name(item));
         let mut parts = Parts { kind, by, ..Parts::default() };
         let named = item.album.as_ref().map(|(name, _)| name.trim()).unwrap_or_default();
         let mut by_said = false;
@@ -122,11 +159,19 @@ impl Parts {
             } else if part == named {
                 parts.album = part.into();
                 parts.album_said = true;
-            } else if item.kind == Kind::Album && is_year(part) {
+            } else if item.kind != Kind::Song && is_year(part) {
                 parts.year = part.into();
-            } else if !is_length(part) {
+            } else if is_length(part) {
+                parts.length = part.into();
+            } else {
                 parts.rest.push(part.into());
             }
+        }
+        // An album with no link of its own: what a song's line says next.
+        let song = item.kind == Kind::Song && !matches!(kind, "Video" | "Episode");
+        if song && named.is_empty() && parts.rest.first().is_some_and(|p| !is_year(p)) {
+            parts.album = parts.rest.remove(0);
+            parts.album_said = true;
         }
         if !by_said && parts.by.is_empty() {
             parts.by = item.artist_line();
@@ -135,6 +180,24 @@ impl Parts {
             parts.album = named.into();
         }
         parts
+    }
+
+    /// How many times it was played or watched; 0 when the line doesn't say.
+    pub fn played(&self) -> f64 {
+        let number = self.plays.split(' ').next().unwrap_or_default().replace(',', "");
+        let (digits, times) = match number.chars().last() {
+            Some('K') => (&number[..number.len() - 1], 1e3),
+            Some('M') => (&number[..number.len() - 1], 1e6),
+            Some('B') => (&number[..number.len() - 1], 1e9),
+            _ => (number.as_str(), 1.0),
+        };
+        digits.parse::<f64>().map_or(0.0, |n| n * times)
+    }
+
+    /// The length its line gives, in seconds.
+    pub fn seconds(&self) -> Option<f32> {
+        let probe = Item { duration: self.length.clone(), ..Item::default() };
+        Some(probe.duration_secs()).filter(|s| *s > 0.0)
     }
 
     fn part(&self, part: Part) -> String {
@@ -249,7 +312,7 @@ pub(crate) fn name_artist(page: &mut Page) {
     let artist = (header.title.clone(), header.channel_id.clone());
     for item in page.shelves.iter_mut().flat_map(|s| s.items.iter_mut()) {
         item.on_artist = true;
-        if item.kind != Kind::Album || !item.artists.is_empty() || !crate::history::artist_of(item).is_empty() {
+        if item.kind != Kind::Album || !item.artists.is_empty() || !first_name(item).is_empty() {
             continue;
         }
         let year = Parts::of(item).year;
@@ -327,6 +390,28 @@ mod tests {
             assert_eq!(row(Place::ShortRow, List::Kinds), "Song • Eminem");
             assert_eq!(row(Place::TopSong, List::Songs), "Recovery • 2.6B plays");
         }
+    }
+
+    #[test]
+    fn a_line_gives_its_plays_length_and_album() {
+        let parts = |line: &str| Parts::of(&item(Kind::Song, line));
+        for (line, plays) in [
+            ("Hannah Ponce • 182K views • 2:57", 182e3),
+            ("Muse • The Resistance • 5:05 • 1.9M plays", 1.9e6),
+            ("Luqman • Altered Thinking • 2:06 • 273 plays", 273.0),
+            ("A • 1,204 plays", 1204.0),
+            ("Muse • The Resistance", 0.0),
+        ] {
+            assert_eq!(parts(line).played(), plays, "{line}");
+        }
+        assert_eq!(parts("Muse • The Resistance • 5:05 • 300M plays").seconds(), Some(305.0));
+        assert_eq!(parts("Muse • 1:02:03").seconds(), Some(3723.0));
+        assert_eq!(parts("Muse • The Resistance").seconds(), None);
+        // Whichever comes first, and never a video's date.
+        assert_eq!(parts("Muse • 1.9M plays • The Resistance").album, "The Resistance");
+        assert_eq!(parts("Video • MrSuicideSheep • Jan 28, 2018").album, "");
+        let dated = Item { artists: vec![("Lofi Girl".into(), None)], ..item(Kind::Song, "Dec 31, 2021 • Lofi Girl") };
+        assert_eq!(Parts::of(&dated).by, "Lofi Girl");
     }
 
     #[test]
