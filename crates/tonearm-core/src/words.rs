@@ -21,6 +21,25 @@ pub fn clock_parse(text: &str) -> Option<u32> {
         .try_fold(0u32, |total, part| part.trim().parse::<u32>().ok().map(|n| total * 60 + n))
 }
 
+/// A list's details with its length cut short, to fit one line of a phone:
+/// "42 tracks • 2 hours, 32 minutes" as "42 tracks • 2 hr 32 min".
+pub fn short_length(details: &str) -> String {
+    let short = |piece: &str| {
+        let (count, unit) = piece.split_once(' ')?;
+        let unit = match unit {
+            "hour" | "hours" => "hr",
+            "minute" | "minutes" => "min",
+            "second" | "seconds" => "sec",
+            _ => return None,
+        };
+        Some(format!("{count} {unit}"))
+    };
+    let parts = details.split(" • ").map(|part| {
+        part.split(", ").map(short).collect::<Option<Vec<_>>>().map_or_else(|| part.to_string(), |pieces| pieces.join(" "))
+    });
+    parts.collect::<Vec<_>>().join(" • ")
+}
+
 /// "just now", "5 minutes ago", "1 hour ago", "3 days ago", from a time in
 /// milliseconds since 1970.
 pub fn ago(millis: i64) -> String {
@@ -44,6 +63,15 @@ pub fn ago_seconds(seconds: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_length_is_cut_short_and_nothing_else() {
+        assert_eq!(short_length("2026 • 1.4K views • 42 tracks • 2 hours, 32 minutes"), "2026 • 1.4K views • 42 tracks • 2 hr 32 min");
+        assert_eq!(short_length("7 songs • 1 minute, 5 seconds"), "7 songs • 1 min 5 sec");
+        assert_eq!(short_length("9+ hours"), "9+ hr");
+        assert_eq!(short_length("Made for Hours, minutes"), "Made for Hours, minutes");
+        assert_eq!(short_length(""), "");
+    }
 
     #[test]
     fn clocks() {

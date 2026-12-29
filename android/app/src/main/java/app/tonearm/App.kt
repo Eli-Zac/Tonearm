@@ -195,8 +195,7 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
     // ones kept from last time at once, then the account's list.
     remember { OwnPlaylists.load(context) }
     LaunchedEffect(core) {
-        val mine = withContext(Dispatchers.IO) { runCatching { core.myPlaylists() }.getOrNull() }
-        mine?.let { list -> OwnPlaylists.replace(list.mapNotNull { it.id }) }
+        withContext(Dispatchers.IO) { runCatching { core.ownPlaylists() }.getOrNull() }?.let { OwnPlaylists.replace(it) }
     }
     // A song's menu "Save to file…": Android's save screen, then the song,
     // tagged, written where it says (fetched first if it isn't on the phone).

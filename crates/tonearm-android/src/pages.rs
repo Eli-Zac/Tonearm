@@ -542,7 +542,7 @@ pub fn page(p: &model::Page) -> Page {
             title: h.title.clone(),
             byline: h.byline.clone(),
             byline_id: h.byline_browse_id.clone(),
-            meta: h.meta.clone(),
+            meta: tonearm_core::words::short_length(&h.meta),
             about: h.about.clone(),
             thumb: art(&h.thumb, 1080),
             banner: h.banner,

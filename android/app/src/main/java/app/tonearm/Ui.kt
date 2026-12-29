@@ -1319,23 +1319,14 @@ class PinnedHeader {
     var playLeft by mutableFloatStateOf(0f)
     var playSize by mutableFloatStateOf(0f)
     var play by mutableStateOf<(() -> Unit)?>(null)
-    /** Edit playlist, on the user's own playlist: the pen at the top right. */
-    var edit by mutableStateOf<(() -> Unit)?>(null)
-    /** An artist's links to other sites, at the top right before the menu,
-     *  once they are found. */
-    var links by mutableStateOf<(() -> Unit)?>(null)
-    /** The page's menu, last at the top right. */
-    var menu by mutableStateOf<(() -> Unit)?>(null)
-    /** The list's search (`FindScreen`), first at the top right, on a
-     *  page with a list of songs. */
-    var search by mutableStateOf<(() -> Unit)?>(null)
-    /** The list's Sort by, after the search. */
-    var sort by mutableStateOf<(() -> Unit)?>(null)
+    /** The buttons at the top right, and what a tap on one does. */
+    var corners by mutableStateOf(emptySet<Corner>())
+    var onCorner: (Corner) -> Unit = {}
     /** The order picked is still being worked out: Sort by spins. */
     var sorting by mutableStateOf(false)
     /** The one of those tapped while the page loads, once that is a while:
      *  it spins. */
-    var waiting by mutableStateOf<String?>(null)
+    var waiting by mutableStateOf<Corner?>(null)
     /** Whether the page is saved, as its Save button has it now, for the
      *  menu to offer the right way. */
     var saved by mutableStateOf<Boolean?>(null)
@@ -1369,9 +1360,6 @@ class PinnedHeader {
         place = floatArrayOf(barBottom, slotTop, slotLeft, slotSize)
     }
 
-    /** How many buttons are at the top right (`CornerButtons`). */
-    val corners: Int get() = listOfNotNull(search, sort, edit, links, menu).size
-
     /** 1 to 0 over the last [fade] pixels before the play button reaches
      *  the bar and takes those buttons' place. */
     private fun left(fade: Float): Float = when {
@@ -1385,7 +1373,7 @@ class PinnedHeader {
 
     /** …and the title, which would run under them, comes in the second. */
     fun titleRoom(fade: Float): Float =
-        if (play == null || corners == 0) 1f else (1 - left(fade) * 2).coerceAtLeast(0f)
+        if (play == null || corners.isEmpty()) 1f else (1 - left(fade) * 2).coerceAtLeast(0f)
 
     private companion object {
         var place = FloatArray(4)
@@ -1525,18 +1513,13 @@ fun BoxScope.NoResults(title: String, line: String) {
 }
 
 /** The user's own playlists, kept on the phone so that one of their pages
- *  shows its pen while it loads: YouTube Music only says a playlist is
- *  theirs once the page is there. Filled when the app starts, from a list
- *  that has the ones they saved too, which their pages put right; ids
- *  without "VL". */
+ *  shows its pen while it loads. Filled when the app starts, and by the
+ *  page of one made since; ids without "VL". */
 object OwnPlaylists {
     private const val PREFS = "own_playlists"
     private const val KEY = "ids"
-    private const val OTHERS = "others"
     private var prefs: android.content.SharedPreferences? = null
     private val ids = androidx.compose.runtime.mutableStateSetOf<String>()
-    /** The ones whose pages said they are someone else's. */
-    private val others = mutableSetOf<String>()
 
     fun has(pageId: String) = pageId.removePrefix("VL") in ids
 
@@ -1545,28 +1528,23 @@ object OwnPlaylists {
         val p = context.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE)
         prefs = p
         ids.addAll(p.getStringSet(KEY, emptySet()).orEmpty())
-        others.addAll(p.getStringSet(OTHERS, emptySet()).orEmpty())
     }
 
     /** The whole list, as the account now has it: playlists gone are dropped. */
     fun replace(list: Collection<String>) {
-        // YouTube Music's own mixes (RD…) are nobody's.
-        val fresh = list.map { it.removePrefix("VL") }.filterNot { it in others || it.startsWith("RD") }.toSet()
+        val fresh = list.map { it.removePrefix("VL") }.toSet()
         if (fresh == ids.toSet()) return
         ids.retainAll(fresh)
         ids.addAll(fresh)
         save()
     }
 
-    /** What a playlist's page said of it. */
-    fun says(playlistId: String, own: Boolean) {
-        val id = playlistId.removePrefix("VL")
-        val (into, from) = if (own) ids to others else others to ids
-        if (into.add(id) or from.remove(id)) save()
+    fun add(playlistId: String) {
+        if (ids.add(playlistId.removePrefix("VL"))) save()
     }
 
     private fun save() {
-        prefs?.edit()?.putStringSet(KEY, ids.toSet())?.putStringSet(OTHERS, others.toSet())?.apply()
+        prefs?.edit()?.putStringSet(KEY, ids.toSet())?.apply()
     }
 }
 
@@ -1635,6 +1613,27 @@ fun CornerButton(glyph: String, onClick: () -> Unit, modifier: Modifier = Modifi
     Box(modifier.cornerSurface(clear)) { CornerIcon(glyph, null, onClick) }
 }
 
+/** The buttons a page can have at the top right, in their order there. */
+enum class Corner(val glyph: String, val says: String?) {
+    /** The list's search (`FindScreen`). */
+    SEARCH(Icons.search, "Search in this list"),
+    SORT(Icons.viewList, "Sort by"),
+    /** Edit playlist, on the user's own. */
+    EDIT(Icons.edit, "Edit playlist"),
+    /** An artist's links to other sites, once they are found. */
+    LINKS(Icons.globe, "Links"),
+    MENU(Icons.dots, null),
+}
+
+/** The ones a page has, the same while it loads as once it is here. A
+ *  Spotify page has no menu. */
+private fun cornersOf(pageId: String?, banner: Boolean, own: Boolean, links: Boolean = false): Set<Corner> = buildSet {
+    if (!banner) { add(Corner.SEARCH); add(Corner.SORT) }
+    if (own && !banner) add(Corner.EDIT)
+    if (links) add(Corner.LINKS)
+    if (pageId?.startsWith("spotify:") != true) add(Corner.MENU)
+}
+
 /** The page's buttons at the top right, grouped in one pill of the back
  *  button's look: the list's search and Sort by, Edit playlist's pen on the
  *  user's own playlist, an artist's links, then the page's menu at the end.
@@ -1650,13 +1649,15 @@ private fun BoxScope.CornerButtons(pin: PinnedHeader, fade: Float) {
             Modifier.align(Alignment.TopEnd).graphicsLayer { alpha = shown }.cornerSurface(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            pin.search?.let { CornerIcon(Icons.search, "Search in this list", it, busy = pin.waiting == Icons.search) }
-            pin.sort?.let { CornerIcon(Icons.viewList, "Sort by", it, busy = pin.sorting || pin.waiting == Icons.viewList) }
-            pin.edit?.let { CornerIcon(Icons.edit, "Edit playlist", it, busy = pin.waiting == Icons.edit) }
-            AnimatedVisibility(pin.links != null, enter = fadeIn() + expandHorizontally(), exit = fadeOut() + shrinkHorizontally()) {
-                CornerIcon(Icons.globe, "Links", { pin.links?.invoke() })
+            Corner.entries.forEach { corner ->
+                val button = @Composable {
+                    CornerIcon(corner.glyph, corner.says, { pin.onCorner(corner) }, filled = corner == Corner.MENU,
+                        busy = pin.waiting == corner || corner == Corner.SORT && pin.sorting)
+                }
+                if (corner == Corner.LINKS) {
+                    AnimatedVisibility(corner in pin.corners, enter = fadeIn() + expandHorizontally(), exit = fadeOut() + shrinkHorizontally()) { button() }
+                } else if (corner in pin.corners) button()
             }
-            pin.menu?.let { CornerIcon(Icons.dots, null, it, filled = true, busy = pin.waiting == Icons.dots) }
         }
     }
 }
@@ -1681,7 +1682,7 @@ private fun PinnedBarStrip(pin: PinnedHeader, fade: Float, slide: Float) {
             },
     ) {
         Row(
-            Modifier.statusBarsPadding().height(BAR).padding(start = 60.dp, end = if (play != null) 22.dp else 16.dp + 40.dp * pin.corners),
+            Modifier.statusBarsPadding().height(BAR).padding(start = 60.dp, end = if (play != null) 22.dp else 16.dp + 40.dp * pin.corners.size),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
@@ -1768,6 +1769,9 @@ fun PageHeader(
         } else {
             HeaderArt(header.thumb, header.banner, motion, title)
         }
+        // Who a playlist is by may come with their picture, and its details
+        // can be long: both keep one height, so nothing moves as they come.
+        val playlist = !header.banner && header.label !in ALBUM_LABELS
         if (!slim) Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
             // A collaborative playlist: its members' avatars where the
             // owner's name goes, opening Collaborate, as YouTube Music's.
@@ -1779,7 +1783,7 @@ fun PageHeader(
                 // A Spotify Blend or a Taste match: who it's for, their
                 // faces, then the byline, as Spotify has them.
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    AvatarStack(header.listeners, size = 28.dp, most = 5)
+                    AvatarStack(header.listeners, size = FACE, most = 5)
                     if (header.byline.isNotEmpty()) {
                         Title(header.byline, size = 15.sp, weight = FontWeight.Medium, modifier = Modifier.padding(start = 8.dp))
                     }
@@ -1787,14 +1791,14 @@ fun PageHeader(
             } else if (header.byline.isNotEmpty()) {
                 Title(
                     header.byline, size = 15.sp, weight = FontWeight.Medium,
-                    modifier = Modifier.clickable(enabled = header.bylineId != null) {
+                    modifier = (if (playlist) Modifier.heightIn(min = FACE).wrapContentHeight() else Modifier).clickable(enabled = header.bylineId != null) {
                         header.bylineId?.let { actions.open(it, null, header.byline) }
                     },
                 )
             }
             // An artist's page says so by itself.
             val meta = listOf(header.label.takeIf { it != "Artist" }.orEmpty(), header.meta).filter { it.isNotEmpty() }.joinToString(" • ")
-            if (meta.isNotEmpty()) Dim(meta, 13.sp, lines = 2, modifier = Modifier.padding(top = 2.dp))
+            if (meta.isNotEmpty()) Dim(meta, 13.sp, lines = if (playlist) 1 else 2, modifier = Modifier.padding(top = 2.dp))
             // A release not out yet counts down to its day, ticking, as
             // Apple Music's pre-release pages do.
             header.releaseAt?.let { Countdown(it) }
@@ -1889,8 +1893,8 @@ fun PageHeader(
             }
             // The play button is where these are on other pages (`CornerButtons`).
             if (slim) {
-                pin.search?.let { HeroIcon(Icons.search, onClick = it) }
-                pin.sort?.let { HeroIcon(Icons.viewList, tone = if (pin.sorting) IconTone.On else IconTone.Idle, onClick = it) }
+                HeroIcon(Icons.search) { pin.onCorner(Corner.SEARCH) }
+                HeroIcon(Icons.viewList, tone = if (pin.sorting) IconTone.On else IconTone.Idle) { pin.onCorner(Corner.SORT) }
             }
             shuffle?.let { HeroIcon(Icons.shuffle, onClick = it) }
             // A Tonearm mix always mixes: no button to turn it off.
@@ -1993,24 +1997,27 @@ private fun LikedByRow(header: Header, page: String, actions: Actions) {
     }
 }
 
+/** How big the faces under a page's title are. */
+private val FACE = 28.dp
+
 /** A collaborative playlist's members under its title: their avatars,
  *  overlapping, then a "•••" bubble, as YouTube Music has them. */
 @Composable
 fun MemberStack(avatars: List<String>, onClick: () -> Unit) {
     Row(
-        Modifier.clip(Tonearm.barShape).clickable(onClick = onClick).padding(vertical = 2.dp),
+        Modifier.clip(Tonearm.barShape).clickable(onClick = onClick),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         avatars.take(5).forEachIndexed { index, url ->
             Box(
-                Modifier.offset(x = (-8 * index).dp).size(28.dp).clip(CircleShape).background(Tonearm.bg).padding(1.5.dp),
+                Modifier.offset(x = (-8 * index).dp).size(FACE).clip(CircleShape).background(Tonearm.bg).padding(1.5.dp),
             ) {
                 Art(url, 25.dp, CircleShape)
             }
         }
         val shift = (-8 * avatars.take(5).size).dp
         Box(
-            Modifier.offset(x = shift).size(28.dp).clip(CircleShape).background(Tonearm.bg).padding(1.5.dp)
+            Modifier.offset(x = shift).size(FACE).clip(CircleShape).background(Tonearm.bg).padding(1.5.dp)
                 .clip(CircleShape).background(Tonearm.raised),
             contentAlignment = Alignment.Center,
         ) {
@@ -2600,9 +2607,6 @@ private val PLAY = 44.dp
 /** How tall that bar is, under the status bar. */
 private val BAR = 56.dp
 
-/** Whether a page has a menu: a Spotify one has none. */
-private fun hasMenu(pageId: String?) = pageId?.startsWith("spotify:") != true
-
 /** Whether a page has only the bar for its header (`PageHeader.slim`), as
  *  the listener's liked songs by an artist. */
 private fun isSlim(pageId: String?) = pageId?.startsWith("tonearm:liked-by:") == true
@@ -3184,7 +3188,7 @@ private fun PageViewBody(
     var loadingMore by remember(key) { mutableStateOf(false) }
     // The button at the top right tapped before the page came, which opens
     // once it has.
-    var early by remember(key) { mutableStateOf<String?>(null) }
+    var early by remember(key) { mutableStateOf<Corner?>(null) }
     // Each try to load: Try again, or the phone coming back online, makes
     // another.
     var attempt by remember(key) { mutableIntStateOf(0) }
@@ -3256,19 +3260,13 @@ private fun PageViewBody(
             val mixes = remember(key) { pageId != null && actions.playlistMixes(pageId) }
             val own = pageId != null && OwnPlaylists.has(pageId)
             val slim = isSlim(pageId)
-            val hasList = own || blank == Blank.ALBUM || blank == Blank.PLAYLIST || blank == Blank.SPOTIFY
             val pin = remember(key) {
                 PinnedHeader().apply {
                     if (slim) startInBar()
                     title = "Liked songs by an artist"
                     play = {}
-                    // Which there are is known before the page is.
-                    if (hasList) {
-                        search = { early = Icons.search }
-                        sort = { early = Icons.viewList }
-                    }
-                    if (own) edit = { early = Icons.edit }
-                    if ((hasList || blank == Blank.ARTIST) && hasMenu(pageId)) menu = { early = Icons.dots }
+                    standIn.header?.let { corners = cornersOf(pageId, it.banner, own) }
+                    onCorner = { early = it }
                 }
             }
             LaunchedEffect(early) {
@@ -3278,7 +3276,7 @@ private fun PageViewBody(
             }
             PageRows(over = {
                 if (slim) Bones { PinnedBar(pin) }
-                else if (pin.corners > 0) CornerButtons(pin, 1f)
+                else if (pin.corners.isNotEmpty()) CornerButtons(pin, 1f)
             }) {
                 if (topWhileLoading) item(key = "top", contentType = "top") { top?.invoke(null) }
                 // There is no saving one of the user's own.
@@ -3629,13 +3627,10 @@ private fun PageViewBody(
                     pin.mixed = mixing == true
                     pin.ids = listOf(pageId, h.playlistId)
                     if (play == null) pin.playTop = Float.NEGATIVE_INFINITY
-                    val own = h.editable && h.playlistId != null && !h.banner
-                    pin.edit = if (own) {
-                        { actions.editPlaylist(h) }
-                    } else null
-                    pin.search = if (findable) ({ find.open = true }) else null
-                    pin.sort = if (findable) {
-                        {
+                    pin.corners = cornersOf(pageId, h.banner, own = h.editable && h.playlistId != null, links = openLinks != null)
+                    pin.onCorner = { corner -> when (corner) {
+                        Corner.SEARCH -> find.open = true
+                        Corner.SORT -> {
                             // Each sort has an icon of what it sorts by, as on the desktop,
                             // and the order that mixes best the Mix mark.
                             val marks = sortNames.indices.associateWith { i ->
@@ -3653,30 +3648,23 @@ private fun PageViewBody(
                                 queueFollows = true
                             }
                         }
-                    } else null
-                    pin.links = openLinks
-                    pin.menu = if (hasMenu(pageId)) {
-                        {
+                        Corner.EDIT -> actions.editPlaylist(h)
+                        Corner.LINKS -> openLinks?.invoke()
+                        Corner.MENU -> {
                             val item = h.asItem(pin.saved, pageId, pageParams)
                             if (h.banner) actions.pageMenu(item, pin.followed == true) else actions.menu(item)
                         }
-                    } else null
+                    } }
                 }
                 // Before the first frame too, which a side effect comes after.
                 remember(pin) { fill() }
                 SideEffect {
                     fill()
-                    // Offline, a page is what is kept here, which can't tell.
-                    if (!h.banner && (h.editable || online)) h.playlistId?.let { OwnPlaylists.says(it, h.editable) }
+                    if (Corner.EDIT in pin.corners) h.playlistId?.let { OwnPlaylists.add(it) }
                 }
                 LaunchedEffect(pin) {
-                    when (early.also { early = null }) {
-                        Icons.search -> pin.search
-                        Icons.viewList -> pin.sort
-                        Icons.edit -> pin.edit
-                        Icons.dots -> pin.menu
-                        else -> null
-                    }?.invoke()
+                    early?.takeIf { it in pin.corners }?.let { pin.onCorner(it) }
+                    early = null
                 }
             }
             ArrivesAfter(loadingMore)

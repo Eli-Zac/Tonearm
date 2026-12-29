@@ -353,6 +353,7 @@ fn two_row_item(r: &Value) -> Item {
     }
     if item.video_id.is_none() {
         item.library = library_toggle(r);
+        item.editable = r.get("menu").is_some_and(|menu| find(menu, "playlistEditorEndpoint").is_some());
     }
     item
 }
@@ -1110,6 +1111,23 @@ mod tests {
         assert_eq!(item.browse_id.as_deref(), Some("FEmusic_moods_and_genres_category"));
         assert_eq!(item.params.as_deref(), Some("ggMPOg1uX1"));
         assert_eq!(item.color, Some(4282545907));
+    }
+
+    #[test]
+    fn only_the_users_own_playlist_is_editable() {
+        let card = |id: &str, entry: serde_json::Value| json!({"musicTwoRowItemRenderer": {
+            "title": {"runs": [{"text": id}]},
+            "navigationEndpoint": {"browseEndpoint": {"browseId": id}},
+            "menu": {"menuRenderer": {"items": [entry]}}
+        }});
+        let own = json!({"menuNavigationItemRenderer": {"navigationEndpoint": {"playlistEditorEndpoint": {"playlistId": "PL1"}}}});
+        let saved = json!({"toggleMenuServiceItemRenderer": {"defaultServiceEndpoint": {"likeEndpoint": {
+            "status": "INDIFFERENT", "target": {"playlistId": "PL2"}
+        }}}});
+        let page = page(&json!({"contents": {"gridRenderer": {"items": [card("VLPL1", own), card("VLPL2", saved)]}}}));
+        let items: Vec<_> = page.shelves.iter().flat_map(|s| &s.items).collect();
+        assert_eq!(items.iter().map(|i| i.editable).collect::<Vec<_>>(), [true, false]);
+        assert_eq!(items[1].library, Some(("PL2".into(), true)));
     }
 
     #[test]

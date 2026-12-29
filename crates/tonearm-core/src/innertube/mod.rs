@@ -1556,17 +1556,16 @@ impl Client {
         })
     }
 
-    /// Add to playlist's list with your own Spotify playlists after these,
-    /// when Spotify is connected: name and id, a Spotify one by its browse
-    /// id, which the edits below take as well.
-    pub fn my_playlists_everywhere(&self) -> Result<Vec<(String, String)>, String> {
+    /// The browse ids of the playlists the user made, not those they only
+    /// saved, with their Spotify ones when Spotify is connected.
+    pub fn own_playlists(&self) -> Result<Vec<String>, String> {
         let spotify = std::thread::spawn(crate::spotify::own_playlists);
-        let mut lists = self.my_playlists()?;
+        let mut own: Vec<String> =
+            crate::my_playlists::youtube(self)?.into_iter().filter(|i| i.editable).filter_map(|i| i.browse_id).collect();
         if let Ok(Ok(more)) = spotify.join() {
-            lists.extend(more);
+            own.extend(more.into_iter().map(|(_, id)| id));
         }
-        crate::list_order::sort_choices(&mut lists, |(_, id)| id, |_| false);
-        Ok(lists)
+        Ok(own)
     }
 
     /// Adds a song to a playlist of either service, giving its place as

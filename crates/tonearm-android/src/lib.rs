@@ -1284,15 +1284,9 @@ impl Tonearm {
         Ok(if follow { format!("Following {name}") } else { format!("Stopped following {name}") })
     }
 
-    /// The user's playlists songs can be added to: each title, and its
-    /// playlist id. Their own Spotify playlists follow, by browse id.
-    pub fn my_playlists(&self) -> Result<Vec<Link>, TonearmError> {
-        Ok(self
-            .client
-            .my_playlists_everywhere()?
-            .into_iter()
-            .map(|(name, id)| Link { name, id: Some(id) })
-            .collect())
+    /// The ids of the playlists the user made: `Client::own_playlists`.
+    pub fn own_playlists(&self) -> Result<Vec<String>, TonearmError> {
+        Ok(self.client.own_playlists()?)
     }
 
     /// Makes an empty playlist on YouTube Music, and gives its id.

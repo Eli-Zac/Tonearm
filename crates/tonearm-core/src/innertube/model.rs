@@ -33,6 +33,8 @@ pub struct Item {
     /// An album or playlist that can be saved to the library: the playlist
     /// behind it, and whether it is saved already.
     pub library: Option<(String, bool)>,
+    /// A playlist the user can edit: their own, not one they saved.
+    pub editable: bool,
     /// Marked explicit by YouTube Music.
     pub explicit: bool,
     /// On a chart, how the song's place moved since the last one.
