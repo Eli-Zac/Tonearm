@@ -59,6 +59,9 @@ object Tonearm {
     val panelShape = androidx.compose.foundation.shape.RoundedCornerShape(panel)
     /** A sheet rising from the bottom: its top corners. */
     val sheetShape = androidx.compose.foundation.shape.RoundedCornerShape(topStart = panel, topEnd = panel)
+    /** The page under a tab's heading, as a panel: Home's top corners. */
+    val pageCorner = 18.dp
+    val pageShape = androidx.compose.foundation.shape.RoundedCornerShape(topStart = pageCorner, topEnd = pageCorner)
     /** A row tapped in a list or menu (a setting, a search line, a device):
      *  the shape its press shows in. */
     val rowShape = androidx.compose.foundation.shape.RoundedCornerShape(8.dp)

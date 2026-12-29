@@ -27,6 +27,7 @@ mod connect;
 mod downloads;
 mod equaliser;
 mod friends;
+mod home_top;
 mod listening;
 mod live_dj;
 mod lyrics;

@@ -406,9 +406,6 @@ pub struct Page {
     pub shelves: Vec<Shelf>,
     /// Home's mood chips. Empty on other pages.
     pub chips: Vec<Chip>,
-    /// The picture behind the top of Home, one for each chip, as YouTube
-    /// Music's own app shows it. Empty elsewhere.
-    pub background: String,
     pub continuation: Option<String>,
     /// Only artist, album and playlist pages have one.
     pub header: Option<Header>,

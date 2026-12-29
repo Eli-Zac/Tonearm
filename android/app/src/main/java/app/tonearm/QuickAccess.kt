@@ -4,26 +4,22 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.material3.Text
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil3.request.allowHardware
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateOffsetAsState
 import androidx.compose.animation.core.snap
@@ -68,17 +64,28 @@ object QuickAccess {
      *  scrolled away and back with nothing changed, it isn't read again,
      *  so the tiles don't reshuffle under you. Main thread only. */
     var shownAt: Pair<Int, Int>? = null
+    /** The page of tiles last swiped to. Main thread only. */
+    var page = 0
 }
 
-/** Tiles on a page: three rows of three. */
-private const val PER_PAGE = 9
+/** Tiles on a page: four rows of two. */
+private const val ACROSS = 2
+private const val ROWS = 4
+private const val PER_PAGE = ACROSS * ROWS
+
+/** Between the tiles, both ways. */
+private val gap = 8.dp
+private val artSize = 42.dp
+
+/** A tile's height: taller with a larger text size, its two lines on it. */
+private val tileHeight: Dp
+    @Composable get() = 54.dp * LocalDensity.current.fontScale.coerceIn(1f, 2f)
 
 /**
  * Quick access at the top of Home: the pins the desktop's side menu
  * lists, then YouTube Music's own picks for its Speed dial (its home's
- * "Listen again", which Home no longer shows as a shelf), three by three and
- * swiped page to page, as YouTube Music's app lays its own out, with the
- * titles on the covers (`QuickCard`). A tap opens or plays, a long press
+ * "Listen again", which Home no longer shows as a shelf), as the desktop's
+ * shortcuts there (`ShortcutTile`), two by four and swiped page to page. A tap opens or plays, a long press
  * gives the menu; a pinned tile held and moved is dragged instead
  * (`TileDrag`).
  */
@@ -95,7 +102,7 @@ fun QuickAccessShelf(core: Core, actions: Actions) {
         value = found
     }
     ArrivesAfter(read == null)
-    val first = read ?: return QuickAccessSkeleton()
+    val first = read ?: return QuickAccessSkeleton(actions)
     // Dropped in a new order, it shows at once; the core catches up and
     // the tiles are read again.
     var dropped by remember(first) { mutableStateOf<List<QuickTile>?>(null) }
@@ -141,9 +148,9 @@ fun QuickAccessShelf(core: Core, actions: Actions) {
     // across and down the grid), for it to grow out of and back into.
     var open by remember { mutableStateOf<OpenFolder?>(null) }
     var renaming by remember { mutableStateOf(false) }
-    // Rows on the first page: a folder opens over exactly that much room.
-    val rows = ((minOf(tiles.size, PER_PAGE) + 2) / 3).coerceAtLeast(1)
-    val pager = rememberPagerState { pages }
+    // The page swiped to stays, as Home's top is drawn again for a mood.
+    val pager = rememberPagerState(QuickAccess.page.coerceIn(0, pages - 1)) { pages }
+    LaunchedEffect(pager.currentPage) { QuickAccess.page = pager.currentPage }
     // The held tile aims among the tiles of the page shown, whichever page
     // it was picked up on.
     fun aimNow() {
@@ -188,12 +195,10 @@ fun QuickAccessShelf(core: Core, actions: Actions) {
         },
     ) {
         Column(Modifier.fillMaxWidth()) {
-            // As every shelf's title (`shelf` in Ui.kt).
-            QuickAccessTitle()
             HorizontalPager(
                 pager,
                 contentPadding = PaddingValues(horizontal = 16.dp),
-                pageSpacing = 12.dp,
+                pageSpacing = 16.dp,
                 verticalAlignment = Alignment.Top,
                 // A held tile turns the pages itself, from either side.
                 userScrollEnabled = !drag.active,
@@ -205,11 +210,11 @@ fun QuickAccessShelf(core: Core, actions: Actions) {
                 val lo = page * PER_PAGE
                 val onPage = tiles.drop(lo).take(PER_PAGE)
                 val pinnedHere = lo until minOf(lo + onPage.size, pinnedCount)
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    onPage.chunked(3).forEachIndexed { r, row ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(gap)) {
+                    onPage.chunked(ACROSS).forEachIndexed { r, row ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
                             row.forEachIndexed { c, tile ->
-                                val n = lo + r * 3 + c
+                                val n = lo + r * ACROSS + c
                                 val folder = tile.folder
                                 val menu = {
                                     if (folder == null) actions.menu(tile.item)
@@ -247,14 +252,14 @@ fun QuickAccessShelf(core: Core, actions: Actions) {
                                         alpha = if (n == drag.from) 0f else 1f
                                     }
                                     if (folder == null) {
-                                        QuickCard(tile, actions, card, held = held, quiet = { drag.quiet })
+                                        ShortcutTile(tile, actions, card, held = held, quiet = { drag.quiet })
                                     } else {
-                                        FolderCard(
+                                        FolderTile(
                                             folder, card,
                                             onOpen = {
                                                 if (!drag.quiet) {
                                                     renaming = false
-                                                    open = OpenFolder(folder, TransformOrigin((c + 0.5f) / 3f, (r + 0.5f) / rows))
+                                                    open = OpenFolder(folder, TransformOrigin((c + 0.5f) / ACROSS, (r + 0.5f) / ROWS))
                                                 }
                                             },
                                             onMenu = if (held) null else menu,
@@ -263,7 +268,7 @@ fun QuickAccessShelf(core: Core, actions: Actions) {
                                 }
                             }
                             // A short last row keeps its cards the same size.
-                            repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                            repeat(ACROSS - row.size) { Spacer(Modifier.weight(1f)) }
                         }
                     }
                 }
@@ -299,20 +304,22 @@ fun QuickAccessShelf(core: Core, actions: Actions) {
                     scaleX = 1.06f
                     scaleY = 1.06f
                     shadowElevation = 18.dp.toPx()
-                    shape = Tonearm.tileShape
+                    shape = Tonearm.rowShape
                     clip = true
                 }
             val held = heldTile.folder
-            if (held == null) QuickCard(heldTile, actions, lifted) else FolderCard(held, lifted, onOpen = {}, onMenu = null)
+            if (held == null) ShortcutTile(heldTile, actions, lifted.background(Tonearm.raised)) else FolderTile(held, lifted.background(Tonearm.raised), onOpen = {}, onMenu = null)
         }
-        // The folder, over the title and grid and no further, so nothing
-        // on Home moves: it grows out of its tile and shrinks back into it.
+        // The folder, over the grid, so nothing on Home moves: it grows out
+        // of its tile and shrinks back into it. A grid with fewer rows has
+        // less room, so it then reaches up over the greeting.
         val shown = open
         var last by remember { mutableStateOf<OpenFolder?>(null) }
         if (shown != null) last = shown
         androidx.compose.animation.AnimatedVisibility(
             visible = shown != null,
-            modifier = Modifier.matchParentSize(),
+            modifier = Modifier.matchParentSize().wrapContentHeight(Alignment.Bottom, unbounded = true)
+                .height(tileHeight * ROWS + gap * (ROWS - 1) + if (pages > 1) dotsGap + dotSize else 0.dp),
             enter = androidx.compose.animation.scaleIn(
                 androidx.compose.animation.core.spring(dampingRatio = 0.8f, stiffness = 500f),
                 initialScale = 0.3f, transformOrigin = last?.origin ?: TransformOrigin.Center,
@@ -325,7 +332,7 @@ fun QuickAccessShelf(core: Core, actions: Actions) {
             val folder = last ?: return@AnimatedVisibility
             androidx.activity.compose.BackHandler { open = null }
             FolderPanel(
-                folder.folder, rows, actions, core, renaming,
+                folder.folder, actions, core, renaming,
                 onRenamed = { renaming = false; open = null },
                 onClose = { open = null },
             )
@@ -390,7 +397,7 @@ private class TileDrag {
         val over = page.firstOrNull { cells[it]?.contains(at) == true }
         val cell = over?.let { cells[it] }
         if (over != null && cell != null && over != from && !isFolder && folderAt(over) &&
-            cell.deflate(cell.width / 4).contains(at)
+            Rect(cell.left + cell.width / 4, cell.top + cell.height / 4, cell.right - cell.width / 4, cell.bottom - cell.height / 4).contains(at)
         ) {
             into = over
             to = from
@@ -488,29 +495,28 @@ private fun folderMenu(core: Core, folder: QuickFolder, rename: () -> Unit) {
     }
 }
 
-/** An open folder, the size of Quick access: its name where Quick
- *  access's title is (a text box while renaming), then its pins three by
- *  three in as many rows as the grid had, swiped page to page when more. */
+/** An open folder, the size of Quick access: its name (a text box while
+ *  renaming), then its pins as tiles in a row fewer, swiped page to page
+ *  when more. */
 @Composable
 private fun FolderPanel(
     folder: QuickFolder,
-    rows: Int,
     actions: Actions,
     core: Core,
     renaming: Boolean,
     onRenamed: () -> Unit,
     onClose: () -> Unit,
 ) {
-    val perPage = rows * 3
+    val perPage = ACROSS * (ROWS - 1)
     val pages = ((folder.items.size + perPage - 1) / perPage).coerceAtLeast(1)
     Column(
-        Modifier.fillMaxSize().padding(horizontal = 8.dp).padding(top = 12.dp)
+        Modifier.fillMaxSize().padding(horizontal = 8.dp)
             .clip(Tonearm.panelShape).background(Tonearm.raised)
             // Taps on the panel's gaps stay on it.
             .clickable(remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, indication = null) {},
     ) {
         Row(
-            Modifier.fillMaxWidth().padding(start = 2.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+            Modifier.fillMaxWidth().padding(start = 2.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
@@ -543,15 +549,15 @@ private fun FolderPanel(
         HorizontalPager(
             pager,
             contentPadding = PaddingValues(horizontal = 8.dp),
-            pageSpacing = 12.dp,
+            pageSpacing = gap,
             verticalAlignment = Alignment.Top,
         ) { page ->
             val onPage = folder.items.drop(page * perPage).take(perPage)
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                onPage.chunked(3).forEach { row ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        row.forEach { item -> QuickCard(QuickTile(item, true, null), actions, Modifier.weight(1f)) }
-                        repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+            Column(verticalArrangement = Arrangement.spacedBy(gap)) {
+                onPage.chunked(ACROSS).forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                        row.forEach { item -> ShortcutTile(QuickTile(item, true, null), actions, Modifier.weight(1f)) }
+                        repeat(ACROSS - row.size) { Spacer(Modifier.weight(1f)) }
                     }
                 }
             }
@@ -559,48 +565,44 @@ private fun FolderPanel(
     }
 }
 
-/** A folder's tile: its first four covers two by two, how many pins are in
- *  it, and its name over the bottom with a folder in front, as a pin's. */
+/** A tile's box, the desktop's `HomeTile`, with what a row has in it. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun FolderCard(folder: QuickFolder, modifier: Modifier, onOpen: () -> Unit, onMenu: (() -> Unit)?) {
-    Box(
-        modifier
-            .aspectRatio(1f)
-            .clip(Tonearm.tileShape).outlined(Tonearm.tileShape)
-            .combinedClickable(onClick = onOpen, onLongClick = onMenu),
-    ) {
-        val covers = folder.items.take(4).map { it.thumb.ifEmpty { null } }
-        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+private fun TileBox(
+    title: String, line: String, modifier: Modifier, onClick: () -> Unit, onHold: (() -> Unit)?,
+    current: Boolean = false, pinned: Boolean = false, art: @Composable () -> Unit,
+) {
+    val press = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val pressed by press.collectIsPressedAsState()
+    ArtRow(
+        title, line, art,
+        modifier.height(tileHeight).clip(Tonearm.rowShape)
+            .background(if (pressed) Color(0x24FFFFFF) else Color(0x14FFFFFF))
+            .combinedClickable(press, indication = null, onClick = onClick, onLongClick = onHold)
+            .padding(start = 6.dp, end = 8.dp),
+        current = current,
+        compact = true,
+        end = { if (pinned) Icon(Icons.pin, Modifier.padding(start = 4.dp), role = IconRole.Mark, tone = IconTone.Idle, filled = true) },
+    )
+}
+
+/** A folder's tile: its first four covers two by two, its name and how many
+ *  pins are in it. */
+@Composable
+private fun FolderTile(folder: QuickFolder, modifier: Modifier, onOpen: () -> Unit, onMenu: (() -> Unit)?) {
+    val count = folder.items.size
+    TileBox(folder.name, if (count == 1) "Folder • 1 pin" else "Folder • $count pins", modifier, onOpen, onMenu, pinned = true) {
+        val shape = Tonearm.artShape(artSize)
+        Column(Modifier.size(artSize).clip(shape).outlined(shape), verticalArrangement = Arrangement.spacedBy(1.dp)) {
             for (r in 0 until 2) {
-                Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(1.dp)) {
                     for (c in 0 until 2) {
-                        val cover = covers.getOrNull(r * 2 + c)
                         Box(Modifier.weight(1f).fillMaxHeight()) {
-                            Picture(cover, within = Modifier.background(Tonearm.island))
+                            Picture(folder.items.getOrNull(r * 2 + c)?.thumb?.ifEmpty { null }, within = Modifier.background(Tonearm.raised))
                         }
                     }
                 }
             }
-        }
-        Box(
-            Modifier.fillMaxSize().background(
-                Brush.verticalGradient(0.45f to Color.Transparent, 1f to Color(0xD9000000)),
-            ),
-        )
-        Text(
-            folder.items.size.toString(),
-            modifier = Modifier.align(Alignment.TopEnd).padding(6.dp)
-                .clip(Tonearm.barShape).background(Color(0xCC08080A)).padding(horizontal = 7.dp, vertical = 1.dp),
-            style = TextStyle(fontFamily = Tonearm.font, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White),
-        )
-        Row(
-            Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(start = 10.dp, end = 6.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(Icons.library, role = IconRole.Mark, tone = IconTone.Art)
-            Spacer(Modifier.width(5.dp))
-            Title(folder.name, size = 14.sp, color = Color.White, weight = FontWeight.Bold, modifier = Modifier.weight(1f))
         }
     }
 }
@@ -608,24 +610,17 @@ private fun FolderCard(folder: QuickFolder, modifier: Modifier, onOpen: () -> Un
 private val dotsGap = 12.dp
 private val dotSize = 6.dp
 
-/** As every shelf's title (`shelf` in Ui.kt), but there from the start, so it
- *  never fades in. */
+/** Quick access while its tiles are first read: a page of them, blank. */
 @Composable
-private fun QuickAccessTitle() = Text(
-    "Quick access", Modifier.padding(start = 16.dp, end = 8.dp, top = 22.dp, bottom = 10.dp),
-    color = Tonearm.text, fontFamily = Tonearm.font, fontWeight = FontWeight.Bold, fontSize = 20.sp, lineHeight = 25.sp, maxLines = 1,
-)
-
-/** Quick access while its tiles are first read: its title, and three rows
- *  of three square bones in the tiles' places, the same size and spacing. */
-@Composable
-private fun QuickAccessSkeleton() {
+private fun QuickAccessSkeleton(actions: Actions) = Bones {
     Column(Modifier.fillMaxWidth()) {
-        QuickAccessTitle()
-        Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            repeat(3) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    repeat(3) { Bone(Modifier.weight(1f).aspectRatio(1f).outlined(Tonearm.tileShape), Tonearm.tileShape) }
+        Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(gap)) {
+            repeat(ROWS) { r ->
+                Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                    repeat(ACROSS) { c ->
+                        val item = remember { uniffi.tonearm_android.blankItem((r * ACROSS + c).toUInt()) }
+                        ShortcutTile(QuickTile(item, false, null), actions, Modifier.weight(1f))
+                    }
                 }
             }
         }
@@ -634,14 +629,10 @@ private fun QuickAccessSkeleton() {
     }
 }
 
-/** A square tile with the card corners, sized to its column: the art
- *  filling it (an artist's round, on a tile of the photo's own edge
- *  colour, so the round sits in its picture), darkening toward the
- *  bottom, where the title sits on it with an arrow, as YouTube Music's
- *  own quick picks do. A pin at the top when it is pinned. */
-@OptIn(ExperimentalFoundationApi::class)
+/** A tile of Quick access: a row's art and words in a box, and a pin at its
+ *  end when it is pinned. */
 @Composable
-private fun QuickCard(
+private fun ShortcutTile(
     tile: QuickTile,
     actions: Actions,
     modifier: Modifier,
@@ -652,81 +643,14 @@ private fun QuickCard(
     quiet: () -> Boolean = { false },
 ) {
     val item = tile.item
-    val round = item.round()
-    var rim by remember(item.thumb) { mutableStateOf<Color?>(null) }
-    val behind by androidx.compose.animation.animateColorAsState(rim ?: Tonearm.raised, tween(300), label = "rim")
-    Box(
-        modifier
-            .aspectRatio(1f)
-            .clip(Tonearm.tileShape).outlined(Tonearm.tileShape)
-            .combinedClickable(
-                onClick = { if (!quiet()) actions.tap(item) },
-                onLongClick = if (held) null else ({ actions.menu(item) }),
-            ),
+    val current = item.videoId != null && item.videoId == actions.playing
+    TileBox(
+        item.title, item.line(), modifier,
+        onClick = { if (!quiet()) actions.tap(item) },
+        onHold = if (held) null else ({ actions.menu(item) }),
+        current = current,
+        pinned = tile.pinned,
     ) {
-        val model = item.thumb.ifEmpty { null }
-        val context = androidx.compose.ui.platform.LocalContext.current
-        // A round's pixels are read for its edge colour, which a bitmap
-        // kept on the graphics card can't give.
-        val request = remember(model, round) {
-            coil3.request.ImageRequest.Builder(context).data(model).apply {
-                if (round) allowHardware(false)
-            }.build()
-        }
-        Picture(request, within = Modifier.background(behind).then(if (round) Modifier.clip(CircleShape) else Modifier)) {
-            if (round && it is coil3.compose.AsyncImagePainter.State.Success) {
-                rim = rimColour(it.result.image)
-            }
-        }
-        // Dark from about halfway down, so white words read on any cover.
-        Box(
-            Modifier.fillMaxSize().background(
-                Brush.verticalGradient(
-                    0.45f to Color.Transparent,
-                    1f to Color(0xD9000000),
-                ),
-            ),
-        )
-        if (tile.pinned) {
-            // A soft shadow keeps it seen on a pale cover.
-            Icon(
-                Icons.pin,
-                Modifier.align(Alignment.TopEnd).padding(8.dp),
-                role = IconRole.Small,
-                tone = IconTone.Art,
-                filled = true,
-                shadow = Shadow(Color(0x99000000), blurRadius = 6f),
-            )
-        }
-        Row(
-            Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(start = 10.dp, end = 6.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Title(item.title, size = 14.sp, color = Color.White, weight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            // The arrow says it opens a list; a song plays, so has none.
-            if (item.videoId == null) Icon(Icons.right, role = IconRole.Small, tone = IconTone.Art)
-        }
+        PlayingArt(item.thumb, artSize, if (item.round()) CircleShape else Tonearm.artShape(artSize), playing = current)
     }
-}
-
-/** The average colour of a picture's outer ring: what lies outside the
- *  round cut from it, so a tile of it carries the picture past the round. */
-private fun rimColour(image: coil3.Image): Color? {
-    val bitmap = (image as? coil3.BitmapImage)?.bitmap ?: return null
-    val side = 24
-    val small = runCatching { android.graphics.Bitmap.createScaledBitmap(bitmap, side, side, true) }.getOrNull() ?: return null
-    var r = 0L
-    var g = 0L
-    var b = 0L
-    var n = 0
-    for (y in 0 until side) for (x in 0 until side) {
-        if (x in 1 until side - 1 && y in 1 until side - 1) continue
-        val pixel = small.getPixel(x, y)
-        r += (pixel shr 16) and 0xFF
-        g += (pixel shr 8) and 0xFF
-        b += pixel and 0xFF
-        n++
-    }
-    if (small !== bitmap) small.recycle()
-    return Color((r / n).toInt(), (g / n).toInt(), (b / n).toInt())
 }

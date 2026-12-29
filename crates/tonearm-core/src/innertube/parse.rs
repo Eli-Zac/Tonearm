@@ -78,20 +78,6 @@ fn thumb_best(v: &Value) -> String {
         .to_string()
 }
 
-/// Whether the widest of `v`'s thumbnails is a wide picture, not a square
-/// cover. Without sizes, it is taken as one.
-fn wide_picture(v: &Value) -> bool {
-    let Some(list) = find(v, "thumbnails").and_then(Value::as_array) else {
-        return false;
-    };
-    let size = |t: &Value, k: &str| t.get(k).and_then(Value::as_u64).unwrap_or(0);
-    let Some(best) = list.iter().max_by_key(|t| size(t, "width")) else {
-        return false;
-    };
-    let (w, h) = (size(best, "width"), size(best, "height"));
-    w == 0 || h == 0 || w as f64 >= h as f64 * 1.3
-}
-
 fn string(v: &Value, key: &str) -> Option<String> {
     v.get(key).and_then(Value::as_str).map(str::to_string)
 }
@@ -882,15 +868,6 @@ pub fn page(v: &Value) -> Page {
         let episodes = page.shelves.iter_mut().flat_map(|s| s.items.iter_mut());
         for item in episodes.filter(|i| i.episode && !i.subtitle.contains(&show)) {
             name_show(item, &show);
-        }
-    }
-    // Home's picture, at the top of the response, a new one for each chip.
-    // Only a wide one: without a picture for the page, YouTube Music sends
-    // the square cover of something played lately, which its own site
-    // blurs to colour, and which shown as a picture looks like old art.
-    if let Some(background) = v.get("background").filter(|b| b.get("musicThumbnailRenderer").is_some()) {
-        if wide_picture(background) {
-            page.background = thumb_best(background);
         }
     }
     // An artist's top songs lead the page as "Popular", five of them, with

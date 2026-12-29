@@ -188,11 +188,16 @@ class Laid(val across: Dp? = null) { var text: TextLayoutResult? = null }
 private const val ARRIVE_MS = 260f
 /** Sooner than this it was there already, as a picture kept in memory. */
 private const val AT_ONCE_MS = 60L
+/** The same for what was on the screen already (`Stayed`): its picture is
+ *  read from memory again, with nothing in its place meanwhile. */
+private const val STAYED_MS = 400L
 
 /** Something waited for: when it began to be, and when it came. */
-private class Coming(private val late: Boolean) {
+private class Coming(private val late: Boolean, stayed: Boolean) {
     private val born = SystemClock.uptimeMillis()
+    private val atOnce = if (stayed) STAYED_MS else AT_ONCE_MS
     private var at = -1L
+    val bare = { stayed && SystemClock.uptimeMillis() - born < STAYED_MS }
     var left = 0f
     var done by mutableStateOf(false)
 
@@ -201,7 +206,7 @@ private class Coming(private val late: Boolean) {
     /** How far it has faded in. */
     fun shown(): Float = when {
         at < 0 -> 0f
-        !late && at - born < AT_ONCE_MS -> 1f
+        !late && at - born < atOnce -> 1f
         else -> LinearOutSlowInEasing.transform(((SystemClock.uptimeMillis() - at) / ARRIVE_MS).coerceIn(0f, 1f))
     }
 }
@@ -215,12 +220,13 @@ private class Coming(private val late: Boolean) {
 @Composable
 fun Modifier.coming(laid: Laid? = null, corner: Dp = 0.dp, here: (() -> Boolean)? = null): Modifier {
     val blank = LocalBones.current
-    val late = Arriving.now && !LocalStayed.current
-    val slot = remember { mutableStateOf(if (late) Coming(true) else null) }
+    val stayed = LocalStayed.current
+    val late = Arriving.now && !stayed
+    val slot = remember { mutableStateOf(if (late) Coming(true, false) else null) }
     // `here` can only be asked while drawing, so it is waited for a moment.
     val first = remember(here) { booleanArrayOf(here != null) }
     val waits = blank || first[0]
-    if (waits && slot.value?.done != false) slot.value = Coming(late)
+    if (waits && slot.value?.done != false) slot.value = Coming(late, stayed && !blank)
     first[0] = false
     val coming = slot.value?.takeUnless { it.done } ?: return this
     val frame = remember { mutableLongStateOf(0L) }
@@ -235,7 +241,7 @@ fun Modifier.coming(laid: Laid? = null, corner: Dp = 0.dp, here: (() -> Boolean)
         frame.longValue
         if (!blank && here?.invoke() != false) coming.here()
         val shown = coming.shown()
-        if (shown >= 1f) return@drawWithContent drawContent()
+        if (shown >= 1f || coming.bare()) return@drawWithContent drawContent()
         val words = laid?.text
         val bones = when {
             laid == null -> listOf(Rect(Offset.Zero, size))

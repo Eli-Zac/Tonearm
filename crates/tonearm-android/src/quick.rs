@@ -1,5 +1,5 @@
-//! Quick access on the phone: a section at the top of Home, laid out as
-//! YouTube Music's app lays out its own. The pins are the desktop's, kept in the core's
+//! Quick access on the phone: the shortcuts at the top of Home, laid out as
+//! the desktop's. The pins are the desktop's, kept in the core's
 //! `quick_access` file and synced through the Tonearm account; what is
 //! left of the grid fills with what you opened and played lately.
 
@@ -12,10 +12,10 @@ use tonearm_core::quick_access::{self, QuickAccess};
 use crate::pages::{self, Item};
 use crate::Tonearm;
 
-/// The grid is pages of nine, three by three, and holds this many.
-const MOST: usize = 27;
+/// The grid is pages of eight, two by four, and holds this many.
+const MOST: usize = 24;
 /// Tiles on a page.
-const PAGE: usize = 9;
+const PAGE: usize = 8;
 
 /// One tile of Quick access.
 #[derive(uniffi::Record)]
@@ -75,7 +75,7 @@ impl Tonearm {
         // Then YouTube Music's own picks, as its app's Speed dial has them,
         // and songs played and pages opened here: all of it when signed out
         // or before home was first read, otherwise only enough to fill the
-        // last page of nine, which YouTube Music's picks alone left part
+        // last page, which YouTube Music's picks alone left part
         // empty (issue #9).
         let suggested = quick_access::suggested();
         let pinned = out.len();

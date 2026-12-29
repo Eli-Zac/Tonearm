@@ -90,6 +90,9 @@ android {
         }
     }
 
+    // Home's skies, the same files the Windows build shows.
+    sourceSets.getByName("main").assets.directories.add("../../assets/sky")
+
     // The core is built by `build-rust.ps1` into src/main/jniLibs, and its
     // Kotlin side written by UniFFI into src/main/java/uniffi.
 

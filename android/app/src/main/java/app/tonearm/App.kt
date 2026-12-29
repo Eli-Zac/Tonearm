@@ -604,6 +604,11 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
             openForPlay(waits)
             runPlay(playingFromItem(item) ?: playingFromHere(), waits) { core.playItem(item) }
         }
+        override fun shuffleItem(item: Item) {
+            val waits = core.partyPicksWait()
+            openForPlay(waits)
+            runPlay(playingFromItem(item) ?: playingFromHere(), waits) { core.playCollection(item, true) }
+        }
         override fun playWatch(item: Item) {
             val waits = core.partyPicksWait()
             openForPlay(waits)
@@ -864,7 +869,7 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
                         // Home runs up under the status bar, so its glows
                         // reach the top edge rather than stopping short.
                         Tab.Home -> Box {
-                            HomeScreen(core, actions, headerButtons)
+                            HomeScreen(core, actions, now, headerButtons)
                         }
                         Tab.Explore -> ExploreScreen(core, actions, headerButtons)
                         Tab.Search -> SearchScreen(core, actions) { searchedWords = it }
@@ -1552,7 +1557,7 @@ fun Toast(text: String, action: ToastAction? = null, modifier: Modifier = Modifi
 // ------------------------------------------------------------------- tabs
 
 @Composable
-fun HomeScreen(core: Core, actions: Actions, buttons: @Composable RowScope.() -> Unit) {
+fun HomeScreen(core: Core, actions: Actions, now: NowPlaying?, buttons: @Composable RowScope.() -> Unit) {
     // Back on Home: Quick access is read again, with what you played since
     // (not as it scrolls out of sight and back, which reshuffled it).
     LaunchedEffect(Unit) { QuickAccess.changed() }
@@ -1563,14 +1568,14 @@ fun HomeScreen(core: Core, actions: Actions, buttons: @Composable RowScope.() ->
     // only the shelves under them loading.
     var homeFailed by remember { mutableStateOf(false) }
     var lastChips by remember { mutableStateOf<List<uniffi.tonearm_android.Chip>>(emptyList()) }
-    // Home's picture last shown, kept up the same way.
-    var lastBackdrop by remember { mutableStateOf("") }
     // How far along the chips are scrolled, kept here: the row is drawn
     // again in a new place as a chip's page loads and once it has, which
     // sent it back to the start.
     val chipsScroll = rememberLazyListState()
-    // The picture showing, kept here for the same reason.
-    val backdropState = remember { Backdrop() }
+    // One scroll for Home and its moods, so a chip picked stays under the
+    // finger while the page under it changes.
+    val list = remember { PageCache.get(chip ?: "home").let { LazyListState(it?.index ?: 0, it?.offset ?: 0) } }
+    HomeSkyClock(core)
     // Tonearm Mixes making today's mixes: Home shows its card, and once they
     // are made its row alone is fetched and fades in where the card was.
     var djWaiting by remember { mutableStateOf(false) }
@@ -1642,44 +1647,41 @@ fun HomeScreen(core: Core, actions: Actions, buttons: @Composable RowScope.() ->
         },
         more = { token -> withContext(Dispatchers.IO) { core.more(token) } },
         actions = actions,
-        // The title and chips stay put as Home scrolls, as Spotify's.
-        pinned = { page ->
-                // Settings beside the title, as the desktop's menu has it.
-                TabHeading("Home", leading = if (Season.christmas) ({ ChristmasLogo() }) else null, trailing = buttons)
-                val coming = page == null || page.shelves.any { it.blank }
-                val chips = page?.chips?.takeIf { it.isNotEmpty() || !coming } ?: lastChips
-                if (page != null && page.chips.isNotEmpty()) SideEffect { lastChips = page.chips }
-                if (coming && chips.isEmpty() && !homeFailed) BlankChips()
-                if (chips.isNotEmpty()) {
-                    LazyRow(
-                        state = chipsScroll,
-                        contentPadding = PaddingValues(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        items(chips) { c ->
-                            // While a page loads, the chip just tapped is the
-                            // one lit (or none, going back to Home).
-                            val on = if (page != null) c.selected else chip == (c.browseId to c.params)
-                            Chip(c.title, selected = on) {
-                                chip = if (on) null else c.browseId to c.params
+        listState = list,
+        pinned = { TabHeading("Home", leading = if (Season.christmas) ({ ChristmasLogo() }) else null, trailing = buttons) },
+        panel = { scrolled -> HomeSkyView(scrolled) },
+        // The greeting, Quick access and the moods, there from the start
+        // and on every mood's page.
+        top = { page ->
+            Stayed(true) {
+                Column {
+                    PinnedSpace()
+                    HomeHello(now, actions)
+                    Stayed(QuickAccess.shownAt != null) { QuickAccessShelf(core, actions) }
+                    Spacer(Modifier.height(14.dp))
+                    val coming = page == null || page.shelves.any { it.blank }
+                    val chips = page?.chips?.takeIf { it.isNotEmpty() || !coming } ?: lastChips
+                    if (coming && chips.isEmpty() && !homeFailed) BlankChips()
+                    Stayed(lastChips.isNotEmpty()) {
+                        if (chips.isNotEmpty()) {
+                            LazyRow(
+                                state = chipsScroll,
+                                contentPadding = PaddingValues(horizontal = 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                items(chips) { c ->
+                                    // While a page loads, the chip just tapped is the
+                                    // one lit (or none, going back to Home).
+                                    val on = if (page != null) c.selected else chip == (c.browseId to c.params)
+                                    Chip(c.title, selected = on) {
+                                        chip = if (on) null else c.browseId to c.params
+                                    }
+                                }
                             }
                         }
                     }
+                    if (page != null && page.chips.isNotEmpty()) SideEffect { lastChips = page.chips }
                 }
-        },
-        // YouTube Music's picture for Home or the chip picked, behind the
-        // page, showing through the header as it scrolls away.
-        behind = { page ->
-            val backdrop = page?.background?.takeIf { it.isNotEmpty() } ?: lastBackdrop
-            if (page != null && page.background.isNotEmpty()) SideEffect { lastBackdrop = page.background }
-            HomeBackdrop(backdrop, backdropState)
-        },
-        top = { page ->
-            Column {
-                PinnedSpace()
-                // Quick access, on Home itself rather than a mood's page:
-                // pins, then what you opened and played.
-                if (chip == null) Stayed(QuickAccess.shownAt != null) { QuickAccessShelf(core, actions) }
             }
         },
     )

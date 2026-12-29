@@ -150,6 +150,8 @@ interface Actions {
     fun playRadio(item: Item)
     /** A card's play button: plays the album, playlist, artist or mix. */
     fun playItem(item: Item)
+    /** Plays an album or playlist shuffled. */
+    fun shuffleItem(item: Item) {}
     /** An artist's shuffle or radio. */
     fun playWatch(item: Item)
     /** An item's menu, on a long press. */
@@ -450,18 +452,20 @@ fun ArtRow(
     modifier: Modifier = Modifier,
     /** What is playing: its title in the accent colour. */
     current: Boolean = false,
+    /** Smaller words, for two rows side by side. */
+    compact: Boolean = false,
     lineStart: @Composable RowScope.() -> Unit = {},
     under: @Composable ColumnScope.() -> Unit = {},
     end: @Composable RowScope.() -> Unit = {},
 ) {
     Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         art()
-        Column(Modifier.weight(1f).padding(start = 14.dp)) {
-            Title(title, color = if (current) Tonearm.accent else Tonearm.text)
+        Column(Modifier.weight(1f).padding(start = if (compact) 10.dp else 14.dp)) {
+            Title(title, if (compact) 14.sp else 16.sp, color = if (current) Tonearm.accent else Tonearm.text)
             if (line.isNotEmpty()) {
-                Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.padding(top = if (compact) 0.dp else 2.dp), verticalAlignment = Alignment.CenterVertically) {
                     lineStart()
-                    Dim(line)
+                    Dim(line, if (compact) 12.sp else 14.sp)
                 }
             }
             under()
@@ -2711,8 +2715,8 @@ fun androidx.compose.foundation.lazy.LazyListState.scrolledDown(): Boolean =
  * The page fading out as it goes under a bar fixed over its top, rather
  * than the bar filling in with a colour that cuts it off: nothing of it
  * above `edge`, then more and more of it over `fade`, all of it below. By
- * `amount`: 0 leaves the page whole (at its top), 1 is the full fade. A
- * picture behind the page (Home's) keeps showing through the bar. Home's
+ * `amount`: 0 leaves the page whole (at its top), 1 is the full fade. What
+ * is behind the page (Home's sky) keeps showing. Home's
  * and Library's header (`PinnedHeaderPage`) and the list pages' bar
  * (`PinnedBar`) both use it. Both read while drawing, so it keeps up with
  * any fling.
@@ -2755,12 +2759,10 @@ private object PinnedHeights {
 }
 
 /**
- * A page whose header stays where it is while the page scrolls under it,
- * as YouTube Music's Home: Home's, Explore's and Library's title and
- * chips, Search's box. The header itself stays clear; whatever goes up
- * under it fades out over its bottom edge, so the picture `behind` the
- * page (Home's), which scrolls away with it, still shows through as it
- * goes. The page starts just under the header, whole; scrolled, it is
+ * A page whose header stays where it is while the page scrolls under it:
+ * Home's, Explore's and Library's title, Search's box. The header itself
+ * stays clear; whatever goes up under it fades out over its bottom edge.
+ * Home's page is a `panel` under the header. The page starts just under the header, whole; scrolled, it is
  * gone at the header's edge (a little under its chips) and fades back in
  * below it. A page runs its list up under the header (`PinnedSpace`
  * first, or `LocalPinnedHeight` added to its top padding) and hands that
@@ -2771,40 +2773,35 @@ private object PinnedHeights {
 fun PinnedHeaderPage(
     key: Any,
     /** The page's list: the fade comes in as it scrolls (none at the top),
-     *  read while drawing so it keeps up with any fling; and `behind`
-     *  scrolls away with it. */
+     *  read while drawing so it keeps up with any fling. */
     list: LazyListState?,
     header: @Composable ColumnScope.() -> Unit,
-    /** Drawn under the page, from its top, and scrolled away with it. */
-    behind: (@Composable () -> Unit)? = null,
+    /** The page is a panel, its top corners round, with this on it behind
+     *  the list: given how far the list is scrolled, in pixels, without end
+     *  once its first item is gone. */
+    panel: (@Composable (scrolled: () -> Float) -> Unit)? = null,
     body: @Composable () -> Unit,
 ) {
     val density = LocalDensity.current
     var height by remember(key) { mutableStateOf(PinnedHeights.known[key] ?: 0.dp) }
     // The gap under the header's chips: the page is gone there once
     // scrolled, so nothing comes up close to them.
-    val gap = 8.dp
+    val gap = if (panel == null) 8.dp else 0.dp
     val fade = 20.dp
     val over = with(density) { 24.dp.toPx() }
     val shut = { list?.let { if (it.firstVisibleItemIndex > 0) 1f else (it.firstVisibleItemScrollOffset / over).coerceIn(0f, 1f) } ?: 0f }
+    val scrolled = {
+        if (list == null) 0f else if (list.firstVisibleItemIndex > 0) Float.POSITIVE_INFINITY
+        else list.firstVisibleItemScrollOffset.toFloat()
+    }
     Box(Modifier.fillMaxSize()) {
-        if (behind != null) {
-            Box(
-                Modifier.fillMaxWidth().graphicsLayer {
-                    val l = list
-                    // Gone with the first item: it is far taller.
-                    if (l != null && l.firstVisibleItemIndex > 0) {
-                        alpha = 0f
-                    } else {
-                        alpha = 1f
-                        translationY = -(l?.firstVisibleItemScrollOffset ?: 0).toFloat()
-                    }
-                },
-            ) { behind() }
+        if (panel != null && height > 0.dp) {
+            Box(Modifier.fillMaxSize().padding(top = height).clip(Tonearm.pageShape).background(Tonearm.island)) { panel(scrolled) }
         }
         Box(
             // Not until the header is measured: it would start up under it.
-            Modifier.fillMaxSize().alpha(if (height > 0.dp) 1f else 0f).fadeUnder(edge = { with(density) { height.toPx() } }, amount = shut, fade = fade),
+            Modifier.fillMaxSize().alpha(if (height > 0.dp) 1f else 0f)
+                .then(if (panel != null) Modifier.clip(remember(height) { PanelUnder(height) }) else Modifier).fadeUnder(edge = { with(density) { height.toPx() } }, amount = shut, fade = fade),
         ) {
             CompositionLocalProvider(LocalPinnedHeight provides height) { body() }
         }
@@ -2827,6 +2824,23 @@ fun PinnedHeaderPage(
             StatusBar(false)
             Column(Modifier.fillMaxWidth().statusBarsPadding().padding(bottom = gap), content = header)
         }
+    }
+}
+
+/** `Tonearm.pageShape` starting [top] down: what is over a page's panel ends
+ *  where it does. */
+private class PanelUnder(val top: Dp) : Shape {
+    override fun createOutline(
+        size: androidx.compose.ui.geometry.Size,
+        layoutDirection: androidx.compose.ui.unit.LayoutDirection,
+        density: androidx.compose.ui.unit.Density,
+    ) = with(density) {
+        val corner = androidx.compose.ui.geometry.CornerRadius(Tonearm.pageCorner.toPx())
+        androidx.compose.ui.graphics.Outline.Rounded(
+            androidx.compose.ui.geometry.RoundRect(
+                0f, top.toPx(), size.width, size.height.coerceAtLeast(top.toPx()), topLeftCornerRadius = corner, topRightCornerRadius = corner,
+            ),
+        )
     }
 }
 
@@ -3075,14 +3089,15 @@ fun PageView(
      *  it: Home, Explore and the pages opened from them. */
     underStatusBar: Boolean = false,
     /** Stays put over the page as it scrolls (`PinnedHeaderPage`): Home's
-     *  title and chips. Given null while the page loads. `top` then starts
+     *  title. Given null while the page loads. `top` then starts
      *  with `PinnedSpace`. Stands in for `underStatusBar`. */
     pinned: (@Composable ColumnScope.(Page?) -> Unit)? = null,
-    /** Under the page and its pinned header, scrolled away with the page:
-     *  Home's picture. */
-    behind: (@Composable (Page?) -> Unit)? = null,
+    /** The page is a panel under its pinned header, with this behind it:
+     *  Home's sky. See `PinnedHeaderPage`. */
+    panel: (@Composable (scrolled: () -> Float) -> Unit)? = null,
     /** The list's scroll, when the page sits under a header of the
-     *  screen's own (Search's box and tabs) that fades it. */
+     *  screen's own (Search's box and tabs) that fades it, or keeps its
+     *  place from one page to the next (Home's moods). */
     listState: LazyListState? = null,
     /** Said in the middle of the page when it loads with nothing on it:
      *  a search that found nothing. */
@@ -3099,7 +3114,7 @@ fun PageView(
     // The list's search, drawn over the whole page, its back button too.
     val find = remember(key) { PageFind() }
     if (pinned != null) {
-        PinnedHeaderPage(pinnedKey(key), list, header = { pinned(shown) }, behind = behind?.let { b -> { b(shown) } }) {
+        PinnedHeaderPage(pinnedKey(key), list, header = { pinned(shown) }, panel = panel) {
             PageViewBody(key, load, more, actions, top, topWhileLoading, blank, standIn, round, pageId, pageParams, list, find, { shown = it }) { scrolled = it }
         }
         return

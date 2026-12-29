@@ -245,9 +245,6 @@ pub struct Page {
     pub header: Option<Header>,
     pub shelves: Vec<Shelf>,
     pub chips: Vec<Chip>,
-    /// The picture behind the top of Home, a new one for each chip.
-    #[uniffi(default = "")]
-    pub background: String,
     /// More shelves come from `more` with this.
     pub continuation: Option<String>,
 }
@@ -590,7 +587,6 @@ pub fn page(p: &model::Page) -> Page {
                 selected: c.selected,
             })
             .collect(),
-        background: p.background.clone(),
         continuation: p.continuation.clone(),
     }
 }
