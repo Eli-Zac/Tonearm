@@ -1066,9 +1066,6 @@ component OdoDigit inherits Rectangle {
     in property <int> turns;
     in property <color> tint: Theme.dim;
     in property <length> font-size: 12px;
-    // Every digit as wide as the widest, for a number whose width sets
-    // something else's.
-    in property <bool> even;
     property <float> eased: root.turns;
     animate eased { duration: 450ms; easing: cubic-bezier(0.33, 1, 0.68, 1); }
     property <float> pos: clamp(root.eased, root.turns - 10, root.turns + 10);
@@ -1078,11 +1075,9 @@ component OdoDigit inherits Rectangle {
     // Puts the resting baseline on a whole pixel, as the still text beside is.
     property <length> baseline: RollBand.baseline(root.font-size, root.height);
     property <length> rest: round(root.baseline / 1phx) * 1phx - root.baseline;
-    // Even room while it turns, so what follows holds still, then its own.
-    property <length> wide: !root.even && abs(root.eased - root.turns) < 0.01 ? now.preferred-width : zero.preferred-width;
-    animate wide { duration: 200ms; easing: ease-out; }
-    preferred-width: root.wide;
-    min-width: root.wide;
+    // Every digit as wide as the widest, so what follows holds still.
+    preferred-width: zero.preferred-width;
+    min-width: zero.preferred-width;
     clip: true;
     zero := Text {
         x: 0;
@@ -1094,7 +1089,7 @@ component OdoDigit inherits Rectangle {
         opacity: 0;
         vertical-alignment: center;
     }
-    now := Text {
+    Text {
         x: (root.width - self.width) / 2;
         y: -root.along * root.step + root.rest;
         height: root.height;
@@ -7101,8 +7096,8 @@ component HeroProgress inherits HeroIcon {
             }
             // A space, as wide as the font's.
             if root.said != "" && root.said-percent >= 0: Rectangle { width: root.font * 0.244; }
-            if root.said-percent >= 10: OdoDigit { turns: floor(root.said-percent / 10); tint: Theme.text; font-size: root.font; even: true; }
-            if root.said-percent >= 0: OdoDigit { turns: root.said-percent; tint: Theme.text; font-size: root.font; even: true; }
+            if root.said-percent >= 10: OdoDigit { turns: floor(root.said-percent / 10); tint: Theme.text; font-size: root.font; }
+            if root.said-percent >= 0: OdoDigit { turns: root.said-percent; tint: Theme.text; font-size: root.font; }
             if root.said-percent >= 0: Text {
                 text: "%";
                 color: Theme.text;

@@ -19,7 +19,6 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.foundation.clickable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.slideInVertically
@@ -4169,10 +4168,9 @@ fun RollingText(text: String, color: Color, size: androidx.compose.ui.unit.TextU
 /** A number whose digits turn as an odometer's do. Each wheel eases to
  *  where the number puts it, and shows at most one turn of a long way:
  *  a jump of many steps rolls its last ten and settles, never a blur.
- *  `even` keeps every digit as wide as the widest, for a number whose width
- *  sets something else's. */
+ *  Every digit is as wide as the widest, so what follows holds still. */
 @Composable
-fun Odometer(value: Float, decimals: Int, color: Color, size: androidx.compose.ui.unit.TextUnit, weight: FontWeight, even: Boolean = false) {
+fun Odometer(value: Float, decimals: Int, color: Color, size: androidx.compose.ui.unit.TextUnit, weight: FontWeight) {
     val style = androidx.compose.ui.text.TextStyle(
         color = color,
         fontFamily = Tonearm.font,
@@ -4188,23 +4186,22 @@ fun Odometer(value: Float, decimals: Int, color: Color, size: androidx.compose.u
             var turns = steps
             repeat(place + decimals) { turns /= 10 }
             // A new digit in front gets a wheel of its own.
-            androidx.compose.runtime.key(place) { OdometerWheel(turns, style, even) }
+            androidx.compose.runtime.key(place) { OdometerWheel(turns, style) }
         }
     }
 }
 
 /** One wheel of an [Odometer], at `turns` steps: its digit is the last. */
 @Composable
-private fun OdometerWheel(turns: Long, style: androidx.compose.ui.text.TextStyle, even: Boolean) {
+private fun OdometerWheel(turns: Long, style: androidx.compose.ui.text.TextStyle) {
     val target = turns.toFloat()
     val eased by animateFloatAsState(target, tween(450, easing = androidx.compose.animation.core.CubicBezierEasing(0.33f, 1f, 0.68f, 1f)), label = "wheel")
     // Read while drawing, so only the wheel's layer redraws.
     val pos = { eased.coerceIn(target - 10f, target + 10f) }
     val digit = { (kotlin.math.floor(pos()).toLong() % 10 + 10) % 10 }
     val along = { pos() - kotlin.math.floor(pos()) }
-    Box(Modifier.rollBand(style.fontSize).clipToBounds().animateContentSize(tween(200))) {
-        // Even room while it turns, so what follows holds still, then its own.
-        Text(if (!even && eased == target) "${digit()}" else "0", style = style, modifier = Modifier.graphicsLayer { alpha = 0f })
+    Box(Modifier.rollBand(style.fontSize).clipToBounds()) {
+        Text("0", style = style, modifier = Modifier.graphicsLayer { alpha = 0f })
         val face = Modifier.matchParentSize()
         Text("${digit()}", style = style, modifier = face.graphicsLayer { translationY = -along() * ROLL_BAND * style.fontSize.toPx() }.wrapContentWidth(unbounded = true))
         Text("${(digit() + 1) % 10}", style = style, modifier = face.graphicsLayer { translationY = (1f - along()) * ROLL_BAND * style.fontSize.toPx() }.wrapContentWidth(unbounded = true))

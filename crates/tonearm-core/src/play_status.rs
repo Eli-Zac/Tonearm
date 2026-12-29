@@ -61,22 +61,18 @@ struct Origin {
 }
 
 impl Origin {
-    /// The second line, with how much has loaded where that is known.
+    /// The second line, with how much has loaded where that is known. News has
+    /// it alone, short enough for a phone.
     fn line(&self, loaded: Option<u64>, on: impl Fn(DevStatus) -> bool) -> String {
         let source = &self.source;
-        let named = on(DevStatus::Source) && !source.is_empty();
-        let note = self.note.as_ref().and_then(|note| match note {
-            Note::Trouble(failed, what) if on(DevStatus::Errors) => {
-                Some(if named && failed == source { what.clone() } else { format!("{failed} {what}").trim().to_string() })
-            }
-            Note::Switched(was) if on(DevStatus::Switches) => {
-                Some(if named { format!("switched from {was}") } else { format!("Switched to {source} from {was}") })
-            }
-            _ => None,
-        });
+        match &self.note {
+            Some(Note::Trouble(failed, what)) if on(DevStatus::Errors) => return format!("{failed} {what}").trim().to_string(),
+            Some(Note::Switched(was)) if on(DevStatus::Switches) => return format!("Switched from {was}"),
+            _ => {}
+        }
         let progress = loaded.filter(|_| on(DevStatus::Progress)).map(|percent| format!("Loaded: {percent}%"));
-        let named = named.then(|| format!("Stream: {source}"));
-        let parts: Vec<String> = named.into_iter().chain(note.or(progress)).collect();
+        let named = (on(DevStatus::Source) && !source.is_empty()).then(|| format!("Stream: {source}"));
+        let parts: Vec<String> = named.into_iter().chain(progress).collect();
         if parts.is_empty() { "Stream stable".into() } else { parts.join(" • ") }
     }
 
@@ -534,13 +530,12 @@ mod tests {
         assert_eq!(streams.percent_here("a"), Some(25));
 
         streams.trouble(LOW, "refused at 1.0 MB (403)");
-        assert_eq!(streams.details("a", || "", false, |_| true), "Stream: visionOS • refused at 1.0 MB (403)");
-        assert_eq!(streams.details("a", || "", false, |s| s == DevStatus::Errors), "visionOS refused at 1.0 MB (403)");
+        assert_eq!(streams.details("a", || "", false, |_| true), "visionOS refused at 1.0 MB (403)");
         assert_eq!(streams.details("a", || "", false, |s| s == DevStatus::Source), "Stream: visionOS");
 
         streams.switched(LOW, HIGH);
-        assert_eq!(streams.details("a", || "", false, |_| true), "Stream: YouTube Music • switched from visionOS, AAC 128 kbps");
-        assert_eq!(streams.details("a", || "", false, |s| s == DevStatus::Switches), "Switched to YouTube Music from visionOS, AAC 128 kbps");
+        assert_eq!(streams.details("a", || "", false, |_| true), "Switched from visionOS, AAC 128 kbps");
+        assert_eq!(streams.details("a", || "", false, |s| s == DevStatus::Source), "Stream: YouTube Music");
     }
 
     #[test]
@@ -557,9 +552,9 @@ mod tests {
         assert_eq!(line(&mut streams, |s| s == DevStatus::Errors), "Stream stable");
         assert_eq!(line(&mut streams, |s| s == DevStatus::Progress), "");
         streams.trouble(LOW, "refused at 1.0 MB (403)");
-        assert_eq!(line(&mut streams, |_| true), "Stream: visionOS • refused at 1.0 MB (403)");
+        assert_eq!(line(&mut streams, |_| true), "visionOS refused at 1.0 MB (403)");
         streams.switched(LOW, HIGH);
-        assert_eq!(line(&mut streams, |_| true), "Stream: YouTube Music • switched from visionOS, AAC 128 kbps");
+        assert_eq!(line(&mut streams, |_| true), "Switched from visionOS, AAC 128 kbps");
         assert_eq!(line(&mut streams, |s| s == DevStatus::Source), "Stream: YouTube Music");
 
         // Before it has a source, and from a device that says nothing of it.

@@ -105,7 +105,7 @@ fun HeroProgress(
                 if (at != null) {
                     // A space, as wide as the font's.
                     if (saying.isNotEmpty()) Spacer(Modifier.width(3.dp))
-                    Odometer(at.toFloat(), 0, style.color, style.fontSize, FontWeight.Medium, even = true)
+                    Odometer(at.toFloat(), 0, style.color, style.fontSize, FontWeight.Medium)
                     Text("%", style = style, maxLines = 1)
                 }
             }
