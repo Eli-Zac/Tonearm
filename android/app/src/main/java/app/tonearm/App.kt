@@ -636,9 +636,11 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
         override fun togglePlay() {
             controller?.let { if (it.isPlaying) it.pause() else it.play() }
         }
-        override fun animatedCovers(): Boolean = core.animatedCovers()
+        override fun movingPages(): Boolean = core.movingPages()
         override fun albumMotion(album: String, artist: String, firstSong: String): String? =
-            if (core.animatedCovers()) core.albumMotion(album, artist, firstSong) else null
+            if (core.movingPages()) core.albumMotion(album, artist, firstSong) else null
+        override fun artistMotion(id: String, name: String, songs: List<Item>): String? =
+            if (core.movingPages()) core.artistMotion(id, name, songs) else null
         // As the menu's save and follow: a note saying what happened, and
         // the library's pages load again.
         fun libraryCall(call: () -> String) {

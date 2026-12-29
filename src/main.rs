@@ -3194,15 +3194,16 @@ impl App {
                     match page.header.take() {
                         Some(header) => {
                             self.freshen_kept(&header);
-                            // The first song helps find the album's moving cover.
-                            let first_song = page
+                            // The first songs help find the page's moving picture.
+                            let songs = page
                                 .shelves
                                 .iter()
                                 .flat_map(|s| &s.items)
-                                .find(|i| i.video_id.is_some())
-                                .map(|i| i.title.clone())
-                                .unwrap_or_default();
-                            self.show_header(generation, header, first_song);
+                                .filter(|i| i.video_id.is_some())
+                                .map(|i| (i.title.clone(), i.album.as_ref().map(|(name, _)| name.clone()).unwrap_or_default()))
+                                .take(5)
+                                .collect();
+                            self.show_header(generation, header, songs);
                             // Voting on a collaborative playlist: the list
                             // keeps a votes column, titled, on every row.
                             if page.shelves.iter().flat_map(|s| &s.items).any(|i| i.vote.is_some()) {
@@ -3284,13 +3285,29 @@ impl App {
     }
 
     /// Puts a detail page's hero on screen and starts loading its art.
-    fn show_header(self: &Rc<Self>, generation: u64, header: Header, first_song: String) {
-        // An album's moving cover, when Settings show moving covers.
-        let (panel, wide) = self.cover_choices.get();
-        if matches!(header.kind, PageKind::Album | PageKind::Single)
-            && (panel == PANEL_ANIMATED || wide == WIDE_ANIMATED)
-        {
-            self.load_page_motion(generation, header.title.clone(), header.byline.clone(), first_song);
+    /// `songs` are the page's first, each with its album where known.
+    fn show_header(self: &Rc<Self>, generation: u64, header: Header, songs: Vec<(String, String)>) {
+        // An album's moving cover or an artist's moving picture, when
+        // Settings let pages move.
+        let moves = self.ui.get_moving_pages();
+        if moves {
+            let title = header.title.clone();
+            if matches!(header.kind, PageKind::Album | PageKind::Single) {
+                let artist = header.byline.clone();
+                self.load_page_motion(generation, animated_art::WIDTH, move |http| {
+                    let first_song = songs.first().map_or("", |(title, _)| title);
+                    animated_art::fetch(http, &title, first_song, &artist)
+                });
+            } else if header.kind == PageKind::Artist && header.banner {
+                let id = match self.history.borrow().last() {
+                    Some(Route::Browse { id, .. }) => id.clone(),
+                    _ => String::new(),
+                };
+                let width = self.ui.window().size().width.clamp(animated_art::WIDTH, animated_art::MAX_WIDE) & !1;
+                self.load_page_motion(generation, width, move |http| {
+                    animated_art::fetch_artist(http, &id, &title, &songs, true)
+                });
+            }
         }
         let mut data = detail::header_data(&header, self.client.signed_in());
         if let Some(Route::Browse { id, .. }) = self.history.borrow().last() {
@@ -3321,7 +3338,7 @@ impl App {
                 data.dj = true;
                 data.dj_strips = ModelRc::new(VecModel::from(strips));
                 data.dj_number = dj.number.as_str().into();
-                data.dj_moving = panel == PANEL_ANIMATED || wide == WIDE_ANIMATED;
+                data.dj_moving = moves;
                 let hex = u32::from_str_radix(dj.deep.trim_start_matches('#'), 16).unwrap_or(0x1c1c21);
                 data.dj_deep = slint::Color::from_rgb_u8((hex >> 16) as u8, (hex >> 8) as u8, hex as u8);
             }
@@ -3374,13 +3391,28 @@ impl App {
         });
     }
 
-    /// Finds an album page's moving cover and plays it over the hero's art
+    /// Shows whether pages move the picture at their top, and stills the one
+    /// playing when they no longer do.
+    fn show_moving_pages(&self, on: bool) {
+        self.ui.set_moving_pages(on);
+        if !on {
+            self.page_motion.borrow_mut().take();
+            self.ui.set_page_motion_on(false);
+        }
+    }
+
+    /// Plays the clip `find` gets over the hero's art, `width` pixels wide,
     /// while that page is up. Leaving the page stops it.
-    fn load_page_motion(self: &Rc<Self>, generation: u64, album: String, artist: String, first_song: String) {
+    fn load_page_motion(
+        self: &Rc<Self>,
+        generation: u64,
+        width: u32,
+        find: impl FnOnce(&ureq::Agent) -> Result<Option<std::path::PathBuf>, String> + Send + 'static,
+    ) {
         let http = self.http.clone();
         self.api.run(move || {
-            let path = animated_art::fetch(&http, &album, &first_song, &artist).unwrap_or_else(|message| {
-                eprintln!("album motion: {message}");
+            let path = find(&http).unwrap_or_else(|message| {
+                eprintln!("page motion: {message}");
                 None
             });
             let Some(path) = path else { return };
@@ -3390,7 +3422,7 @@ impl App {
                 }
                 let clip = canvas::Clip::play_at(
                     path,
-                    animated_art::WIDTH,
+                    width,
                     move |pixels, _blur| {
                         on_ui(move |app| {
                             if app.page.borrow().generation == generation && app.page_motion.borrow().is_some() {
@@ -3400,7 +3432,7 @@ impl App {
                         })
                     },
                     move |message| {
-                        eprintln!("album motion: {message}");
+                        eprintln!("page motion: {message}");
                         on_ui(move |app| {
                             if app.page.borrow().generation == generation {
                                 app.page_motion.borrow_mut().take();
@@ -8726,6 +8758,10 @@ impl App {
                 m.clip.paused.store(!shown || !plays, Ordering::SeqCst);
             }
         }
+        // A page's own moves whether or not music plays, while its hero shows.
+        if let Some(clip) = self.page_motion.borrow().as_ref() {
+            clip.paused.store(!seen || expanded || !self.ui.get_hero_seen(), Ordering::SeqCst);
+        }
         let (generation, duration) = {
             let player = self.player.borrow();
             (player.generation, player.duration)
@@ -11986,6 +12022,11 @@ translate: Cell::new(load_translate()),
         app.disk.run(move || tonearm_core::settings::set_cover_pulse(on));
         app.sync_settings_soon();
     });
+    on!(on_moving_pages_changed, |app, on| {
+        app.show_moving_pages(on);
+        app.disk.run(move || tonearm_core::settings::set_moving_pages(on));
+        app.sync_settings_soon();
+    });
     on!(on_video_info_changed, |app, on| {
         app.ui.set_video_info(on);
         app.disk.run(move || tonearm_core::settings::set_video_info(on));
@@ -12042,6 +12083,7 @@ translate: Cell::new(load_translate()),
     app.ui.set_video_lyrics(tonearm_core::settings::video_lyrics());
     app.ui.set_video_info(tonearm_core::settings::video_info());
     app.ui.set_cover_pulse(tonearm_core::settings::cover_pulse());
+    app.show_moving_pages(tonearm_core::settings::moving_pages());
     app.show_cast_parts();
     app.show_dev_status();
     app.ui.set_levelling_choice(app.levelling.get());

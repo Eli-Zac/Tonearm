@@ -182,10 +182,12 @@ interface Actions {
      *  already playing, as the desktop's. */
     fun togglePlay() {}
     /** An album's moving cover as a local file, when it has one and
-     *  Settings shows moving covers. Blocks. */
+     *  Settings lets pages move. Blocks. */
     fun albumMotion(album: String, artist: String, firstSong: String): String? = null
-    /** Whether Settings lets covers move: Tonearm Mixes' strips drift when it does. */
-    fun animatedCovers(): Boolean = true
+    /** The same for the artist whose page is [id], by the [songs] on it. */
+    fun artistMotion(id: String, name: String, songs: List<Item>): String? = null
+    /** Whether Settings lets pages move: Tonearm Mixes' strips drift when it does. */
+    fun movingPages(): Boolean = true
     /** Saves an album or playlist to the library, or takes it out. */
     fun setSaved(playlistId: String, save: Boolean, title: String) {}
     /** Reads or changes a playlist's persistent mix mode. */
@@ -1741,14 +1743,18 @@ fun PageHeader(
         // Every page's art fills the top, up under the status bar, fading
         // into the page with the title over it: an artist's wide banner,
         // or an album or playlist's square cover, whole.
-        // An album's moving cover, where Apple Music has one and Settings
-        // allows it, plays over the still once its first frame is drawn.
-        val album = !header.banner && header.label in ALBUM_LABELS && !LocalBones.current
+        // An album's moving cover or an artist's moving picture, where Apple
+        // Music has one and Settings allows it, plays over the still once
+        // its first frame is drawn.
+        val moves = (header.banner || header.label in ALBUM_LABELS) && !LocalBones.current
         var motion by remember(header.title, header.byline) { mutableStateOf<String?>(null) }
-        if (album) {
+        if (moves) {
             LaunchedEffect(header.title, header.byline) {
                 motion = withContext(Dispatchers.IO) {
-                    runCatching { actions.albumMotion(header.title, header.byline, songs.firstOrNull()?.title ?: "") }.getOrNull()
+                    runCatching {
+                        if (header.banner) actions.artistMotion(pageId.orEmpty(), header.title, songs.take(5))
+                        else actions.albumMotion(header.title, header.byline, songs.firstOrNull()?.title ?: "")
+                    }.getOrNull()
                 }
             }
         }
@@ -2283,27 +2289,38 @@ fun headerRatio(banner: Boolean): Float {
 }
 
 /**
- * A page's art across the full width, from the top edge, fading into the
- * page from part way down; a bone sweeps there until it arrives. `over` is
- * drawn on top (the title, at the bottom).
+ * The top of every page with art: `art` across the full width, from the top
+ * edge, fading into the page from part way down, with `over` on top (the
+ * title, at the bottom). Pulled down past its top, the page moves and the
+ * art stays where it is.
  */
 @Composable
-fun HeaderArt(url: String, banner: Boolean, motion: String? = null, over: @Composable BoxScope.() -> Unit = {}) {
+private fun HeaderTop(banner: Boolean, art: @Composable BoxScope.() -> Unit, over: @Composable BoxScope.() -> Unit) {
     Box(Modifier.fillMaxWidth().aspectRatio(headerRatio(banner))) {
+        Box(Modifier.fillMaxSize().staysPut()) {
+            art()
+            // A square cover keeps more of itself clear before the fade.
+            Box(
+                Modifier.fillMaxSize().background(
+                    Brush.verticalGradient(
+                        (if (banner) 0.45f else 0.6f) to Color.Transparent,
+                        1f to Tonearm.bg,
+                    ),
+                ),
+            )
+        }
+        over()
+    }
+}
+
+/** A page's picture as its top; a bone sweeps there until it arrives. */
+@Composable
+fun HeaderArt(url: String, banner: Boolean, motion: String? = null, over: @Composable BoxScope.() -> Unit = {}) {
+    HeaderTop(banner, art = {
         Picture(url.ifEmpty { null })
         // The moving cover, faded in over the still once it draws.
         motion?.let { MotionCover(it, Modifier.fillMaxSize()) }
-        // A square cover keeps more of itself clear before the fade.
-        Box(
-            Modifier.fillMaxSize().background(
-                Brush.verticalGradient(
-                    (if (banner) 0.45f else 0.6f) to Color.Transparent,
-                    1f to Tonearm.bg,
-                ),
-            ),
-        )
-        over()
-    }
+    }, over)
 }
 
 /**
@@ -2312,7 +2329,7 @@ fun HeaderArt(url: String, banner: Boolean, motion: String? = null, over: @Compo
  * and down without ever pausing, all the same way at the same pace, each a
  * beat behind the one before (7 s each way, 1.6 s apart, started part way
  * so it looks already running), the number big at the top right. Still
- * when Settings keeps the still cover or the phone asks for less motion.
+ * when Settings keeps pages still or the phone asks for less motion.
  * Before the strips are drawn, the still cover.
  */
 @Composable
@@ -2326,7 +2343,7 @@ fun DjHeaderArt(dj: DjHeader, still: String, actions: Actions, over: @Composable
         val scale = android.provider.Settings.Global.getFloat(
             context.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f,
         )
-        scale > 0f && runCatching { actions.animatedCovers() }.getOrDefault(true)
+        scale > 0f && runCatching { actions.movingPages() }.getOrDefault(true)
     }
     val deep = remember(dj.deep) {
         runCatching { Color(android.graphics.Color.parseColor(dj.deep)) }.getOrDefault(Tonearm.bg)
@@ -2337,7 +2354,7 @@ fun DjHeaderArt(dj: DjHeader, still: String, actions: Actions, over: @Composable
             .animateFloat(0f, 14f, infiniteRepeatable(tween(14_000, easing = LinearEasing)), label = "t").value
     } else 0f
     val ease = remember { androidx.compose.animation.core.CubicBezierEasing(0.45f, 0.05f, 0.55f, 0.95f) }
-    BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(headerRatio(false)).background(deep)) {
+    HeaderTop(banner = false, art = { BoxWithConstraints(Modifier.fillMaxSize().background(deep)) {
         val side = maxWidth
         val gap = side * (6f / 640f)
         Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(gap)) {
@@ -2370,13 +2387,7 @@ fun DjHeaderArt(dj: DjHeader, still: String, actions: Actions, over: @Composable
             fontFamily = Tonearm.font,
             modifier = Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(top = 60.dp, end = 16.dp),
         )
-        Box(
-            Modifier.fillMaxSize().background(
-                Brush.verticalGradient(0.6f to Color.Transparent, 1f to Tonearm.bg),
-            ),
-        )
-        over()
-    }
+    } }, over)
 }
 
 /** The line above a Tonearm mix's title: the Tonearm bars, then
@@ -3888,9 +3899,11 @@ private fun PageViewBody(
         }
     }
     if (drawn == null) return
-    // Pulled down from the top: the page loads again from YouTube
-    // Music, not from what was kept, as its app's Home does. What it
-    // showed stays up until the new one is in.
+    // Pulled down from the top, a page without a header (Home, Explore and
+    // such, whose content changes) loads again from YouTube Music, not from
+    // what was kept, as its app's Home does. What it showed stays up until
+    // the new one is in. An artist's, album's or playlist's page only
+    // stretches (see `RubberOverscroll`).
     var refreshing by remember(key) { mutableStateOf(false) }
     val refreshScope = rememberCoroutineScope()
     val pull = rememberPullToRefreshState()
@@ -3901,7 +3914,7 @@ private fun PageViewBody(
     // One list for the page's whole life, loading and loaded: one made anew as
     // the page came in let go of the finger and stopped its scroll dead.
     Box(
-        Modifier.fillMaxSize().pullToRefresh(refreshing, pull, enabled = shown != null) {
+        Modifier.fillMaxSize().pullToRefresh(refreshing, pull, enabled = shown != null && shown.header == null) {
             refreshing = true
             refreshScope.launch {
                 try {

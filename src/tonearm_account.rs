@@ -318,6 +318,7 @@ impl App {
                 "cover-pulse" => {
                     self.ui.set_cover_pulse(settings::cover_pulse());
                 }
+                settings::MOVING_PAGES => self.show_moving_pages(settings::moving_pages()),
                 "music-videos" => {
                     self.ui.set_videos_choice(settings::videos());
                     self.restart_canvas();

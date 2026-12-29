@@ -19,6 +19,9 @@
 //! H.264 one no larger than 1000 pixels a side. Its segments are byte
 //! ranges of one fragmented MP4, which we download whole and keep on disk.
 //! Canvas's player loops it.
+//!
+//! Artists have moving pictures too, which an artist's page shows over its
+//! banner (`fetch_artist`).
 
 use serde_json::Value;
 use std::io::Read;
@@ -32,6 +35,8 @@ const CATALOG: &str = "https://amp-api.music.apple.com/v1/catalog/us/albums";
 const CATALOG_SEARCH: &str = "https://amp-api.music.apple.com/v1/catalog/us/search";
 /// The largest side we take. The cover is shown no bigger than this.
 pub const MAX_SIDE: u32 = 1000;
+/// The same for an artist's wide picture, which fills a page's width.
+pub const MAX_WIDE: u32 = 1280;
 /// The clip is decoded at this width, or its own when smaller: a little
 /// over the largest the window draws the cover, about 600 pixels. Each frame
 /// is copied to the window, so a bigger one costs time for nothing.
@@ -40,6 +45,8 @@ pub const WIDTH: u32 = 640;
 const MAX_CLIP: u64 = 24 * 1024 * 1024;
 /// Clips kept on disk. They run to a few megabytes each.
 const KEEP_CLIPS: usize = 25;
+/// How many of an artist's songs are tried to find them.
+const ARTIST_SONGS: usize = 3;
 /// How long "this album has no moving cover" holds before we ask again.
 const MISS_DAYS: u64 = 30;
 /// Bumped when the search finds albums it missed before, so the misses
@@ -492,14 +499,44 @@ fn video_url(http: &ureq::Agent, ids: &[String]) -> Result<Option<String>, Strin
         let Some((_, videos)) = albums.iter().find(|(found, _)| found == id) else {
             continue;
         };
-        let url = ["motionSquareVideo1x1", "motionDetailSquare"].iter().find_map(|kind| {
-            videos.get(*kind)?.get("video")?.as_str().map(str::to_string)
-        });
+        let url = first_video(videos, &["motionSquareVideo1x1", "motionDetailSquare"]);
         if url.is_some() {
             return Ok(url);
         }
     }
     Ok(None)
+}
+
+/// The stream of the first of `kinds` an `editorialVideo` has.
+fn first_video(videos: &serde_json::Map<String, Value>, kinds: &[&str]) -> Option<String> {
+    kinds.iter().find_map(|kind| videos.get(*kind)?.get("video")?.as_str().map(str::to_string))
+}
+
+/// The `editorialVideo` of the artist called `name` on one of these albums:
+/// empty when they have none, None when no album is by them.
+fn artist_videos(
+    http: &ureq::Agent,
+    albums: &[String],
+    name: &str,
+) -> Result<Option<serde_json::Map<String, Value>>, String> {
+    let response = catalog(
+        http,
+        CATALOG,
+        &[("ids", &albums.join(",")), ("include", "artists"), ("extend[artists]", "editorialVideo"), ("platform", "web")],
+    )?;
+    Ok(named_artist_videos(&response, name))
+}
+
+fn named_artist_videos(response: &Value, name: &str) -> Option<serde_json::Map<String, Value>> {
+    let artist = response
+        .get("data")?
+        .as_array()?
+        .iter()
+        .filter_map(|album| album.pointer("/relationships/artists/data")?.as_array())
+        .flatten()
+        // The whole name: another artist's may hold it.
+        .find(|a| a.pointer("/attributes/name").and_then(Value::as_str).is_some_and(|n| plain(n) == plain(name)))?;
+    Some(artist.pointer("/attributes/editorialVideo").and_then(Value::as_object).cloned().unwrap_or_default())
 }
 
 /// Each of the albums Apple found, by id, with its `editorialVideo`: the
@@ -622,9 +659,9 @@ fn join(base: &str, link: &str) -> String {
 }
 
 /// The H.264 streams in a master playlist, the ones we would rather play
-/// first: the largest no larger than `MAX_SIDE`, and of those the leanest.
+/// first: the largest no larger than `most`, and of those the leanest.
 /// Larger ones come last, smallest first, for when nothing else fits.
-fn variants(master: &str, master_url: &str) -> Vec<Variant> {
+fn variants(master: &str, master_url: &str, most: u32) -> Vec<Variant> {
     let lines: Vec<&str> = master.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
     let mut out = Vec::new();
     for (i, line) in lines.iter().enumerate() {
@@ -652,7 +689,7 @@ fn variants(master: &str, master_url: &str) -> Vec<Variant> {
         out.push(Variant { url: join(master_url, link), side, bandwidth });
     }
     out.sort_by(|a, b| {
-        let fits = |v: &Variant| v.side > 0 && v.side <= MAX_SIDE;
+        let fits = |v: &Variant| v.side > 0 && v.side <= most;
         fits(b)
             .cmp(&fits(a))
             .then_with(|| if fits(a) { b.side.cmp(&a.side) } else { a.side.cmp(&b.side) })
@@ -741,10 +778,11 @@ fn download(http: &ureq::Agent, pieces: &[Piece]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-/// Picks a stream from the master playlist and downloads it.
-fn fetch_video(http: &ureq::Agent, master_url: &str) -> Result<Option<Vec<u8>>, String> {
+/// Picks a stream from the master playlist, its larger side at most `most`,
+/// and downloads it.
+fn fetch_video(http: &ureq::Agent, master_url: &str, most: u32) -> Result<Option<Vec<u8>>, String> {
     let master = get_text(http, master_url, 1024 * 1024)?;
-    let choices = variants(&master, master_url);
+    let choices = variants(&master, master_url, most);
     if choices.is_empty() {
         // HEVC only, which Windows may not decode. As good as none.
         return Ok(None);
@@ -807,6 +845,51 @@ pub fn fetch(http: &ureq::Agent, album: &str, title: &str, artist: &str) -> Resu
         album
     };
     let key = format!("{}\u{1f}{}", plain(&base_title(album)), plain(artist));
+    remembered(key, || look_up(http, album, title, artist))
+}
+
+/// The moving picture of the artist whose page is `id`, kept on disk:
+/// `wide`, or square. Ok(None) means none, or none we are sure of.
+///
+/// Artists share names, so the artist is found through `songs` on their
+/// page (title and album, the album empty when not known): theirs is the
+/// name on the album one is on. Blocks, so call it from a worker.
+pub fn fetch_artist(
+    http: &ureq::Agent,
+    id: &str,
+    name: &str,
+    songs: &[(String, String)],
+    wide: bool,
+) -> Result<Option<PathBuf>, String> {
+    if id.is_empty() || plain(name).is_empty() || songs.is_empty() {
+        return Ok(None);
+    }
+    let key = format!("artist\u{1f}{id}\u{1f}{}", if wide { "wide" } else { "square" });
+    remembered(key, || {
+        // Their first songs, until one leads to them.
+        for (title, album) in songs.iter().take(ARTIST_SONGS) {
+            let albums: Vec<String> = song_albums(http, title, name)?
+                .into_iter()
+                .filter(|(found, _)| plain(album).is_empty() || title_match(found, album).is_some())
+                .map(|(_, id)| id)
+                .collect();
+            if albums.is_empty() {
+                continue;
+            }
+            let Some(videos) = artist_videos(http, &albums, name)? else { continue };
+            let kinds: &[&str] =
+                if wide { &["motionArtistWide16x9", "motionArtistFullscreen16x9"] } else { &["motionArtistSquare1x1"] };
+            return match first_video(&videos, kinds) {
+                Some(master) => keep(http, &master, if wide { MAX_WIDE } else { MAX_SIDE }),
+                None => Ok(None),
+            };
+        }
+        Ok(None)
+    })
+}
+
+/// What `look` finds for `key`, kept in `lookups.json`, so it is asked once.
+fn remembered(key: String, look: impl FnOnce() -> Result<Option<PathBuf>, String>) -> Result<Option<PathBuf>, String> {
     let known = with_seen(|seen| {
         let entry = seen.get(&key)?;
         Some((entry.get(0)?.as_str()?.to_string(), entry.get(1)?.as_u64()?, entry.get(2).and_then(Value::as_u64).unwrap_or(1)))
@@ -821,7 +904,7 @@ pub fn fetch(http: &ureq::Agent, album: &str, title: &str, artist: &str) -> Resu
             return Ok(Some(path));
         }
     }
-    let found = look_up(http, album, title, artist)?;
+    let found = look()?;
     let file = found
         .as_ref()
         .and_then(|p| p.file_name())
@@ -869,9 +952,14 @@ fn look_up(http: &ureq::Agent, album: &str, title: &str, artist: &str) -> Result
             break;
         }
     }
-    let Some(master) = master else {
-        return Ok(None);
-    };
+    match master {
+        Some(master) => keep(http, &master, MAX_SIDE),
+        None => Ok(None),
+    }
+}
+
+/// The clip of the stream at `master`, downloaded unless it is on disk.
+fn keep(http: &ureq::Agent, master: &str, most: u32) -> Result<Option<PathBuf>, String> {
     let dir = clips_dir().ok_or("No local data folder")?;
     // Named after the stream, so two albums sharing a video share a file.
     let name: String = master
@@ -887,7 +975,7 @@ fn look_up(http: &ureq::Agent, album: &str, title: &str, artist: &str) -> Result
         fix_start(&path);
         return Ok(Some(path));
     }
-    let Some(mut bytes) = fetch_video(http, &master)? else {
+    let Some(mut bytes) = fetch_video(http, master, most)? else {
         return Ok(None);
     };
     rebase(&mut bytes);
@@ -991,7 +1079,17 @@ fn trim_clips(dir: &Path) {
 
 /// For `--probe motion <album> <artist>`: looks the album up and reports
 /// each step, without the cache.
+///
+/// `artist:<song>` for the album looks up the artist's own picture instead.
 pub fn probe(album: &str, artist: &str) {
+    if let Some(song) = album.strip_prefix("artist:") {
+        let http = crate::innertube::agent(Duration::from_secs(20));
+        for wide in [true, false] {
+            let found = fetch_artist(&http, &format!("probe:{artist}"), artist, &[(song.into(), String::new())], wide);
+            println!("wide {wide} -> {found:?}");
+        }
+        return;
+    }
     if let Some(title) = album.strip_prefix("song:") {
         let http = crate::innertube::agent(std::time::Duration::from_secs(20));
         let song = title.split_once('|').map_or(title, |(_, t)| t);
@@ -1032,7 +1130,7 @@ pub fn probe(album: &str, artist: &str) {
     let Ok(text) = get_text(&http, &master, 1024 * 1024) else {
         return println!("could not read the stream");
     };
-    match variants(&text, &master).first() {
+    match variants(&text, &master, MAX_SIDE).first() {
         Some(v) => println!("would play {}px at {} bit/s: {}", v.side, v.bandwidth, v.url),
         None => println!("no H.264 stream"),
     }
@@ -1108,13 +1206,26 @@ mod tests {
     }
 
     #[test]
+    fn an_artists_picture_is_by_their_whole_name() {
+        let video = |n: &str| serde_json::json!({"attributes": {"name": n, "editorialVideo": {"motionArtistWide16x9": {"video": n}}}});
+        let found = serde_json::json!({"data": [
+            {"relationships": {"artists": {"data": [video("The Wisps"), video("WISP")]}}},
+            {"relationships": {"artists": {"data": [{"attributes": {"name": "Still"}}]}}},
+        ]});
+        let wide = |name| named_artist_videos(&found, name).map(|v| first_video(&v, &["motionArtistWide16x9"]));
+        assert_eq!(wide("Wisp"), Some(Some("WISP".into())));
+        assert_eq!(wide("Still"), Some(None));
+        assert_eq!(wide("Wis"), None);
+    }
+
+    #[test]
     fn picks_h264_under_the_cap() {
         let master = "#EXTM3U\n\
             #EXT-X-STREAM-INF:AVERAGE-BANDWIDTH=900,BANDWIDTH=1000,CODECS=\"avc1.64001f\",RESOLUTION=960x960\nb.m3u8\n\
             #EXT-X-STREAM-INF:AVERAGE-BANDWIDTH=500,BANDWIDTH=600,CODECS=\"avc1.64001f\",RESOLUTION=960x960\na.m3u8\n\
             #EXT-X-STREAM-INF:AVERAGE-BANDWIDTH=300,BANDWIDTH=400,CODECS=\"hvc1.2.20000000.L123.B0\",RESOLUTION=960x960\nh.m3u8\n\
             #EXT-X-STREAM-INF:AVERAGE-BANDWIDTH=9000,BANDWIDTH=9900,CODECS=\"avc1.640020\",RESOLUTION=1080x1080\nbig.m3u8\n";
-        let found = variants(master, "https://x.test/v/master.m3u8");
+        let found = variants(master, "https://x.test/v/master.m3u8", MAX_SIDE);
         assert_eq!(found.len(), 3);
         assert_eq!(found[0].url, "https://x.test/v/a.m3u8");
         assert_eq!(found[2].url, "https://x.test/v/big.m3u8");

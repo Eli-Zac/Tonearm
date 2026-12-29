@@ -809,6 +809,19 @@ private fun AppearancePage(core: Core) {
                 Prefs.changed()
                 Prefs.syncSoon(core)
             }
+            SettingsDivider()
+            var movingPages by remember(Prefs.version) { mutableStateOf(core.movingPages()) }
+            SwitchSetting(
+                "Moving pictures on pages",
+                movingPages,
+                Modifier.padding(20.dp),
+                subtitle = "Album and artist pages play their moving picture from Apple Music, when they have one.",
+            ) {
+                movingPages = it
+                core.setMovingPages(it)
+                Prefs.changed()
+                Prefs.syncSoon(core)
+            }
         }
     }
     SettingsHeading("Look", "The cover's colours behind Now playing, and how smoothly things move.")

@@ -317,6 +317,17 @@ pub fn set_cover_pulse(on: bool) {
     store::save_switch("cover-pulse", on);
 }
 
+/// Whether album, artist and Tonearm mix pages move the picture at their top.
+pub const MOVING_PAGES: &str = "moving-pages";
+
+pub fn moving_pages() -> bool {
+    store::load_switch(MOVING_PAGES, true)
+}
+
+pub fn set_moving_pages(on: bool) {
+    store::save_switch(MOVING_PAGES, on);
+}
+
 /// Whether list pages show their songs in the Compact view, a line each,
 /// rather than the List, with their art.
 pub fn list_compact() -> bool {

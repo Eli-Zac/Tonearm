@@ -372,6 +372,16 @@ impl Tonearm {
         core::set_cover_pulse(on);
     }
 
+    /// Whether album, artist and Tonearm mix pages move the picture at
+    /// their top. Synced with the account, as on the desktop.
+    pub fn moving_pages(&self) -> bool {
+        core::moving_pages()
+    }
+
+    pub fn set_moving_pages(&self, on: bool) {
+        core::set_moving_pages(on);
+    }
+
     // ------------------------------------------------- storage and history
 
     pub fn cache_choices(&self) -> Choices {

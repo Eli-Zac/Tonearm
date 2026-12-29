@@ -2443,6 +2443,30 @@ component BannerArt inherits Rectangle {
     }
 }
 
+// The whole picture an artist's page opens on: the banner, their moving
+// picture faded in over it once it plays, and the foot darkened so the name
+// on it reads, as is the top where the artist's links stand there.
+component HeroBanner inherits Rectangle {
+    in property <image> source;
+    in property <image> motion;
+    in property <bool> motion-on;
+    in property <bool> links-up;
+    BannerArt { source: root.source; }
+    BannerArt {
+        opacity: root.motion-on ? 1 : 0;
+        animate opacity { duration: 450ms; }
+        source: root.motion;
+    }
+    Rectangle { background: @linear-gradient(180deg, #00000000 20%, #000000d8 100%); }
+    Rectangle {
+        y: 0;
+        height: 96px;
+        opacity: root.links-up ? 1 : 0;
+        animate opacity { duration: Fade.arrive; easing: ease-out; }
+        background: @linear-gradient(180deg, #000000a0 0%, #00000000 100%);
+    }
+}
+
 // A shape wholly out of focus. Slint cannot blur, but a shadow is blurred:
 // this draws its shadow alone, as far out of focus as `drop-shadow-blur`.
 component Haze inherits Rectangle {
@@ -11845,10 +11869,11 @@ component DetailHeader inherits Rectangle {
     in property <PageHeader> data;
     in property <color> tint: #2b2440;
     in property <bool> compact;
-    // Pulled down past the page's top: the page draws the banner picture
-    // behind the list, stretched to fill the gap too, so it leaves its own.
+    // Pulled down past the page's top: the page draws the banner behind the
+    // list, where it stays while the list moves, so it leaves its own.
     in property <bool> lifted;
-    // An album's moving cover, faded in over the still art once it plays.
+    // An album's moving cover or an artist's moving picture, faded in over
+    // the still art once it plays.
     in property <image> motion;
     in property <bool> motion-on;
     // The room the page's `ListTools` take at the right of the actions.
@@ -11943,18 +11968,14 @@ component DetailHeader inherits Rectangle {
         height: root.top;
         corner: 0;
     }
-    if root.banner && root.data.has-art && !root.lifted: BannerArt {
+    if root.banner && root.data.has-art && !root.lifted: HeroBanner {
         y: 0;
         opacity: root.come;
         height: root.top;
         source: root.data.art;
-    }
-    // Darkens the bottom of the banner so the name on it reads.
-    if root.banner: Rectangle {
-        opacity: root.come;
-        y: 0;
-        height: root.top;
-        background: @linear-gradient(180deg, #00000000 20%, #000000d8 100%);
+        motion: root.motion;
+        motion-on: root.motion-on;
+        links-up: root.links-up;
     }
 
     // The square or round art, with a soft shadow under it, which comes with
@@ -12258,15 +12279,8 @@ component DetailHeader inherits Rectangle {
         text: root.data.meta;
         font-size: 14px;
     }
-    property <bool> links-up: meta-measure.preferred-width + 24px + root.data.links.length * LinkRow.step > root.words-w;
-    // Darkens the picture behind them there.
-    if root.banner: Rectangle {
-        y: 0;
-        height: 96px;
-        opacity: root.links-up && root.data.links.length > 0 ? 1 : 0;
-        animate opacity { duration: Fade.arrive; easing: ease-out; }
-        background: @linear-gradient(180deg, #000000a0 0%, #00000000 100%);
-    }
+    out property <bool> links-up: root.data.links.length > 0
+        && meta-measure.preferred-width + 24px + root.data.links.length * LinkRow.step > root.words-w;
     // The room between the logos and the picture's foot (or its top): they
     // keep the same beside the scroll bar, which would crowd them if they
     // stood on the page's edge.
@@ -14531,6 +14545,9 @@ export component AppWindow inherits Window {
     // The full screen cover pulses with the bass (Appearance).
     in-out property <bool> cover-pulse;
     callback cover-pulse-changed(bool);
+    // Album, artist and Tonearm mix pages move the picture at their top.
+    in property <bool> moving-pages;
+    callback moving-pages-changed(bool);
     // How hard the bass hits now, 0 to 1, while the cover pulses.
     in property <float> bass-hit;
     // Synced lyrics follow what is heard, so fullscreen shows them as the
@@ -15651,6 +15668,8 @@ export component AppWindow inherits Window {
     // The bottom of a detail page's hero, in window coordinates, as it
     // scrolls. Far down until a hero shows.
     property <length> hero-bottom: 100000px;
+    // Whether any of it shows, for its moving picture to rest once it doesn't.
+    out property <bool> hero-seen: root.hero-bottom > root.page-at.y;
     // The Syncs page's rows, and what was done on one: opened a side (0 the
     // source, 1 the destination), or one of its buttons (see SyncRowView).
     in property <[SyncRowData]> sync-rows;
@@ -15659,6 +15678,8 @@ export component AppWindow inherits Window {
     // How many of the hero's buttons after Play still show (see
     // DetailHeader's `fit`). Rust puts the rest in the dots menu.
     out property <int> hero-fit: 5;
+    // Whether the artist's links stand at the top of its picture.
+    property <bool> hero-links-up;
     // A new page starts with its hero in view.
     changed rows => { root.hero-bottom = 100000px; }
 
@@ -16489,13 +16510,22 @@ export component AppWindow inherits Window {
                         // into the gap instead of leaving it bare. Solid and
                         // over the list, a pixel onto the hero: its see-through
                         // top over the plain page is this colour, so no seam.
-                        if root.banner-lifted: BannerArt {
-                            // A banner instead grows to fill it, as if pulled
-                            // with the page; under the list, which draws the
-                            // banner's darkening and words over it.
+                        if root.banner-lifted: HeroBanner {
+                            // A banner instead stays where it is, under the
+                            // list, whose words move down off it.
                             y: 0;
-                            height: root.page-pull + Hero.top(root.header, root.compact);
+                            height: Hero.top(root.header, root.compact);
                             source: root.header.art;
+                            motion: root.page-motion;
+                            motion-on: root.page-motion-on;
+                            links-up: root.hero-links-up;
+                        }
+                        if root.banner-lifted: Rectangle {
+                            // The gap that opens under it, in the colour the
+                            // hero goes on from.
+                            y: Hero.top(root.header, root.compact);
+                            height: root.page-pull;
+                            background: root.shown-page-tint.with-alpha(0.40);
                         }
                         if root.page-pull > 0 && root.rows.length > 0 && root.rows[0].kind == 4 && !root.banner-lifted: Rectangle {
                             z: 1;
@@ -16785,9 +16815,11 @@ export component AppWindow inherits Window {
                                     property <length> bottom: self.absolute-position.y + self.height + 12px;
                                     changed bottom => { root.hero-bottom = self.bottom; }
                                     changed fit => { root.hero-fit = self.fit; }
+                                    changed links-up => { root.hero-links-up = self.links-up; }
                                     init => {
                                         root.hero-bottom = self.bottom;
                                         root.hero-fit = self.fit;
+                                        root.hero-links-up = self.links-up;
                                     }
                                     y: 0;
                                     width: parent.width;
@@ -17593,6 +17625,21 @@ export component AppWindow inherits Window {
                                         Switch {
                                             on: root.cover-pulse;
                                             toggled(on) => { root.cover-pulse-changed(on); }
+                                        }
+                                    }
+                                }
+                            }
+                            SettingsDivider { }
+                            HorizontalLayout {
+                                padding: 20px;
+                                SettingRow {
+                                    title: "Moving pictures on pages";
+                                    subtitle: "Album and artist pages play their moving picture from Apple Music, when they have one.";
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Switch {
+                                            on: root.moving-pages;
+                                            toggled(on) => { root.moving-pages-changed(on); }
                                         }
                                     }
                                 }

@@ -23,6 +23,10 @@ import androidx.compose.ui.layout.MeasureResult
 import androidx.compose.ui.layout.MeasureScope
 import androidx.compose.ui.node.DelegatableNode
 import androidx.compose.ui.node.LayoutModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.TraversableNode
+import androidx.compose.ui.node.findNearestAncestor
+import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Velocity
 import kotlinx.coroutines.Job
@@ -183,7 +187,11 @@ private class RubberNode(
     private val y: () -> Float,
     private val measured: (Float, Float) -> Unit,
     private val gone: () -> Unit,
-) : Modifier.Node(), LayoutModifierNode {
+) : Modifier.Node(), LayoutModifierNode, TraversableNode {
+    override val traverseKey: Any get() = RubberNode
+    /** How far it is pulled down past its top, in pixels. */
+    val down: Float get() = y().coerceAtLeast(0f)
+
     override fun onDetach() = gone()
 
     override fun MeasureScope.measure(measurable: Measurable, constraints: Constraints): MeasureResult {
@@ -199,6 +207,36 @@ private class RubberNode(
                 translationX = x()
                 translationY = y()
             }
+        }
+    }
+
+    /** What [staysPut] finds it by. */
+    companion object
+}
+
+/**
+ * Part of a list that stays where it is while the list is pulled down past
+ * its top, the rest moving away from it: a page header's art.
+ */
+fun Modifier.staysPut(): Modifier = this then StaysPutElement
+
+private object StaysPutElement : ModifierNodeElement<StaysPutNode>() {
+    override fun create() = StaysPutNode()
+    override fun update(node: StaysPutNode) {}
+    override fun InspectorInfo.inspectableProperties() { name = "staysPut" }
+    override fun equals(other: Any?) = other === this
+    override fun hashCode() = 0
+}
+
+private class StaysPutNode : Modifier.Node(), LayoutModifierNode {
+    private var list: RubberNode? = null
+    override fun onAttach() { list = findNearestAncestor(RubberNode) as? RubberNode }
+    override fun onDetach() { list = null }
+
+    override fun MeasureScope.measure(measurable: Measurable, constraints: Constraints): MeasureResult {
+        val placeable = measurable.measure(constraints)
+        return layout(placeable.width, placeable.height) {
+            placeable.placeWithLayer(0, 0) { translationY = -(list?.down ?: 0f) }
         }
     }
 }

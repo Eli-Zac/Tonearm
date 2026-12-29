@@ -810,6 +810,21 @@ impl Tonearm {
         }
     }
 
+    /// The moving picture of the artist whose page is `id`, square, as a
+    /// local MP4 path; None when they have none. The `songs` on their page
+    /// tell them from others of the same name. Blocks.
+    pub fn artist_motion(&self, id: String, name: String, songs: Vec<Item>) -> Option<String> {
+        let http = innertube::agent(Duration::from_secs(20));
+        let songs: Vec<_> = songs.into_iter().filter(|s| s.video_id.is_some()).map(|s| (s.title, s.album)).collect();
+        match tonearm_core::animated_art::fetch_artist(&http, &id, &name, &songs, false) {
+            Ok(path) => path.map(|p| p.to_string_lossy().into_owned()),
+            Err(message) => {
+                eprintln!("tonearm: artist motion: {message}");
+                None
+            }
+        }
+    }
+
     // ------------------------------------------------- playing, as on desktop
 
     /// A song tapped in a list (an album's tracks, a playlist, search's

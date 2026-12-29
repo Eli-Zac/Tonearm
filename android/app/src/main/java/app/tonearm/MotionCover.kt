@@ -100,12 +100,41 @@ fun MotionCover(path: String, modifier: Modifier = Modifier) {
         tween(450, easing = FastOutSlowInEasing),
         label = "motion",
     )
-    // A texture view, so it clips to the cover's rounded corners and fades.
-    PlayerSurface(
-        player,
-        modifier = modifier.graphicsLayer { this.alpha = alpha },
-        surfaceType = SURFACE_TYPE_TEXTURE_VIEW,
-    )
+    ShapedSurface(player, modifier.graphicsLayer { this.alpha = alpha })
+}
+
+/**
+ * [player]'s picture, always in its own shape: it fills the box and crops
+ * what overflows, or with [fit] sits whole inside it. A surface alone
+ * stretches to the box. A texture view, so it clips to rounded corners and
+ * fades.
+ */
+@Composable
+private fun ShapedSurface(player: Player, modifier: Modifier, fit: Boolean = false) {
+    var aspect by remember(player) { mutableFloatStateOf(aspectOf(player.videoSize) ?: (16f / 9f)) }
+    DisposableEffect(player) {
+        val sized = object : Player.Listener {
+            override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
+                aspectOf(videoSize)?.let { aspect = it }
+            }
+        }
+        player.addListener(sized)
+        onDispose { player.removeListener(sized) }
+    }
+    androidx.compose.foundation.layout.BoxWithConstraints(
+        modifier.clipToBounds(),
+        contentAlignment = androidx.compose.ui.Alignment.Center,
+    ) {
+        val boxAspect = maxWidth / maxHeight
+        val wider = if (fit) aspect > boxAspect else aspect < boxAspect
+        val width = if (wider) maxWidth else maxHeight * aspect
+        val height = if (wider) maxWidth / aspect else maxHeight
+        PlayerSurface(
+            player,
+            modifier = Modifier.requiredSize(width, height),
+            surfaceType = SURFACE_TYPE_TEXTURE_VIEW,
+        )
+    }
 }
 
 /**
@@ -225,33 +254,8 @@ fun VideoCover(
         tween(450, easing = FastOutSlowInEasing),
         label = "video",
     )
-    // The picture keeps the video's own shape in the box it is given: it
-    // fills the box and crops what overflows (the cover), or sits whole
-    // inside it (fullscreen). A surface alone stretches to the box.
-    var aspect by remember(player) { mutableFloatStateOf(aspectOf(player.videoSize) ?: (16f / 9f)) }
-    DisposableEffect(player) {
-        val sized = object : Player.Listener {
-            override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
-                aspectOf(videoSize)?.let { aspect = it }
-            }
-        }
-        player.addListener(sized)
-        onDispose { player.removeListener(sized) }
-    }
-    androidx.compose.foundation.layout.BoxWithConstraints(
-        modifier.clipToBounds().graphicsLayer { this.alpha = alpha },
-        contentAlignment = androidx.compose.ui.Alignment.Center,
-    ) {
-        val boxAspect = maxWidth / maxHeight
-        val wider = if (fit) aspect > boxAspect else aspect < boxAspect
-        val width = if (wider) maxWidth else maxHeight * aspect
-        val height = if (wider) maxWidth / aspect else maxHeight
-        PlayerSurface(
-            player,
-            modifier = Modifier.requiredSize(width, height),
-            surfaceType = SURFACE_TYPE_TEXTURE_VIEW,
-        )
-    }
+    // The cover's box is filled, fullscreen shows all of it.
+    ShapedSurface(player, modifier.graphicsLayer { this.alpha = alpha }, fit)
 }
 
 /** How far ahead of the song a picture opens: about the time it takes to be
