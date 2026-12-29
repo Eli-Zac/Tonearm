@@ -12958,9 +12958,9 @@ component HomeTile inherits ArtRow {
     playable: true;
     play-button: true;
     height: HomeTop.tile-h;
-    // The gap round the art is the card's corner less the art's (12 and 8), so
-    // it is as wide round the corner as along the sides.
-    art-x: 4px;
+    // Between a list row's room round its art and the 4 (12 less 8) that would
+    // be exactly even round the corner.
+    art-x: 6px;
     art-size: HomeTop.tile-h - 2 * self.art-x;
     hovered: (touch.has-hover || root.art-hovered || root.link-hovered) && !Scroll.active;
     background: root.hovered ? #ffffff24 : #ffffff14;

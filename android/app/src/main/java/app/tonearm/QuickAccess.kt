@@ -75,10 +75,10 @@ private const val PER_PAGE = ACROSS * ROWS
 
 /** Between the tiles, both ways. */
 private val gap = 8.dp
-/** The gap round a tile's art: the tile's corner less the art's (12 and 8), so
- *  it is as wide round the corner as along the sides. */
-private val artGap = 4.dp
-private val artSize = 46.dp
+/** The gap round a tile's art, near the 4 (12 less 8) that would be exactly
+ *  even round the corner. */
+private val artGap = 5.dp
+private val artSize = 44.dp
 
 /** A tile's height: taller with a larger text size, its two lines on it. */
 private val tileHeight: Dp
