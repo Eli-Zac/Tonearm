@@ -20,9 +20,11 @@
   component made to stand in for another. A picture is a Bone until it shows,
   and every request for one ends in a picture or a stand-in.
 - Everything on a page lines up on one edge: text, art and filled boxes
-  start exactly on it, and only a hover fill reaches past. On Windows, place
-  page rows from the `Edge` global in ui/app.slint, never with a number of
-  their own; the UI crate's build refuses a row placed by hand.
+  start exactly on it, and only a hover fill reaches past. A row's hover does
+  so at the left only: at the right it ends on the edge, in line with the
+  heading's buttons. On Windows, place page rows from the `Edge` global in
+  ui/app.slint (`row-x`, `row-width`), never with a number of their own; the
+  UI crate's build refuses a row placed by hand.
 - An overlay has two edges: its filled boxes (fields, rows' hovers,
   buttons) start on `Edge.overlay`, and its words and pictures a box's room
   further in, on `Edge.overlay-text`, in line with the words inside the

@@ -1699,6 +1699,13 @@ global Edge {
     out property <length> page: 24px;
     out property <length> card: 10px;
     out property <length> row: 8px;
+    // A page's row with a hover: it starts a row's room before the page's
+    // edge, so its cover or words are on it, and ends on the edge at the
+    // right, in line with the buttons of the heading over it.
+    out property <length> row-x: self.page - self.row;
+    public pure function row-width(page: length) -> length {
+        return page - self.row-x - self.page;
+    }
     // The room inside a filled box (a field, a row's hover) before its
     // words and pictures.
     out property <length> box: 12px;
@@ -7511,7 +7518,7 @@ component StatList inherits VerticalLayout {
         for row[i] in root.rows: StatRow {
             x: -Edge.row;
             y: i * CoverRows.height;
-            width: parent.width + 2 * Edge.row;
+            width: parent.width + Edge.row;
             rank: i + 1;
             item: row;
             playable: root.playable;
@@ -7720,7 +7727,7 @@ component LabList inherits VerticalLayout {
             height: CoverRows.height;
             LabRow {
                 x: -Edge.row;
-                width: parent.width + 2 * Edge.row;
+                width: parent.width + Edge.row;
                 song: { item: Blank.item(i), stage: LabStage.idle };
             }
         }
@@ -7737,7 +7744,7 @@ component LabList inherits VerticalLayout {
             visible: i < root.shown;
             x: -Edge.row;
             y: i * CoverRows.height;
-            width: parent.width + 2 * Edge.row;
+            width: parent.width + Edge.row;
             song: entry;
             working: root.working;
             done: root.done;
@@ -10438,6 +10445,8 @@ component EdgeFades inherits Rectangle {
 // A song grid's sizes, for the grid and the room a page gives it.
 export global SongGrids {
     out property <length> row-h: CoverRows.height;
+    // Between two columns.
+    out property <length> gap: 8px;
     out property <length> height: 4 * self.row-h + 8px;
 }
 
@@ -10454,18 +10463,19 @@ component SongGrid inherits Rectangle {
     callback menu(int);
     callback save(int);
     property <length> row-h: SongGrids.row-h;
-    // Three columns fill the width, and none gets narrower than this.
-    property <length> col-w: max(280px, (root.width - 8px) / 3);
+    // A column and the gap after it: three fill the width, the last one's
+    // rows ending on its edge, and none gets narrower than this.
+    property <length> col-w: max(280px, (root.width + SongGrids.gap) / 3);
     height: SongGrids.height;
     clip: true;
     flick := Scroller {
-        content-width: max(self.width, ceil(root.cards.length / 4) * root.col-w);
+        content-width: max(self.width, ceil(root.cards.length / 4) * root.col-w - SongGrids.gap);
         content-height: self.height;
         animate content-x { duration: 300ms; easing: ease-out; }
         for card[i] in root.cards: cell := ArtRow {
             x: floor(i / 4) * root.col-w;
             y: mod(i, 4) * root.row-h;
-            width: root.col-w - 8px;
+            width: root.col-w - SongGrids.gap;
             item: card;
             song-source: 0;
             playable: true;
@@ -11114,9 +11124,9 @@ component SectionHeader inherits Rectangle {
     callback play-all-clicked;
     height: 56px;
     heading := Heading {
-        x: Edge.row;
+        x: 0;
         y: 19px;
-        width: parent.width - 2 * Edge.row;
+        width: parent.width;
         title: root.title;
         bones: root.bones;
         if root.play-all: PillButton {
@@ -11161,13 +11171,11 @@ component ArtistSide inherits Rectangle {
     width: ArtistColumn.width;
     height: ArtistColumn.height(root.data);
     VerticalLayout {
-        // The headings' words start on the column's edge: a heading keeps
-        // a row's room before them.
         if root.data.songs != "": Rectangle {
             height: 56px;
             SectionHeader {
-                x: -Edge.row;
-                width: parent.width + Edge.row;
+                x: 0;
+                width: parent.width;
                 title: "Your songs";
                 bones: root.data.songs-bones;
             }
@@ -11238,8 +11246,8 @@ component ArtistSide inherits Rectangle {
         if root.data.has-latest: Rectangle {
             height: 56px;
             SectionHeader {
-                x: -Edge.row;
-                width: parent.width + Edge.row;
+                x: 0;
+                width: parent.width;
                 title: "Latest release";
                 bones: root.data.latest.bones;
             }
@@ -16502,8 +16510,8 @@ export component AppWindow inherits Window {
                                 property <length> place: root.row-top(row, self.width);
                                 changed place => { self.tell-scroll(); }
                                 if row.kind == 0: SectionHeader {
-                                    x: Edge.page - Edge.row;
-                                    width: parent.width - 2 * (Edge.page - Edge.row) - parent.column-room;
+                                    x: Edge.page;
+                                    width: parent.width - 2 * Edge.page - parent.column-room;
                                     title: row.title;
                                     bones: row.bones;
                                     more: row.more;
@@ -16512,7 +16520,7 @@ export component AppWindow inherits Window {
                                     play-all-clicked => { root.play-shelf(row.play-from, row.play-count); }
                                 }
                                 if row.kind == 1: SongRow {
-                                    x: Edge.page - Edge.row;
+                                    x: Edge.row-x;
                                     y: 0;
                                     // The list's own songs, in the Compact view.
                                     dense: root.list-dense && (row.style == 1 || row.style == 2);
@@ -16531,7 +16539,7 @@ export component AppWindow inherits Window {
                                     begin => { ro-drag.begin(); }
                                     drop => { ro-drag.drop(); }
                                     loose => { ro-drag.let-go(); }
-                                    width: parent.width - 2 * (Edge.page - Edge.row) - parent.column-room;
+                                    width: Edge.row-width(parent.width) - parent.column-room;
                                     item: row.item;
                                     wide-number: root.chart;
                                     number: row.number;
@@ -16563,18 +16571,18 @@ export component AppWindow inherits Window {
                                     menu => { root.show-menu(0, row.item.id); }
                                 }
                                 if SongDrag.on && row.kind == 1 && row.style == 2 && root.ro-can-lift && !root.ro-open: SongGap {
-                                    x: Edge.page - Edge.row;
+                                    x: Edge.row-x;
                                     y: 0;
-                                    width: parent.width - 2 * (Edge.page - Edge.row) - parent.column-room;
+                                    width: Edge.row-width(parent.width) - parent.column-room;
                                     height: parent.height;
                                     index: row.number - 1;
                                     list: 0;
                                     put(gap) => { SongDrag.into-page(gap); }
                                 }
                                 if row.kind == 21: EpisodeRow {
-                                    x: Edge.page - Edge.row;
+                                    x: Edge.row-x;
                                     y: 0;
-                                    width: parent.width - 2 * (Edge.page - Edge.row);
+                                    width: Edge.row-width(parent.width);
                                     height: parent.height;
                                     item: row.item;
                                     activated => { root.item-activated(row.item.id); }
@@ -16596,9 +16604,9 @@ export component AppWindow inherits Window {
                                     open(b) => { root.open-browse(b); }
                                 }
                                 if row.kind == 10: SongGrid {
-                                    x: Edge.page - Edge.row;
+                                    x: Edge.row-x;
                                     y: 0;
-                                    width: parent.width - 2 * (Edge.page - Edge.row);
+                                    width: Edge.row-width(parent.width);
                                     cards: row.cards;
                                     activated(id) => { root.item-activated(id); }
                                     play(id) => { root.item-play(id); }
@@ -16803,8 +16811,8 @@ export component AppWindow inherits Window {
                                 }
                                 if row.kind == 6: TrackColumns {
                                     wide-number: root.chart;
-                                    x: Edge.page - Edge.row;
-                                    width: parent.width - 2 * (Edge.page - Edge.row);
+                                    x: Edge.row-x;
+                                    width: Edge.row-width(parent.width);
                                     show-art: row.style == 2 && !root.list-dense;
                                     columns: root.columns-of(row.style, 0px);
                                     sort-column: root.sort-column;
@@ -16836,9 +16844,9 @@ export component AppWindow inherits Window {
                                 // A suggestion on its way, as the song row that
                                 // takes its place.
                                 if row.kind == 16: SongRow {
-                                    x: Edge.page - Edge.row;
+                                    x: Edge.row-x;
                                     y: 0;
-                                    width: parent.width - 2 * (Edge.page - Edge.row);
+                                    width: Edge.row-width(parent.width);
                                     item: Blank.item(row.number);
                                     columns: root.columns-of(3, 0px);
                                     addable: true;
@@ -16860,9 +16868,9 @@ export component AppWindow inherits Window {
                                 if row.kind == 3 && row.style != 1: Appear {
                                     appeared => { root.load-more(); }
                                     for i in 2: SongRow {
-                                        x: Edge.page - Edge.row;
+                                        x: Edge.row-x;
                                         y: i * self.height;
-                                        width: parent.width - 2 * (Edge.page - Edge.row);
+                                        width: Edge.row-width(parent.width);
                                         item: Blank.item(i + 1);
                                         number: row.number > 0 ? row.number + i : 0;
                                         wide-number: root.chart;
@@ -16956,9 +16964,9 @@ export component AppWindow inherits Window {
                         Rectangle { background: #ffffff0a; }
                         TrackColumns {
                             wide-number: root.chart;
-                            x: 16px;
+                            x: Edge.row-x;
                             y: 2px;
-                            width: parent.width - 32px;
+                            width: Edge.row-width(parent.width);
                             show-art: page-box.columns == 2 && !root.list-dense;
                             columns: root.columns-of(page-box.columns, 0px);
                             sort-column: root.sort-column;
@@ -17390,7 +17398,7 @@ export component AppWindow inherits Window {
                             for name[i] in root.profile-artists: ArtistRank {
                                 x: -Edge.row;
                                 y: i * 48px;
-                                width: parent.width + 2 * Edge.row;
+                                width: parent.width + Edge.row;
                                 rank: i + 1;
                                 name: name;
                                 clicked => { root.profile-artist-picked(i); }
@@ -20562,7 +20570,8 @@ export component AppWindow inherits Window {
             Heading {
                 x: Edge.panel + Edge.row;
                 y: 0;
-                width: parent.width - self.x - Edge.thumb - Edge.row;
+                // Its buttons end where the rows' hovers do.
+                width: parent.width - self.x - Edge.thumb;
                 title: "Now playing";
                 small: true;
                 if root.party-skip != "": PillButton {
@@ -20608,7 +20617,7 @@ export component AppWindow inherits Window {
                     if root.up-next-at[index] == -1: Heading {
                         x: Edge.row;
                         y: parent.height - self.height - 4px;
-                        width: parent.width - 2 * Edge.row;
+                        width: parent.width - self.x;
                         title: entry.title;
                         small: true;
                         if index == 0 && root.party-clears && root.up-next-at[1] != -2: PillButton {

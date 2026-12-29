@@ -353,6 +353,10 @@ fn check_song_columns(path: &str) {
 /// page's list (`if row.kind == N:`) takes its `x` from the `Edge` global,
 /// and a `width` reaching across the page does too, so everything on a page
 /// lines up on one edge (CLAUDE.md, UI).
+///
+/// A row's hover reaches past that edge at the left only (`Edge.row-x`,
+/// `Edge.row-width`): one reaching past at both ends is refused anywhere, as
+/// the buttons of the heading over it would end short of it.
 fn check_page_edge(path: &str) {
     let text = std::fs::read_to_string(path).expect("ui/app.slint");
     let lines: Vec<&str> = text.lines().collect();
@@ -395,6 +399,11 @@ fn check_page_edge(path: &str) {
             continue;
         }
         i += 1;
+    }
+    for (n, line) in lines.iter().enumerate() {
+        if line.contains("2 * (Edge.page - Edge.row)") || line.contains("parent.width + 2 * Edge.row") {
+            wrong.push(format!("ui/app.slint:{}: {} (ends past the page's edge)", n + 1, line.trim()));
+        }
     }
     println!("cargo:rerun-if-changed={path}");
     assert!(found > 0, "the edge check found no page rows: has the page list moved?");
