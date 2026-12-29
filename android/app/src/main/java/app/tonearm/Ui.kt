@@ -1943,7 +1943,7 @@ private fun artistLinksOpener(channel: String?, onFailed: (String) -> Unit): (()
         if (links.isEmpty()) null
         else ({
             val marks = links.withIndex().associate { (i, link) -> i to siteIcon(link.site) }
-            Choices.open = ChoiceRequest("Links", links.map { it.name }, -1, marks) { i ->
+            Choices.open = ChoiceRequest("Links", links.map { it.name }, null, marks) { i ->
                 val link = links[i]
                 runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(link.url))) }
                     .onFailure { onFailed("Couldn't open ${link.name}") }
@@ -3070,6 +3070,8 @@ fun PageView(
     blank: Blank = Blank.SHELVES,
     /** What stands in while it loads, where `blank` has nothing like it. */
     standIn: (() -> Page)? = null,
+    /** What `top` has already, which the shelves leave out (`Page.under`). */
+    above: Set<String> = emptySet(),
     /** Loads the page again when it goes up, with the one there staying up. */
     round: Int = 0,
     /** The id and params the page was opened with, for its own menu. */
@@ -3105,12 +3107,12 @@ fun PageView(
     val find = remember(key) { PageFind() }
     if (pinned != null) {
         PinnedHeaderPage(pinnedKey(key), list, header = { pinned(shown) }, panel = panel) {
-            PageViewBody(key, load, more, actions, top, topWhileLoading, blank, standIn, round, pageId, pageParams, list, find, { shown = it }) { scrolled = it }
+            PageViewBody(key, load, more, actions, top, topWhileLoading, blank, standIn, above, round, pageId, pageParams, list, find, { shown = it }) { scrolled = it }
         }
         return
     }
     Box(Modifier.fillMaxSize()) {
-        PageViewBody(key, load, more, actions, top, topWhileLoading, blank, standIn, round, pageId, pageParams, list, find, { shown = it }) { scrolled = it }
+        PageViewBody(key, load, more, actions, top, topWhileLoading, blank, standIn, above, round, pageId, pageParams, list, find, { shown = it }) { scrolled = it }
         if (empty != null && shown?.shelves?.all { it.items.isEmpty() } == true) {
             NoResults(empty, "Check the spelling, or try another tab.")
         }
@@ -3174,6 +3176,7 @@ private fun PageViewBody(
     topWhileLoading: Boolean,
     blank: Blank,
     blankPage: (() -> Page)?,
+    above: Set<String>,
     round: Int,
     pageId: String?,
     pageParams: String?,
@@ -3238,7 +3241,7 @@ private fun PageViewBody(
     }
     // More shelves scrolled into: kept with the page.
     LaunchedEffect(key, page) { page?.takeIf { it.shelves.none { s -> s.blank } }?.let { PageCache.update(key, it) } }
-    val shown = page
+    val shown = remember(page, above) { page?.under(above) }
     SideEffect { onPage(shown) }
     // `state`: one scroll for the page, loading or loaded. The skeleton
     // scrolls, and the page comes in where it was scrolled to.

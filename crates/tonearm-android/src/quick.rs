@@ -16,6 +16,8 @@ use crate::Tonearm;
 const MOST: usize = 24;
 /// Tiles on a page.
 const PAGE: usize = 8;
+/// At least this many are picks, not pins, while there is room.
+const LEAST: usize = 4;
 
 /// One tile of Quick access.
 #[derive(uniffi::Record)]
@@ -38,8 +40,8 @@ pub struct QuickFolder {
 #[uniffi::export]
 impl Tonearm {
     /// Quick access on Home: the pins first, in the order they were made,
-    /// then the albums, artists and playlists you opened lately, then the
-    /// songs you played. Empty when there is nothing yet.
+    /// then what you use most lately (`quick_access::picks`). Empty when
+    /// there is nothing yet.
     pub fn quick_access_tiles(&self) -> Vec<QuickTile> {
         let pins = QuickAccess::load();
         // A folder's pins after its first show only inside it.
@@ -72,21 +74,13 @@ impl Tonearm {
                 }
             }
         }
-        // Then YouTube Music's own picks, as its app's Speed dial has them,
-        // and songs played and pages opened here: all of it when signed out
-        // or before home was first read, otherwise only enough to fill the
-        // last page, which YouTube Music's picks alone left part
-        // empty (issue #9).
-        let suggested = quick_access::suggested();
-        let pinned = out.len();
-        let fill = |picked: usize| {
-            let pages = (pinned + picked).div_ceil(PAGE).max(1);
-            if suggested.is_empty() { MOST } else { pages * PAGE - pinned }
-        };
-        let recent = self.taste.lock().unwrap().recent_all(MOST * 3);
-        for pick in quick_access::picks(&pins, &suggested, recent, MOST.saturating_sub(pinned), fill) {
-            out.push(QuickTile { item: pages::item(&pick), pinned: false, folder: None });
-        }
+        // Then the picks: to the end of the pins' last page, or of another
+        // where that has room for only a few.
+        let pages = (out.len() + LEAST).div_ceil(PAGE);
+        let count = (pages * PAGE).min(MOST).saturating_sub(out.len());
+        let skip = pins.items().iter().filter_map(quick_access::name_of).collect();
+        let picks = quick_access::picks(&self.taste.lock().unwrap(), &quick_access::suggested(), count, skip);
+        out.extend(picks.iter().map(|pick| QuickTile { item: pages::item(pick), pinned: false, folder: None }));
         out
     }
 

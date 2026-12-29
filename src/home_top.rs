@@ -274,11 +274,11 @@ impl App {
         RowData { kind: TOP, style: tiles.div_ceil(TILES / 2) as i32, ..RowData::default() }
     }
 
-    /// Fills the shortcuts: Quick access as the Android build fills it,
-    /// without the pins, which are in the side menu.
+    /// Fills the shortcuts, as the Android build fills Quick access after its
+    /// pins. Not with the liked songs, which Shuffle your likes is over them for.
     pub(crate) fn fill_home_tiles(self: &Rc<Self>) {
-        let recent = self.taste.borrow().recent_all(TILES * 6);
-        let picks = quick_access::picks(&self.quick_access.borrow(), &quick_access::suggested(), recent, TILES, |_| TILES);
+        let skip = ["LM", spotify::LIKED].map(str::to_string).into();
+        let picks = quick_access::picks(&self.taste.borrow(), &quick_access::suggested(), TILES, skip);
         let (generation, model) = {
             let mut top = self.home_top.borrow_mut();
             top.generation += 1;
@@ -288,6 +288,12 @@ impl App {
         let tile = |(index, item)| self.mixed_kinds_data(item, index, Target::HomeTile { generation, index });
         let tiles: Vec<ItemData> = picks.iter().enumerate().map(tile).collect();
         model.set_vec(tiles);
+    }
+
+    /// A shelf of Home as it goes under the shortcuts.
+    pub(crate) fn under_shortcuts(&self, shelves: Vec<Shelf>) -> Vec<Shelf> {
+        let above = self.home_top.borrow().tiles.iter().filter_map(quick_access::name_of).collect();
+        shelves.into_iter().filter_map(|shelf| home::under_shortcuts(shelf, &above)).collect()
     }
 
     pub(crate) fn home_tile(&self, index: usize) -> Option<Item> {

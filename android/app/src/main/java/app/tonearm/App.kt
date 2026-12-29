@@ -501,7 +501,7 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
     // What the Party asks, over everything.
     fun askParty(ask: uniffi.tonearm_android.PartyAsk?) {
         ask ?: return
-        Choices.open = ChoiceRequest(ask.title, ask.options, -1) { i ->
+        Choices.open = ChoiceRequest(ask.title, ask.options, null) { i ->
             scope.launch(Dispatchers.IO) { core.partyPicked(i.toUInt()) }
         }
     }
@@ -1620,6 +1620,7 @@ fun HomeScreen(core: Core, actions: Actions, buttons: @Composable RowScope.() ->
         key = chip ?: "home",
         round = if (chip == null) DjFresh.round else 0,
         standIn = if (chip == null) core::blankHome else null,
+        above = if (chip == null) QuickAccess.above else emptySet(),
         underStatusBar = true,
         load = { soFar ->
             homeFailed = false

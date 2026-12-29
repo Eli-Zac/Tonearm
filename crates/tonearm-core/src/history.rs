@@ -17,6 +17,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Days for a score to fall to half.
 const HALF_LIFE_DAYS: f64 = 21.0;
+/// And for how much a page is used lately, which moves on within days.
+const LATELY_HALF_LIFE_DAYS: f64 = 3.0;
+/// What a song played from a page adds to it: five are an opening of it.
+const PLAYED_FROM: f64 = 0.1;
 /// Entries kept. The weakest go first.
 const LIMIT: usize = 1500;
 const FILE: &str = "history";
@@ -31,8 +35,12 @@ fn now() -> u64 {
 
 /// A score as it stands at `now`, after decay since `at`.
 fn decayed(score: f64, at: u64, now: u64) -> f64 {
+    faded(score, at, now, HALF_LIFE_DAYS)
+}
+
+fn faded(score: f64, at: u64, now: u64, half_life: f64) -> f64 {
     let days = now.saturating_sub(at) as f64 / 86_400.0;
-    score * 0.5f64.powf(days / HALF_LIFE_DAYS)
+    score * 0.5f64.powf(days / half_life)
 }
 
 /// Adds `weight` from `when`, which may be before the score's own time.
@@ -89,10 +97,21 @@ fn is_prompt(key: &str) -> bool {
 struct Entry {
     item: Item,
     score: f64,
+    /// As `score`, fading in days (`History::lately`).
+    lately: f64,
     at: u64,
     /// The name, cover and song count came from the page itself this run
     /// (`freshen`): a card recorded after keeps them, as it may be older.
     from_page: bool,
+}
+
+impl Entry {
+    /// Adds `weight` from `when`, which may be before it was last used.
+    fn used(&mut self, weight: f64, when: u64) {
+        let latest = when.max(self.at);
+        self.lately = faded(self.lately, self.at, latest, LATELY_HALF_LIFE_DAYS) + faded(weight, when, latest, LATELY_HALF_LIFE_DAYS);
+        bump(&mut self.score, &mut self.at, weight, when);
+    }
 }
 
 /// In the account's settings, `opened/<device id>` holds the pages a device
@@ -218,7 +237,9 @@ impl History {
             if let Some(key) = key_of(&item) {
                 let score = e["score"].as_f64().unwrap_or(0.0);
                 let at = e["at"].as_u64().unwrap_or(0);
-                history.entries.insert(key, Entry { item, score, at, from_page: false });
+                // Kept from before it was counted: as if used once.
+                let lately = e["lately"].as_f64().unwrap_or(score.min(1.0));
+                history.entries.insert(key, Entry { item, score, lately, at, from_page: false });
             }
         }
         if let Some(map) = v["artists"].as_object() {
@@ -239,6 +260,7 @@ impl History {
             .map(|e| {
                 let mut v = e.item.to_json();
                 v["score"] = json!(e.score);
+                v["lately"] = json!(e.lately);
                 v["at"] = json!(e.at);
                 v
             })
@@ -277,6 +299,14 @@ impl History {
         self.prune(now());
     }
 
+    /// A song was played from the page `key` (`PlayingFrom::key`), which
+    /// counts for the page too.
+    pub fn played_from(&mut self, key: &str) {
+        if let Some(page) = self.entries.get_mut(key).filter(|e| e.item.video_id.is_none()) {
+            page.used(PLAYED_FROM, now());
+        }
+    }
+
     /// Takes in what the account's other devices played and opened.
     pub fn take_in(&mut self, news: Elsewhere) {
         if let Some(cleared) = news.cleared {
@@ -301,11 +331,12 @@ impl History {
         let entry = self.entries.entry(key).or_insert_with(|| Entry {
             item: item.clone(),
             score: 0.0,
+            lately: 0.0,
             at: now,
             from_page: false,
         });
         let latest = now >= entry.at;
-        bump(&mut entry.score, &mut entry.at, weight, now);
+        entry.used(weight, now);
         let artist = fold(&artist_of(item));
         // Who made a playlist isn't an artist listened to.
         if !artist.is_empty() && item.kind != Kind::Playlist {
@@ -405,6 +436,20 @@ impl History {
             .collect();
         entries.sort_by(|a, b| b.at.cmp(&a.at));
         entries.into_iter().take(limit).map(|e| with_cover(e.item.clone())).collect()
+    }
+
+    /// The playlists, albums, artists and mixes used most these last days,
+    /// most first. Never of all time, which would hardly change.
+    pub fn lately(&self) -> Vec<Item> {
+        let now = now();
+        let mut pages: Vec<(&Entry, f64)> = self
+            .entries
+            .values()
+            .filter(|e| e.item.video_id.is_none() && e.item.browse_id.is_some())
+            .map(|e| (e, faded(e.lately, e.at, now, LATELY_HALF_LIFE_DAYS)))
+            .collect();
+        pages.sort_by(|a, b| b.1.total_cmp(&a.1).then(b.0.at.cmp(&a.0.at)));
+        pages.into_iter().map(|(e, _)| with_cover(crate::item_line::kept(&e.item))).collect()
     }
 
     /// The pages opened last, as another device takes them. Not those only
@@ -704,6 +749,25 @@ mod tests {
             video_id: Some(id.into()),
             ..Item::default()
         }
+    }
+
+    #[test]
+    fn lately_moves_on_from_an_old_favourite() {
+        let page = |id: &str| Item { kind: Kind::Playlist, title: id.into(), browse_id: Some(id.into()), ..Item::default() };
+        let names = |h: &History| h.lately().into_iter().map(|i| i.title).collect::<Vec<_>>();
+        let day = 86_400;
+        let mut history = History::default();
+        // Opened daily for months, until two weeks ago.
+        (14..100).rev().for_each(|ago| history.add(&page("VLold"), 0.5, now() - ago * day));
+        history.add(&page("VLnew"), 0.5, now() - day);
+        assert_eq!(names(&history), ["VLnew", "VLold"]);
+        assert!(history.entries["VLold"].score > history.entries["VLnew"].score);
+        // Listening to one counts, not only opening it.
+        history.add(&page("VLplayed"), 0.5, now() - day);
+        (0..10).for_each(|_| history.played_from("VLplayed"));
+        assert_eq!(names(&history), ["VLplayed", "VLnew", "VLold"]);
+        history.played_from("VLunknown");
+        assert_eq!(history.entries.len(), 3);
     }
 
     #[test]

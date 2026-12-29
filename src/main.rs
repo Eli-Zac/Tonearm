@@ -2301,7 +2301,10 @@ impl App {
         };
         let mut home_behind = false;
         if let Some(key) = &home_key {
-            if let Some((page, fresh)) = home_page_kept(key) {
+            if let Some((mut page, fresh)) = home_page_kept(key) {
+                if key.is_empty() {
+                    page.shelves = self.under_shortcuts(page.shelves);
+                }
                 self.page.borrow_mut().sections.clear();
                 let card = page.shelves.iter().any(|s| s.items.iter().any(is_dj_making));
                 self.show(generation, Ok(page));
@@ -9152,6 +9155,7 @@ impl App {
                         player.queue.current().cloned()
                     };
                     if let Some(item) = item.clone() {
+                        self.taste.borrow_mut().played_from(&self.playing_from.borrow().key);
                         self.remember(&item, 0.75);
                         let play = play.clone();
                         self.disk.run(move || tonearm_core::listening::counted(&play, &item));

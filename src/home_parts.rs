@@ -72,10 +72,7 @@ impl App {
         }
         let settled = state.builder.take(part, &mut self.taste.borrow_mut());
         if state.builder.done() {
-            let page = state.builder.page().map(|mut page| {
-                page.shelves.retain(|s| !home::in_quick_access(&s.title));
-                page
-            });
+            let page = state.builder.page();
             // While Tonearm Mixes makes today's mixes Home isn't kept: it is
             // fetched again once they're made.
             if let Some(page) = page.ok().filter(|p| !p.shelves.iter().any(|s| s.items.iter().any(is_dj_making_now))) {
@@ -118,11 +115,12 @@ impl App {
                 self.fill_home_tiles();
                 self.page.borrow().rows.set_row_data(0, self.home_top_row());
             }
+            let shelf = self.under_shortcuts(shelf.into_iter().collect()).pop();
             self.fill_section(section, shelf);
         }
         if let Some(rest) = rest {
             self.ui.set_loading(false);
-            self.home_rest(rest);
+            self.home_rest(Page { shelves: self.under_shortcuts(rest.shelves), ..rest });
         }
         self.tally_rows();
     }

@@ -38,6 +38,8 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import uniffi.tonearm_android.Item
+import uniffi.tonearm_android.Page
 import uniffi.tonearm_android.QuickFolder
 import uniffi.tonearm_android.QuickTile
 import uniffi.tonearm_android.Tonearm as Core
@@ -59,7 +61,12 @@ object QuickAccess {
     /** The tiles last shown, so Home coming back on screen draws them at
      *  once instead of nothing until they are read again, which made what
      *  is under them jump. Main thread only. */
-    var shown: List<QuickTile> = emptyList()
+    var shown by mutableStateOf<List<QuickTile>>(emptyList())
+    /** What the tiles open (`shortcutName`), which Home's shelves under them
+     *  leave out, so nothing is on it twice. */
+    val above by androidx.compose.runtime.derivedStateOf {
+        shown.flatMap { listOf(it.item) + it.folder?.items.orEmpty() }.mapNotNull { it.shortcutName() }.toSet()
+    }
     /** The changes `shown` was read after (`version`, `Prefs.version`):
      *  scrolled away and back with nothing changed, it isn't read again,
      *  so the tiles don't reshuffle under you. Main thread only. */
@@ -67,6 +74,19 @@ object QuickAccess {
     /** The page of tiles last swiped to. Main thread only. */
     var page = 0
 }
+
+/** As the core's `quick_access::name_of`. */
+fun Item.shortcutName(): String? =
+    videoId ?: (browseId ?: playlistId)?.removePrefix("VL")?.removePrefix("MPLA")
+
+/** The page under the shortcuts that open `above`, as the core's
+ *  `home::under_shortcuts`. */
+fun Page.under(above: Set<String>): Page =
+    if (above.isEmpty()) this
+    else copy(shelves = shelves.mapNotNull { shelf ->
+        if (shelf.blank) shelf
+        else shelf.copy(items = shelf.items.filter { it.shortcutName() !in above }).takeIf { it.items.isNotEmpty() }
+    })
 
 /** Tiles on a page: four rows of two. */
 private const val ACROSS = 2
@@ -86,9 +106,8 @@ private val tileHeight: Dp
 
 /**
  * Quick access at the top of Home: the pins the desktop's side menu
- * lists, then YouTube Music's own picks for its Speed dial (its home's
- * "Listen again", which Home no longer shows as a shelf), as the desktop's
- * shortcuts there (`ShortcutTile`), two by four and swiped page to page. A tap opens or plays, a long press
+ * lists, then what you use most lately (the core's `picks`), as the
+ * desktop's shortcuts there (`ShortcutTile`), two by four and swiped page to page. A tap opens or plays, a long press
  * gives the menu; a pinned tile held and moved is dragged instead
  * (`TileDrag`).
  */
@@ -485,7 +504,7 @@ private fun Modifier.tileDrag(
 /** A folder held down: Rename (in its panel) or Delete folder, whose pins
  *  stay in Quick access. */
 private fun folderMenu(core: Core, folder: QuickFolder, rename: () -> Unit) {
-    Choices.open = ChoiceRequest(folder.name, listOf("Rename folder", "Delete folder"), -1) { picked ->
+    Choices.open = ChoiceRequest(folder.name, listOf("Rename folder", "Delete folder"), null) { picked ->
         if (picked == 0) {
             rename()
         } else {

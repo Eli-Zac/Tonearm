@@ -11,6 +11,8 @@ use std::sync::{Mutex, OnceLock};
 
 /// How many cards each of our own shelves shows.
 const SHELF: usize = 12;
+/// Jump back in has as many more as the shortcuts at the top can take out.
+const JUMP: usize = SHELF + 8;
 
 /// A piece of what Home is built from, sent as soon as it is here.
 pub enum Part {
@@ -37,7 +39,7 @@ pub struct Parts(Vec<Part>);
 /// Albums for Jump back in that were kept as an artist's page used to list
 /// them, by their year alone: their own pages, which say whose they are.
 fn unnamed(client: &Client) -> Vec<(String, Header)> {
-    let ids: Vec<String> = History::load().recent(false, SHELF).into_iter().filter(nameless).filter_map(|i| i.browse_id).collect();
+    let ids: Vec<String> = History::load().recent(false, JUMP).into_iter().filter(nameless).filter_map(|i| i.browse_id).collect();
     std::thread::scope(|scope| {
         let pages: Vec<_> = ids.into_iter().map(|id| scope.spawn(move || Some((client.browse(&id, None).ok()?.header?, id)))).collect();
         pages.into_iter().filter_map(|page| page.join().ok().flatten()).map(|(header, id)| (id, header)).collect()
@@ -207,7 +209,7 @@ fn find(page: &Page, title: &str) -> Option<usize> {
 
 /// A mix YouTube Music made for the listener, such as "My Mix 1",
 /// "Replay Mix" or "Discover Mix".
-fn is_mix(item: &Item) -> bool {
+pub(crate) fn is_mix(item: &Item) -> bool {
     item.video_id.is_none()
         && item
             .title
@@ -246,10 +248,19 @@ fn shelf(title: &str, items: Vec<Item>) -> Option<Shelf> {
     })
 }
 
-/// Whether this shelf fills Quick access at Home's top (`quick_access::picks`)
-/// and so has no row of its own there, as YouTube Music's app has it.
+/// Whether this shelf helps fill Quick access at Home's top
+/// (`quick_access::picks`) and so has no row of its own there.
 pub fn in_quick_access(shelf: &str) -> bool {
     shelf.eq_ignore_ascii_case(LISTEN_AGAIN)
+}
+
+/// A shelf of Home under the shortcuts at its top, which are named in
+/// `above` (`quick_access::name_of`): without those, so nothing is on the
+/// page twice. None when that leaves nothing. Left out as the shelf is shown,
+/// not as Home is put together: a Home kept from before can have others above.
+pub fn under_shortcuts(mut shelf: Shelf, above: &HashSet<String>) -> Option<Shelf> {
+    shelf.items.retain(|item| crate::quick_access::name_of(item).is_none_or(|name| !above.contains(&name)));
+    (!in_quick_access(&shelf.title) && !shelf.items.is_empty()).then_some(shelf)
 }
 
 /// Home's own sections, in the order the page has them; YouTube Music's other
@@ -441,29 +452,16 @@ impl Builder {
                 }
                 found
             }
-            // YouTube Music's "Listen again" stays whole, as it is on its
-            // mood pages: the mixes in it stay where it put them.
+            // Kept for Quick access. YouTube Music's mood pages show it whole.
             Section::ListenAgain => {
                 let found = self.from_home(LISTEN_AGAIN)?.map(|s| Shelf { title: LISTEN_AGAIN.into(), ..s });
-                // The same picks fill the phone's Quick access after its
-                // pins, as YouTube Music's app fills its Speed dial.
                 if let Some(shelf) = &found {
                     crate::quick_access::set_suggested(&shelf.items);
                 }
                 found
             }
-            // What you opened here last, less what Listen again shows.
-            Section::JumpBackIn => {
-                let again = self.from_home(LISTEN_AGAIN).filter(|_| self.unnamed)?;
-                let shown: HashSet<String> = again.iter().flat_map(|s| &s.items).filter_map(history::key_of).collect();
-                let mut jump = Vec::new();
-                for item in taste.recent(false, SHELF) {
-                    if history::key_of(&item).is_none_or(|key| !shown.contains(&key)) {
-                        add(&mut jump, item);
-                    }
-                }
-                shelf("Jump back in", jump)
-            }
+            // What you opened here last.
+            Section::JumpBackIn => self.unnamed.then(|| shelf("Jump back in", taste.recent(false, JUMP)))?,
             // Every mix, pulled out of whichever shelf it was in.
             Section::MadeForYou => {
                 let home = self.home.as_ref().filter(|_| self.whole)?.as_ref().ok()?;
@@ -544,7 +542,7 @@ mod tests {
         assert_eq!(home.take(Part::Releases(None), &mut taste), []);
         assert_eq!(home.take(Part::Followed(Vec::new()), &mut taste), [Section::NewReleases]);
         let first = Page { shelves: vec![of("Song mixes", vec![song("b")]), of("Quick picks", vec![song("c"), mix("1")])], ..Page::default() };
-        // Listen again could still come, and Jump back in leaves out what it has.
+        // Listen again could still come.
         assert_eq!(home.take(Part::Home(Ok(first.clone()), false), &mut taste), [Section::SongMixes]);
         assert!(home.rest().is_none());
         let mut all = first;
@@ -562,6 +560,16 @@ mod tests {
         let page = home.page().unwrap();
         assert_eq!(titles(&page), ["Song mixes", "Your daily discover", "Made for you", "Recently played", "Quick picks"]);
         assert_eq!(page.shelves[4].items, [song("c")]);
+    }
+
+    #[test]
+    fn nothing_is_on_home_twice() {
+        let above = HashSet::from(["PL1".to_string(), "UC1".to_string()]);
+        let page = |id: &str| Item { title: id.into(), browse_id: Some(id.into()), ..Item::default() };
+        let jump = under_shortcuts(of("Jump back in", vec![page("VLPL1"), page("MPLAUC1"), page("UC2")]), &above).unwrap();
+        assert_eq!(jump.items, [page("UC2")]);
+        assert!(under_shortcuts(of("Made for you", vec![page("VLPL1")]), &above).is_none());
+        assert!(under_shortcuts(of("Listen again", vec![page("UC2")]), &above).is_none());
     }
 
     #[test]

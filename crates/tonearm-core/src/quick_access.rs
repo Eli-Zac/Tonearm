@@ -10,6 +10,7 @@
 //! syncs with the pin and a folder is simply every pin with that name. A
 //! folder stands in the list where its first pin is.
 
+use std::collections::HashSet;
 use crate::innertube::model::{Header, Item, Kind, PageKind};
 use crate::store::Reading;
 use serde_json::Value;
@@ -271,29 +272,46 @@ pub(crate) fn forget_suggested() {
     }
 }
 
-/// What fills Quick access after its pins: YouTube Music's picks, in its
-/// order, then the songs played and pages opened here (`recent`, newest
-/// first) until there are `fill` in all, given how many picks went in. At
-/// most `most`, and nothing pinned, in a folder or not.
-pub fn picks(
-    pins: &QuickAccess,
-    suggested: &[Item],
-    recent: Vec<Item>,
-    most: usize,
-    fill: impl Fn(usize) -> usize,
-) -> Vec<Item> {
-    use crate::history::key_of;
-    let mut seen: std::collections::HashSet<String> = pins.items.iter().filter_map(key_of).collect();
-    let mut fresh = |item: &Item| key_of(item).is_some_and(|key| seen.insert(key));
-    let mut out: Vec<Item> = suggested.iter().filter(|i| fresh(i)).take(most).cloned().collect();
-    let fill = fill(out.len()).min(most);
-    for item in recent {
-        if out.len() >= fill {
+/// What names a shortcut or a card: an artist and a playlist have an id with
+/// and without a prefix.
+pub fn name_of(item: &Item) -> Option<String> {
+    let key = crate::history::key_of(item)?;
+    if item.video_id.is_some() {
+        return Some(key);
+    }
+    Some(["VL", "MPLA"].iter().find_map(|with| key.strip_prefix(with)).unwrap_or(&key).to_string())
+}
+
+/// At most this many of the picks are artists, so one kind can't take over.
+const MOST_ARTISTS: usize = 3;
+/// And mixes made for the listener.
+const MOST_MIXES: usize = 1;
+
+/// The shortcuts at Home's top, after any pins: `count` of them, none in
+/// `skip` (as `name_of` has them). They are the pages used most lately,
+/// then YouTube Music's picks (`suggested`) where there are few of those,
+/// each something to stay with a while. Songs only fill what is left.
+/// Tonearm Mixes have a row of their own right under them.
+pub fn picks(taste: &crate::history::History, suggested: &[Item], count: usize, mut skip: HashSet<String>) -> Vec<Item> {
+    let (songs, pages): (Vec<&Item>, Vec<&Item>) = suggested.iter().partition(|item| item.video_id.is_some());
+    let pages = taste.lately().into_iter().chain(pages.into_iter().cloned());
+    let played = taste.recent(true, count + skip.len()).into_iter().map(|song| crate::item_line::kept(&song));
+    let songs = played.chain(songs.into_iter().cloned());
+    let (mut artists, mut mixes) = (0, 0);
+    let mut out: Vec<Item> = Vec::new();
+    for item in pages.chain(songs) {
+        if out.len() >= count {
             break;
         }
-        if can_pin(&item) && fresh(&item) {
-            out.push(item);
+        let (artist, mix) = (item.kind == Kind::Artist, crate::home::is_mix(&item));
+        let full = (artist && artists >= MOST_ARTISTS) || (mix && mixes >= MOST_MIXES);
+        let own_row = item.browse_id.as_deref().is_some_and(crate::dj::is_dj);
+        if full || own_row || !can_pin(&item) || !name_of(&item).is_some_and(|name| skip.insert(name)) {
+            continue;
         }
+        artists += usize::from(artist);
+        mixes += usize::from(mix);
+        out.push(item);
     }
     out
 }
@@ -603,19 +621,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn picks_fill_up_with_what_was_played_and_leave_pins_out() {
+    fn picks_are_pages_used_lately_and_songs_only_fill_up() {
         let song = |id: &str| Item { title: id.into(), video_id: Some(id.into()), ..Item::default() };
+        let page = |kind: Kind, id: &str| Item { kind, title: id.into(), browse_id: Some(id.into()), ..Item::default() };
         let names = |list: Vec<Item>| list.into_iter().map(|i| i.title).collect::<Vec<_>>();
-        let mut pins = QuickAccess::default();
-        pins.toggle(&song("pinned"));
-        pins.place(&song("in a folder"), Some("Gym"));
-        let suggested = [song("a"), song("pinned"), song("b")];
-        let recent = || vec![song("b"), song("in a folder"), song("c"), song("d")];
-        assert_eq!(names(picks(&pins, &suggested, recent(), 8, |_| 3)), ["a", "b", "c"]);
-        assert_eq!(names(picks(&pins, &suggested, recent(), 8, |_| 8)), ["a", "b", "c", "d"]);
-        assert_eq!(names(picks(&pins, &suggested, recent(), 1, |_| 8)), ["a"]);
-        // Enough picks already: nothing played goes in.
-        assert_eq!(names(picks(&pins, &suggested, recent(), 8, |had| had)), ["a", "b"]);
+        let mut taste = crate::history::History::default();
+        // The most used first.
+        let used = [
+            page(Kind::Artist, "UC1"), page(Kind::Artist, "UC2"), page(Kind::Artist, "UC3"), page(Kind::Artist, "UC4"),
+            page(Kind::Playlist, "Replay Mix"), page(Kind::Playlist, "My Mix 1"), page(Kind::Playlist, "tonearm:dj:01"), page(Kind::Playlist, "VLpinned"),
+        ];
+        used.iter().enumerate().for_each(|(n, item)| taste.record(item, 10.0 - n as f64));
+        taste.record(&song("played"), 1.0);
+        let suggested = [song("suggested"), page(Kind::Artist, "MPLAUC1"), page(Kind::Album, "MPREb1")];
+        let skip = || HashSet::from(["pinned".to_string()]);
+        // Three artists, one mix, no Tonearm mix, nothing pinned or twice.
+        assert_eq!(names(picks(&taste, &suggested, 8, skip())), ["UC1", "UC2", "UC3", "Replay Mix", "MPREb1", "played", "suggested"]);
+        assert_eq!(names(picks(&taste, &suggested, 4, skip())), ["UC1", "UC2", "UC3", "Replay Mix"]);
+        // A new account has only YouTube Music's picks.
+        assert_eq!(names(picks(&Default::default(), &suggested, 8, skip())), ["MPLAUC1", "MPREb1", "suggested"]);
     }
 
     #[test]

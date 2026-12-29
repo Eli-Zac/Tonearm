@@ -623,6 +623,9 @@ impl Tonearm {
                 Moment::Counted(play) => {
                     let song = self.current_song();
                     if let Some(song) = &song {
+                        if let Some(from) = self.own_playing_from() {
+                            self.taste.lock().unwrap().played_from(&from.key);
+                        }
                         self.remember(song, 0.75);
                         let (play, item) = (play.clone(), song_item(song));
                         std::thread::spawn(move || tonearm_core::listening::counted(&play, &item));
