@@ -27,7 +27,6 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -1570,7 +1569,7 @@ fun HomeScreen(core: Core, actions: Actions, buttons: @Composable RowScope.() ->
     val chipsScroll = rememberLazyListState()
     // One scroll for Home and its moods, so a chip picked stays under the
     // finger while the page under it changes.
-    val list = remember { PageCache.get(chip ?: "home").let { LazyListState(it?.index ?: 0, it?.offset ?: 0) } }
+    val list = rememberPageScroll(chip ?: "home")
     HomeSkyClock(core)
     // Tonearm Mixes making today's mixes: Home shows its card, and once they
     // are made its row alone is fetched and fades in where the card was.
@@ -1854,7 +1853,7 @@ fun SearchScreen(core: Core, actions: Actions, onSearched: (String?) -> Unit = {
     val results = !listing && words != null && query.isNotBlank()
     val tab = searchTab
     val resultsKey = "search:$words:$tab"
-    val resultsList = remember(resultsKey) { LazyListState() }
+    val resultsList = rememberPageScroll(resultsKey, resultsKey)
     val moodsList = rememberLazyListState()
     val suggestList = rememberLazyListState()
     // The box, and the tabs over results, stay put; the results fade out

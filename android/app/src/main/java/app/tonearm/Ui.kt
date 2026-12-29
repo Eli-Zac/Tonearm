@@ -69,6 +69,8 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.animation.core.Animatable
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.flow.first
 import kotlin.math.roundToInt
@@ -2994,15 +2996,14 @@ object PlaylistAdds {
     }
 }
 
-/** Pages loaded lately, by `PageView`'s key, with where each was scrolled
- *  to. A page kept for under ten minutes shows as it was; an older one
+/** Pages loaded lately, by `PageView`'s key. A page kept for under ten minutes shows as it was; an older one
  *  shows at once too while a newer one loads over it. Read and written on
  *  the main thread only. */
 object PageCache {
     private const val FRESH_MS = 10 * 60_000L
     private const val MOST = 30
 
-    class Entry(val page: Page, val at: Long, val index: Int = 0, val offset: Int = 0) {
+    class Entry(val page: Page, val at: Long) {
         fun fresh() = System.currentTimeMillis() - at < FRESH_MS
     }
 
@@ -3012,7 +3013,7 @@ object PageCache {
 
     fun get(key: Any): Entry? = entries[key]
 
-    /** Just loaded: kept as new, at the top. */
+    /** Just loaded: kept as new. */
     fun loaded(key: Any, page: Page) {
         // Opened offline, it may be only what is downloaded: loaded again
         // the next time.
@@ -3022,12 +3023,7 @@ object PageCache {
     /** The same page grown by more shelves: as old as it was. */
     fun update(key: Any, page: Page) {
         val old = entries[key] ?: return
-        if (old.page !== page) entries[key] = Entry(page, old.at, old.index, old.offset)
-    }
-
-    fun scrolled(key: Any, index: Int, offset: Int) {
-        val old = entries[key] ?: return
-        entries[key] = Entry(old.page, old.at, index, offset)
+        if (old.page !== page) entries[key] = Entry(page, old.at)
     }
 
     /** Every page, so the app reopens as if started anew (`Reopen`). */
@@ -3104,7 +3100,7 @@ fun PageView(
     // One scroll for the page, loading or loaded, made here so a pinned
     // header knows where the page is from its first frame: coming back to a
     // tab scrolled down, it was clear for a frame over the page.
-    val list = listState ?: remember(key) { PageCache.get(key).let { LazyListState(it?.index ?: 0, it?.offset ?: 0) } }
+    val list = listState ?: rememberPageScroll(key, key)
     // The list's search, drawn over the whole page, its back button too.
     val find = remember(key) { PageFind() }
     if (pinned != null) {
@@ -3126,6 +3122,20 @@ fun PageView(
         if (find.open && songs != null) FindScreen(songs, find.hint, actions, find.rows) { find.open = false }
     }
 }
+
+/** Where a page is scrolled to. It goes with this visit to it, as all it
+ *  saves does (`App`'s `kept`): Back or its tab finds it as it was left, and
+ *  opened anew it starts at its top, as does one that has to load again.
+ *  A change of [inputs] starts it at the top too. */
+@Composable
+fun rememberPageScroll(key: Any, vararg inputs: Any?): LazyListState =
+    rememberSaveable(
+        *inputs,
+        saver = listSaver<LazyListState, Int>(
+            save = { listOf(it.firstVisibleItemIndex, it.firstVisibleItemScrollOffset) },
+            restore = { if (PageCache.get(key) == null) LazyListState() else LazyListState(it[0], it[1]) },
+        ),
+    ) { LazyListState() }
 
 /** A list page's search screen (`FindScreen`): whether it is open, and
  *  what it searches, kept up to date by the page as it changes. */
@@ -3291,10 +3301,6 @@ private fun PageViewBody(
             }
         }
         else -> {
-            // Where it was scrolled to, for coming back to it.
-            DisposableEffect(key) {
-                onDispose { PageCache.scrolled(key, state.firstVisibleItemIndex, state.firstVisibleItemScrollOffset) }
-            }
             val header = shown.header
             val playlistId = header?.playlistId
             // A playlist or album's songs can be sorted and searched, as on
