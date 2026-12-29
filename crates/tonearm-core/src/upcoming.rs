@@ -617,6 +617,7 @@ pub fn browse(client: &Client, id: &str, params: Option<&str>) -> Result<Page, S
     if params.is_none() {
         add_to_artist(&mut page, id);
         add_channel_videos(client, &mut page, id);
+        crate::liked_by::prefer_liked(client, &mut page, id);
     }
     Ok(page)
 }

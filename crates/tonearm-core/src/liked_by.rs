@@ -3,9 +3,11 @@
 //! the page it opens, in both apps. Spotify's likes play as the YouTube Music
 //! songs Spotify syncing matched them to (`spotify::known`, `spotify::find`).
 
-use crate::innertube::model::{Header, Item, Page, PageKind, Shelf};
+use crate::innertube::model::{artist_page, Header, Item, Kind, Page, PageKind, Shelf};
 use crate::innertube::{known_picture, Client};
 use crate::spotify::{self, Track};
+use crate::youtube_songs::{aside, wait, EXTRAS};
+use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -214,6 +216,73 @@ fn find_missing(client: &Client, youtube: &[Item], liked_on_spotify: &[Track], n
     !missing.is_empty()
 }
 
+/// The artists related to a page's, by channel, that share its artist's name:
+/// asked for once each.
+static NAMESAKES: LazyLock<Mutex<HashMap<String, Vec<Item>>>> = LazyLock::new(Mutex::default);
+
+fn namesakes() -> MutexGuard<'static, HashMap<String, Vec<Item>>> {
+    NAMESAKES.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// YouTube Music can mix up two artists of one name, and list the wrong one
+/// under "Fans might also like". Where the listener likes songs by another
+/// artist of a card's name, and the card's own page lists that artist too,
+/// theirs is shown instead. Asks for that page, waiting briefly, only when a
+/// liked artist shares a card's name.
+pub(crate) fn prefer_liked(client: &Client, page: &mut Page, page_id: &str) {
+    if !client.signed_in() || !page_id.starts_with("UC") {
+        return;
+    }
+    let Some(liked) = kept().liked.clone() else { return };
+    let found = liked.spotify.iter().filter_map(|track| spotify::known(track).flatten());
+    let liked: Vec<(String, String)> = liked.youtube.iter().cloned().chain(found).flat_map(|song| song.artists).filter_map(|(name, id)| Some((name, id?))).collect();
+    let by = Instant::now() + EXTRAS;
+    swap_namesakes(page, page_id, &liked, |card, name| {
+        if let Some(known) = namesakes().get(card) {
+            return known.clone();
+        }
+        let (client, card, name) = (client.clone(), card.to_string(), name.to_string());
+        let asked = aside(move || {
+            let page = client.browse(&card, None).ok()?;
+            let same: Vec<Item> = related(&page).filter(|item| same_name(&item.title, &name)).cloned().collect();
+            namesakes().insert(card, same.clone());
+            Some(same)
+        });
+        wait(&asked, by).flatten().unwrap_or_default()
+    });
+}
+
+fn is_related(shelf: &Shelf) -> bool {
+    shelf.title.eq_ignore_ascii_case("Fans might also like")
+}
+
+fn related(page: &Page) -> impl Iterator<Item = &Item> {
+    page.shelves.iter().filter(|shelf| is_related(shelf)).flat_map(|shelf| &shelf.items).filter(|item| item.kind == Kind::Artist)
+}
+
+fn channel_of(card: &Item) -> Option<String> {
+    card.browse_id.as_deref().map(artist_page)
+}
+
+/// `liked` are the names and channels of the liked songs' artists;
+/// `namesakes` gives the artists of a card's name that its page lists.
+fn swap_namesakes(page: &mut Page, page_id: &str, liked: &[(String, String)], namesakes: impl Fn(&str, &str) -> Vec<Item>) {
+    let mut shown: Vec<String> = related(page).filter_map(channel_of).chain([page_id.to_string()]).collect();
+    for card in page.shelves.iter_mut().filter(|shelf| is_related(shelf)).flat_map(|shelf| &mut shelf.items).filter(|item| item.kind == Kind::Artist) {
+        let Some(channel) = channel_of(card) else { continue };
+        let theirs: Vec<&str> = liked.iter().filter(|(name, _)| same_name(name, &card.title)).map(|(_, id)| id.as_str()).collect();
+        // Liked themselves, or the other is on this page already.
+        if theirs.is_empty() || theirs.iter().any(|id| *id == channel || shown.iter().any(|s| s == id)) {
+            continue;
+        }
+        let other = namesakes(&channel, &card.title).into_iter().find(|item| channel_of(item).is_some_and(|id| theirs.contains(&id.as_str())));
+        if let Some(other) = other {
+            shown.extend(channel_of(&other));
+            *card = other;
+        }
+    }
+}
+
 /// By their channel, as two artists can share a name, and by name only where
 /// a channel isn't known.
 fn by_artist(item: &Item, name: &str, channel: Option<&str>) -> bool {
@@ -285,6 +354,43 @@ mod tests {
         // The name alone, where either channel isn't known.
         assert!(by_artist(&by(None), "shelly", Some("UC-other")));
         assert!(by_artist(&by(Some("UC-band")), "Shelly", None));
+    }
+
+    #[test]
+    fn a_liked_namesake_takes_the_cards_place() {
+        let card = |name: &str, id: &str| Item { kind: Kind::Artist, title: name.into(), browse_id: Some(id.into()), ..Item::default() };
+        let after = |page_id: &str, cards: &[Item], liked: &[&str], lists: &[Item]| {
+            let mut page = Page { shelves: vec![Shelf { title: "Fans might also like".into(), items: cards.to_vec(), ..Shelf::default() }], ..Page::default() };
+            let liked: Vec<(String, String)> = liked.iter().map(|id| ("Shelly".to_string(), id.to_string())).collect();
+            swap_namesakes(&mut page, page_id, &liked, |_, _| lists.to_vec());
+            page.shelves[0].items.iter().filter_map(channel_of).collect::<Vec<_>>()
+        };
+        let (beach, wrong, band) = (card("Beach House", "UC-beach"), card("Shelly", "UC-wrong"), card("Shelly", "UC-band"));
+        let cards = [beach.clone(), wrong.clone()];
+        let lists = [band.clone()];
+        assert_eq!(after("UC-clairo", &cards, &["UC-band"], &lists), ["UC-beach", "UC-band"]);
+        assert_eq!(after("UC-clairo", &cards, &["UC-band"], &[]), ["UC-beach", "UC-wrong"], "its page doesn't list them");
+        assert_eq!(after("UC-clairo", &cards, &[], &lists), ["UC-beach", "UC-wrong"], "none liked");
+        assert_eq!(after("UC-clairo", &cards, &["UC-band", "UC-wrong"], &lists), ["UC-beach", "UC-wrong"], "both liked");
+        assert_eq!(after("UC-band", &cards, &["UC-band"], &lists), ["UC-beach", "UC-wrong"], "the band's own page");
+        assert_eq!(after("UC-clairo", &[wrong, band], &["UC-band"], &lists), ["UC-wrong", "UC-band"], "there already");
+    }
+
+    /// Clairo's page lists another Shelly than the band she is in. Run by
+    /// hand: it goes to YouTube Music, whose row changes between visits.
+    #[test]
+    #[ignore]
+    fn clairos_page_shows_the_shelly_liked() {
+        let (clairo, band) = ("UChC2OO1dG5Vge1Kuc-1QZRg", "UCowPnazmsxMhxTC2aSxBBjw");
+        let client = Client::public();
+        let mut page = client.browse(clairo, None).unwrap();
+        let shellys = |page: &Page| related(page).filter(|item| item.title == "Shelly").filter_map(channel_of).collect::<Vec<_>>();
+        println!("listed {:?}", shellys(&page));
+        swap_namesakes(&mut page, clairo, &[("Shelly".into(), band.into())], |card, name| {
+            let theirs = client.browse(card, None).unwrap();
+            related(&theirs).filter(|item| same_name(&item.title, name)).cloned().collect()
+        });
+        assert_eq!(shellys(&page), [band]);
     }
 
     /// One test, as they share what is kept.

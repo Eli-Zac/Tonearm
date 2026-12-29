@@ -2354,7 +2354,10 @@ impl App {
         let Some(asked) = self.show_kept(generation, &route) else { return };
         self.api.run(move || {
             let result = match &route {
-                Route::Home => client.browse("FEmusic_home", None),
+                Route::Home => {
+                    tonearm_core::liked_by::read_first(&client);
+                    client.browse("FEmusic_home", None)
+                }
                 Route::Explore => tonearm_core::explore::fetch(&client),
                 Route::Library => tonearm_core::my_playlists::library_page(&client),
                 // With an artist's next release, and its own page.
