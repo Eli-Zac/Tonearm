@@ -91,6 +91,9 @@ data class Route(val id: String, val params: String?, val title: String)
 /** Where a tab's own top keeps what it remembers while out of sight. */
 private fun rootKey(tab: Tab) = "tab:${tab.name}"
 
+/** The app's own pages, which are not music. */
+private val OWN_ROUTES = setOf(FRIENDS_ROUTE, PROFILE_ROUTE, LISTENING_ROUTE, DOWNLOADS_ROUTE)
+
 /** What a tab shows, `at` pages deep: the page there, or its own top. */
 private data class Place(val tab: Tab, val at: Int, val route: Route?) {
     val key get() = if (route == null) rootKey(tab) else pageKey(tab, at, route)
@@ -841,6 +844,10 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
                     before = if (stack.isNotEmpty()) placeIn(tab, stack.lastIndex - 1) else if (tab != Tab.Home) placeIn(tabBefore()) else null,
                     pagesBack,
                     id = Place::key,
+                    open = live,
+                    // The tabs and pages of music: the rest are light, and read
+                    // what they show as they open.
+                    keeps = { it.route == null || it.route.id !in OWN_ROUTES && !SettingsPages.isSettings(it.route.id) },
                 ) { place ->
                 val top = place.route
                 val stack = stacks.getValue(place.tab)
@@ -1582,7 +1589,7 @@ fun Toast(text: String, action: ToastAction? = null, modifier: Modifier = Modifi
 fun HomeScreen(core: Core, actions: Actions, buttons: @Composable RowScope.() -> Unit) {
     // Back on Home: Quick access is read again, with what you played since
     // (not as it scrolls out of sight and back, which reshuffled it).
-    LaunchedEffect(Unit) { QuickAccess.changed() }
+    LaunchedEffect(LocalPageVisit.current) { QuickAccess.changed() }
     // A mood chip shows Home again, picked for that mood. Kept while a page
     // opened from it is on top, so Back finds the same chip picked.
     var chip by rememberSaveable { mutableStateOf<Pair<String, String?>?>(null) }
@@ -1628,7 +1635,9 @@ fun HomeScreen(core: Core, actions: Actions, buttons: @Composable RowScope.() ->
     }
     // Another of the account's devices began making them: Home loads again
     // to show the card, once a making.
-    LaunchedEffect(chip) {
+    val inSight = LocalPageInSight.current
+    LaunchedEffect(chip, inSight) {
+        if (!inSight) return@LaunchedEffect
         var shown = false
         while (chip == null) {
             kotlinx.coroutines.delay(3000)
@@ -1768,7 +1777,7 @@ fun SearchScreen(core: Core, actions: Actions, onSearched: (String?) -> Unit = {
     val scope = rememberCoroutineScope()
     var focused by remember { mutableStateOf(false) }
     var recent by remember { mutableStateOf(emptyList<String>()) }
-    LaunchedEffect(Unit) { recent = withContext(Dispatchers.IO) { core.recentSearches() } }
+    LaunchedEffect(LocalPageVisit.current) { recent = withContext(Dispatchers.IO) { core.recentSearches() } }
     // The list for what is typed: shown at once when fetched a moment ago,
     // else asked for once typing pauses. A newer letter cancels the wait.
     var found by remember { mutableStateOf<Suggestions?>(null) }

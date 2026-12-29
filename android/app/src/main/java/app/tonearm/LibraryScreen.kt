@@ -152,9 +152,10 @@ fun LibraryScreen(
     var sort by remember { mutableStateOf(LibraryLook.sort(context).coerceIn(orders.indices)) }
     var grid by remember { mutableStateOf(LibraryLook.grid(context)) }
     LaunchedEffect(sort, grid) { LibraryLook.save(context, sort, grid) }
-    val spotifyLinked = remember { core.connections().canvasLinked }
+    val visit = LocalPageVisit.current
+    val spotifyLinked = remember(visit) { core.connections().canvasLinked }
     // Signed in to YouTube Music: checked again as the library is.
-    val signedIn = remember(epoch) { core.signedIn() }
+    val signedIn = remember(epoch, visit) { core.signedIn() }
     if (!spotifyLinked) {
         LibraryStore.spotify = null
         if (shown == Shown.Spotify) shown = Shown.All
@@ -198,7 +199,7 @@ fun LibraryScreen(
             spotifyError = e.message ?: "Couldn't load your Spotify library"
         }
     }
-    LaunchedEffect(epoch, attempt) {
+    LaunchedEffect(epoch, attempt, visit) {
         // Signed out there is no library to read: the banner asks instead.
         if (!signedIn || LibraryStore.fresh(epoch)) return@LaunchedEffect
         try {

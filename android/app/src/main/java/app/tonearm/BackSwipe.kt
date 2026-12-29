@@ -7,13 +7,16 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.rememberLifecycleOwner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -161,10 +164,13 @@ fun Modifier.sinksWith(swipe: BackSwipe): Modifier = graphicsLayer { translation
 /** How much of its height a swipe takes a sheet down while held. */
 internal const val SINK = 0.2f
 
-/** A whole page going back with [swipe]: it fades where it stands, so what it
- *  shares with the page under it (the account's picture, the corner buttons)
- *  never moves or shows twice, and a held swipe shows all of that page. */
-fun Modifier.fadesWith(swipe: BackSwipe): Modifier = graphicsLayer { alpha = 1f - swipe.faded }
+/** A page going back, and the one before it coming in: the first is all but
+ *  gone before the second shows, so their words never mix and nothing they
+ *  share shows twice. */
+private val BackSwipe.leavingAlpha get() = 1f - ease(faded / 0.5f)
+private val BackSwipe.arrivingAlpha get() = ease((faded - 0.4f) / 0.6f)
+
+private fun ease(at: Float) = at.coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
 
 /** How much of the longest swipe a page fades over: about as far as a thumb
  *  goes. */
@@ -178,31 +184,99 @@ private const val FINISHES = 13f
 /** The most it fades in a second, so a flick still shows it. */
 private const val FADES_FASTEST = 3f
 
+/** How many pages out of sight stay built. */
+private const val KEPT = 2
+
+/** Whether the page this is on shows at all. One kept out of sight has
+ *  nothing to animate. */
+val LocalPageInSight = compositionLocalOf { true }
+
+/** Counts the times the page this is on has come into sight. A page kept
+ *  while another was over it isn't built again on Back, so what it reads as it
+ *  opens is keyed by this. */
+val LocalPageVisit = compositionLocalOf { 1 }
+
+/** The pages lately left, the last one last. Changed only while composing. */
+private class LeftPages<T : Any>(private val id: (T) -> Any) {
+    val pages = ArrayList<T>()
+    private var front: T? = null
+
+    fun turnTo(now: T, keeps: (T) -> Boolean, open: Set<Any>) {
+        front?.takeIf { id(it) != id(now) && keeps(it) }?.let(::keep)
+        front = now
+        pages.removeAll { id(it) == id(now) || id(it) !in open }
+        while (pages.size > KEPT) pages.removeAt(0)
+    }
+
+    fun keep(page: T) {
+        pages.removeAll { id(it) == id(page) }
+        pages.add(page)
+    }
+}
+
 /**
  * The page in sight, [now], and while [swipe] is held the one Back leads to,
- * [before], under it. Each stays composed as it goes from one to the
- * other, so nothing loads or jumps when the swipe is let go. [id] tells them
- * apart.
+ * [before], coming in under it. [id] tells them apart, and [open] is the ids
+ * of all that are open.
+ *
+ * The last few left stay built, unseen and still, where [keeps] says so:
+ * building one as a swipe began held the whole app up for a moment.
  */
 @Composable
-fun <T : Any> BackPages(now: T, before: T?, swipe: BackSwipe, id: (T) -> Any, page: @Composable (T) -> Unit) {
+fun <T : Any> BackPages(
+    now: T,
+    before: T?,
+    swipe: BackSwipe,
+    id: (T) -> Any,
+    open: Set<Any>,
+    keeps: (T) -> Boolean,
+    page: @Composable (T) -> Unit,
+) {
+    val left = remember { LeftPages(id) }
+    left.turnTo(now, keeps, open)
     // The page held last, which is the one leaving once it is let go.
     var last by remember { mutableStateOf<T?>(null) }
     if (swipe.held) SideEffect { last = now }
     val leaving = last.takeIf { swipe.going && it != null && id(it) != id(now) }
     val under = before.takeIf { swipe.held }
+    if (under != null && keeps(under)) left.keep(under)
     val moving = leaving != null || under != null
-    val pages = listOfNotNull(under, now, leaving)
+    // Let go, the page gone back to is on top at once, so it takes the first
+    // tap while the other still fades.
+    val shown = listOfNotNull(under, leaving, now)
+    val unseen = left.pages.filter { p -> shown.none { id(it) == id(p) } }
     Box(Modifier.fillMaxSize()) {
-        pages.forEachIndexed { i, shown ->
-            key(id(shown)) {
-                val front = moving && i == pages.lastIndex
-                Box((if (front) Modifier.fadesWith(swipe) else Modifier).fillMaxSize().background(Tonearm.bg)) {
-                    page(shown)
+        (unseen + shown).forEachIndexed { i, place ->
+            key(id(place)) {
+                val inSight = i >= unseen.size
+                val goes = if (leaving != null) place == leaving else place == now
+                Box(
+                    Modifier.graphicsLayer {
+                        alpha = if (!inSight) 0f else if (!moving) 1f else if (goes) swipe.leavingAlpha else swipe.arrivingAlpha
+                    }.fillMaxSize().background(Tonearm.bg)
+                        // No touch goes through to a page under this one.
+                        .pointerInput(Unit) { },
+                ) {
+                    PageLife(current = id(place) == id(now), inSight) { page(place) }
                 }
             }
         }
-        // The page leaving takes no touch meant for the one arriving.
-        if (moving) Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { } })
     }
+}
+
+/** What a page is told of its place. One that isn't the [current] is stopped,
+ *  as the app is in the background: its videos wait and Back is not its. */
+@Composable
+private fun PageLife(current: Boolean, inSight: Boolean, page: @Composable () -> Unit) {
+    val visits = remember { intArrayOf(0, 0) }
+    if (current && visits[0] == 0) visits[1]++
+    visits[0] = if (current) 1 else 0
+    val focus = LocalFocusManager.current
+    LaunchedEffect(current) { if (!current) focus.clearFocus(force = true) }
+    CompositionLocalProvider(
+        LocalLifecycleOwner provides rememberLifecycleOwner(if (current) Lifecycle.State.RESUMED else Lifecycle.State.CREATED),
+        LocalPageInSight provides inSight,
+        LocalPageVisit provides visits[1].coerceAtLeast(1),
+        content = page,
+    )
 }

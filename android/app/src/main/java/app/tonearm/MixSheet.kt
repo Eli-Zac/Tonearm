@@ -318,7 +318,7 @@ fun MixSheet(
     // sheet left the page showing above it.
     Column(
         Modifier
-            .fadesWith(back)
+            .sinksWith(back)
             .fillMaxSize()
             .background(Tonearm.bg)
             // Taps land on the editor, not the page under it.

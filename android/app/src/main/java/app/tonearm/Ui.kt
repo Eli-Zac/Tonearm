@@ -1466,7 +1466,7 @@ private fun FindScreen(
     BackSwipeHandler(back, onBack = onClose)
     val list = rememberLazyListState()
     Box(
-        Modifier.fadesWith(back).fillMaxSize().background(Tonearm.bg)
+        Modifier.sinksWith(back).fillMaxSize().background(Tonearm.bg)
             // Nothing under it takes a touch.
             .clickable(interactionSource = null, indication = null) {},
     ) {
@@ -2355,7 +2355,7 @@ fun DjHeaderArt(dj: DjHeader, still: String, actions: Actions, over: @Composable
         runCatching { Color(android.graphics.Color.parseColor(dj.deep)) }.getOrDefault(Tonearm.bg)
     }
     // Seconds into the 14 s loop, the same clock for all three strips.
-    val clock = if (moving) {
+    val clock = if (moving && LocalPageInSight.current) {
         rememberInfiniteTransition(label = "dj strips")
             .animateFloat(0f, 14f, infiniteRepeatable(tween(14_000, easing = LinearEasing)), label = "t").value
     } else 0f
@@ -2530,7 +2530,8 @@ fun PlayingArt(url: String, size: Dp, shape: Shape, playing: Boolean, width: Dp 
  * at their resting heights while it is paused.
  */
 @Composable
-fun PlayingBars(running: Boolean, color: Color = Color.White, height: Dp = 16.dp) {
+fun PlayingBars(playing: Boolean, color: Color = Color.White, height: Dp = 16.dp) {
+    val running = playing && LocalPageInSight.current
     val time = if (running) {
         rememberInfiniteTransition(label = "bars")
             .animateFloat(0f, 3600f, infiniteRepeatable(tween(6_000, easing = LinearEasing)), label = "t").value
@@ -3215,9 +3216,17 @@ private fun PageViewBody(
     // Each try to load: Try again, or the phone coming back online, makes
     // another.
     var attempt by remember(key) { mutableIntStateOf(0) }
-    val firstRound = remember(key) { round }
-    LaunchedEffect(key, attempt, round) {
-        if (attempt == 0 && round == firstRound && kept != null && kept.fresh()) return@LaunchedEffect
+    // The tries and rounds seen to: only a new one, or a page out of date by
+    // the time it is back in sight, loads.
+    val seen = remember(key) { intArrayOf(0, round) }
+    LaunchedEffect(key, attempt, round, LocalPageVisit.current) {
+        val now = PageCache.get(key)
+        if (attempt == seen[0] && round == seen[1] && now?.fresh() == true) {
+            if (page !== now.page) page = now.page
+            return@LaunchedEffect
+        }
+        seen[0] = attempt
+        seen[1] = round
         // Its blanks are up, so what takes their place fades in.
         val waited = page?.shelves?.any { it.blank } != false
         var whole = false
