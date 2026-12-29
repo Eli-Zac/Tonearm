@@ -908,11 +908,12 @@ export global Theme {
     out property <color> soft: Palette.soft;
     out property <color> faint: Palette.faint;
     out property <color> accent: Palette.accent;
-    // A panel's corners, the big covers' own size, as the phone's Tonearm.panel.
+    // The corners of a panel, a card, a row with a cover and a big cover, as the
+    // phone's Tonearm.panel.
     out property <length> radius: 12px;
     // A cover's corners, by its size: small covers small corners.
     public pure function cover-corner(size: length) -> length {
-        return size < 40px ? 4px : size < 100px ? 8px : 12px;
+        return size < 40px ? 4px : size < 100px ? 8px : self.radius;
     }
     // Every button, chip, icon button and search box has corners a
     // quarter of its height (`self.height / 4`), on both apps (the phone's
@@ -2291,7 +2292,7 @@ component DragScroll inherits Rectangle {
 component Countdown inherits Rectangle {
     in property <string> day;
     in property <[string]> values;
-    border-radius: 12px;
+    border-radius: Theme.radius;
     background: #ffffff12;
     VerticalLayout {
         padding-left: 18px;
@@ -3711,7 +3712,7 @@ component PartyChoiceRow inherits Rectangle {
     in property <string> subtitle;
     callback picked;
     height: 62px;
-    border-radius: 12px;
+    border-radius: Theme.radius;
     background: (touch.has-hover && !Scroll.active) ? #ffffff1c : #ffffff10;
     border-width: 1px;
     border-color: Theme.line;
@@ -3772,7 +3773,7 @@ component PartyListenChoice inherits Rectangle {
     callback picked;
     property <color> tint: root.selected ? Theme.accent : Theme.text;
     height: 62px;
-    border-radius: 12px;
+    border-radius: Theme.radius;
     background: (touch.has-hover && !Scroll.active) ? #ffffff1c : #ffffff10;
     border-width: 1px;
     border-color: root.selected ? Theme.accent : Theme.line;
@@ -3955,7 +3956,7 @@ component Section inherits Rectangle {
     in property <string> glyph;
     in property <color> brand;
     max-width: 880px;
-    border-radius: 12px;
+    border-radius: Theme.radius;
     background: #ffffff0a;
     VerticalLayout {
         padding: 20px;
@@ -4004,7 +4005,7 @@ component SettingCard inherits Rectangle {
     in property <length> inset: 20px;
     in property <length> gap: 10px;
     max-width: 880px;
-    border-radius: 12px;
+    border-radius: Theme.radius;
     background: #ffffff0a;
     VerticalLayout {
         padding: root.inset;
@@ -4118,7 +4119,7 @@ component SubpageRow inherits Rectangle {
     callback clicked;
     max-width: 880px;
     height: 68px;
-    border-radius: 12px;
+    border-radius: Theme.radius;
     background: (touch.has-hover && !Scroll.active) ? #ffffff14 : #ffffff0a;
     animate background { duration: Fade.hover; }
     HorizontalLayout {
@@ -4195,7 +4196,7 @@ component StatTile inherits Rectangle {
     min-width: 0;
     preferred-width: 0;
     height: 84px;
-    border-radius: 12px;
+    border-radius: Theme.radius;
     background: #ffffff0a;
     VerticalLayout {
         padding-left: 18px;
@@ -4761,7 +4762,7 @@ component DiscordPreview inherits Rectangle {
 component RaisedCard inherits Rectangle {
     // A menu's: tighter corners, for its tighter padding.
     in property <bool> menu;
-    border-radius: root.menu ? 12px : 16px;
+    border-radius: root.menu ? Theme.radius : 16px;
     background: Theme.raised;
     border-width: 1px;
     border-color: Theme.line;
@@ -5900,7 +5901,7 @@ component SetupChoice inherits Rectangle {
     property <[float]> wave: [0.23, 0.63, 0.72, 0.57, 0.81, 0.27, 0.38, 0.64, 0.51, 0.96, 0.35];
     property <[float]> fade: [1, 1, 1, 1, 0.8, 0, 0.6, 0.8, 1, 1, 1];
     min-height: 64px;
-    border-radius: 12px;
+    border-radius: Theme.radius;
     background: Theme.island;
     border-width: 1px;
     border-color: root.on ? Theme.text : (touch.has-hover && !Scroll.active) ? #ffffff40 : #ffffff1f;
@@ -6763,7 +6764,7 @@ component ArtistAboutCard inherits Rectangle {
         : words.height + 16px;
     animate words-room { duration: 240ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
     height: self.words-y + self.words-room;
-    border-radius: 12px;
+    border-radius: Theme.radius;
     background: #ffffff0d;
     clip: true;
     TouchArea {
@@ -7280,7 +7281,7 @@ component ArtRow inherits Rectangle {
     // The title and line as one block, centred on the art.
     property <length> top: (root.height - root.title-h - (root.has-line ? root.line-h : 0px)) / 2;
     height: root.art-size + 12px;
-    border-radius: 8px;
+    border-radius: Theme.radius;
     background: root.hovered ? Theme.hover : transparent;
     animate background { duration: Fade.hover; }
     property <bool> starting: Now.starting != "" && Now.starting == root.item.key;
@@ -7580,7 +7581,6 @@ component StudioSlot inherits ArtRow {
     // A song was dropped on it.
     callback put();
     height: 72px;
-    border-radius: 12px;
     border-width: drop.over ? 2px : 0px;
     border-color: Theme.accent;
     background: self.hovered ? #ffffff12 : #ffffff0a;
@@ -7939,7 +7939,7 @@ component SongRow inherits SongSource {
     Rectangle {
         y: 0;
         height: root.base;
-        border-radius: 10px;
+        border-radius: root.dense ? 8px : Theme.radius;
         background: root.raised ? Lift.background : root.held || root.dragging ? Lift.held : root.current ? #ffffff14 : (root.editing ? edit-touch.has-hover && !Scroll.active : root.hovered) ? Theme.hover : transparent;
         drop-shadow-blur: root.raised ? Lift.blur : 0px;
         drop-shadow-offset-y: root.raised ? Lift.drop : 0px;
@@ -9488,7 +9488,7 @@ component SuggestRow inherits Rectangle {
     // Right clicked, at this place in the window.
     callback menu();
     height: data.kind != 1 ? 48px : 60px;
-    border-radius: 8px;
+    border-radius: Theme.radius;
     background: highlighted || (touch.has-hover && !Scroll.active) ? #ffffff14 : transparent;
     animate background { duration: Fade.hover; }
     SongSource {
@@ -9660,7 +9660,7 @@ component SearchBox inherits Rectangle {
     if root.showing: Rectangle {
         y: 54px;
         height: list.preferred-height;
-        border-radius: 12px;
+        border-radius: Theme.radius;
         background: Theme.raised;
         border-width: 1px;
         border-color: Theme.line;
@@ -9853,7 +9853,7 @@ component EpisodeRow inherits Rectangle {
     callback download;
     callback add;
     property <bool> is-now: Now.is-current(item.key);
-    border-radius: 8px;
+    border-radius: Theme.radius;
     background: (touch.has-hover || play-touch.has-hover || more.hovered || download.hovered || save.hovered) && !Scroll.active ? Theme.hover : transparent;
     animate background { duration: Fade.hover; }
     touch := TouchArea {
@@ -10000,7 +10000,7 @@ component Card inherits Rectangle {
         triggered => { root.rested(); }
     }
     height: 232px;
-    border-radius: 12px;
+    border-radius: Theme.radius;
     background: root.hot ? Theme.hover : transparent;
     animate background { duration: Fade.hover; }
     SongSource {
@@ -10515,7 +10515,7 @@ component VideoCard inherits Rectangle {
     property <bool> is-now: Now.is-current(card.key);
     width: VideoCards.step;
     height: VideoCards.line - 4px;
-    border-radius: 12px;
+    border-radius: Theme.radius;
     background: (touch.has-hover && !Scroll.active) ? Theme.hover : transparent;
     animate background { duration: Fade.hover; }
     Timer {
@@ -10732,7 +10732,7 @@ component DjMaking inherits Rectangle {
     // strip it's a little bigger than the strip, the record centred down it.
     property <length> d: root.height * (1 + 0.2 * root.small);
     property <length> u: d / 112;
-    border-radius: 12px;
+    border-radius: Theme.radius;
     clip: true;
     background: #3d0c1c;
     Rectangle {
@@ -10907,7 +10907,7 @@ component SignInStrip inherits Rectangle {
     in property <ItemData> item;
     callback activated;
     height: 88px;
-    border-radius: 12px;
+    border-radius: Theme.radius;
     clip: true;
     // The brand colours the Connections page uses.
     background: root.item.tile == 4 ? #1db954 : #ff0000;
@@ -12958,8 +12958,10 @@ component HomeTile inherits ArtRow {
     playable: true;
     play-button: true;
     height: HomeTop.tile-h;
-    // The art's corner and the gap around it, so the gap is even round the corner.
-    border-radius: self.height / 4;
+    // The gap round the art is the card's corner less the art's (12 and 8), so
+    // it is as wide round the corner as along the sides.
+    art-x: 4px;
+    art-size: HomeTop.tile-h - 2 * self.art-x;
     hovered: (touch.has-hover || root.art-hovered || root.link-hovered) && !Scroll.active;
     background: root.hovered ? #ffffff24 : #ffffff14;
     animate background { duration: Fade.hover; }
@@ -13307,7 +13309,7 @@ component MixRow inherits Rectangle {
         }
     }
     height: 52px;
-    border-radius: 12px;
+    border-radius: Theme.radius;
     background: self.hovered ? #ffffff12 : #ffffff0a;
     animate background { duration: Fade.hover; }
 }
@@ -13522,7 +13524,7 @@ component FriendActivityLine inherits Rectangle {
     // to invite them to.
     property <bool> party-line: root.friend.party != "" || root.hosting;
     height: party-line ? 96px : 70px;
-    border-radius: 10px;
+    border-radius: Theme.radius;
     background: (touch.has-hover && !Scroll.active) ? Theme.hover : transparent;
     animate background { duration: Fade.hover; }
     // Everything sits in the touch area, so it stays hovered over the buttons too.
@@ -16041,6 +16043,7 @@ export component AppWindow inherits Window {
                         // Under the pins, the one whose page is open is lit. In
                         // a closed folder that is the folder's own row.
                         for entry[i] in root.pinned: SideLit {
+                            border-radius: Theme.radius; // its row's
                             property <int> slot: root.pinned-kinds[i].slot;
                             lit: root.nav < 0 && entry.key != "" && entry.key == Now.page && self.slot != pin-drag.from;
                             visible: self.lit;
@@ -16614,7 +16617,7 @@ export component AppWindow inherits Window {
                                     y: 8px;
                                     width: parent.width - 2 * Edge.page;
                                     height: 56px;
-                                    corner: 12px;
+                                    corner: Theme.radius;
                                 }
                                 if row.kind == 18 && !row.bones: DjMaking {
                                     // The bump jolts it side to side, tilting.
@@ -17434,7 +17437,7 @@ export component AppWindow inherits Window {
                     }
                     Rectangle {
                         max-width: 880px;
-                        border-radius: 12px;
+                        border-radius: Theme.radius;
                         background: #ffffff0a;
                         VerticalLayout {
                             ChoiceSetting {
@@ -17475,7 +17478,7 @@ export component AppWindow inherits Window {
                     }
                     Rectangle {
                         max-width: 880px;
-                        border-radius: 12px;
+                        border-radius: Theme.radius;
                         background: #ffffff0a;
                         VerticalLayout {
                             ChoiceSetting {
@@ -17515,7 +17518,7 @@ export component AppWindow inherits Window {
                     }
                     Rectangle {
                         max-width: 880px;
-                        border-radius: 12px;
+                        border-radius: Theme.radius;
                         background: #ffffff0a;
                         ChoiceSetting {
                             title: "Closing the window";
@@ -17556,7 +17559,7 @@ export component AppWindow inherits Window {
                     }
                     Rectangle {
                         max-width: 880px;
-                        border-radius: 12px;
+                        border-radius: Theme.radius;
                         background: #ffffff0a;
                         ChoiceSetting {
                             title: "Playback quality";
@@ -17568,7 +17571,7 @@ export component AppWindow inherits Window {
                     }
                     Rectangle {
                         max-width: 880px;
-                        border-radius: 12px;
+                        border-radius: Theme.radius;
                         background: #ffffff0a;
                         ChoiceSetting {
                             title: "Playback quality on a metered connection";
@@ -17580,7 +17583,7 @@ export component AppWindow inherits Window {
                     }
                     Rectangle {
                         max-width: 880px;
-                        border-radius: 12px;
+                        border-radius: Theme.radius;
                         background: #ffffff0a;
                         ChoiceSetting {
                             title: "Volume levelling";
@@ -17601,7 +17604,7 @@ export component AppWindow inherits Window {
                     }
                     Rectangle {
                         max-width: 880px;
-                        border-radius: 12px;
+                        border-radius: Theme.radius;
                         background: #ffffff0a;
                         VerticalLayout {
                             ChoiceSetting {
@@ -17629,7 +17632,7 @@ export component AppWindow inherits Window {
                     }
                     Rectangle {
                         max-width: 880px;
-                        border-radius: 12px;
+                        border-radius: Theme.radius;
                         background: #ffffff0a;
                         HorizontalLayout {
                             padding: 20px;
@@ -17650,7 +17653,7 @@ export component AppWindow inherits Window {
                     }
                     Rectangle {
                         max-width: 880px;
-                        border-radius: 12px;
+                        border-radius: Theme.radius;
                         background: #ffffff0a;
                         ChoiceSetting {
                             title: "Music videos";
@@ -17695,7 +17698,7 @@ export component AppWindow inherits Window {
                     }
                     Rectangle {
                         max-width: 880px;
-                        border-radius: 12px;
+                        border-radius: Theme.radius;
                         background: #ffffff0a;
                         VerticalLayout {
                             padding: 20px;
@@ -17770,7 +17773,7 @@ export component AppWindow inherits Window {
                     }
                     Rectangle {
                         max-width: 880px;
-                        border-radius: 12px;
+                        border-radius: Theme.radius;
                         background: #ffffff0a;
                         VerticalLayout {
                             ChoiceSetting {
@@ -17834,7 +17837,7 @@ export component AppWindow inherits Window {
                     }
                     Rectangle {
                         max-width: 880px;
-                        border-radius: 12px;
+                        border-radius: Theme.radius;
                         background: #ffffff0a;
                         HorizontalLayout {
                             padding: 20px;
@@ -17850,7 +17853,7 @@ export component AppWindow inherits Window {
                     }
                     Rectangle {
                         max-width: 880px;
-                        border-radius: 12px;
+                        border-radius: Theme.radius;
                         background: #ffffff0a;
                         VerticalLayout {
                             ChoiceSetting {
@@ -18211,7 +18214,7 @@ export component AppWindow inherits Window {
                             for i in 3: Bone {
                                 max-width: 880px;
                                 height: 164px;
-                                corner: 12px;
+                                corner: Theme.radius;
                             }
                         }
                         if root.fix-note != "" || (!root.fix-loading && root.fix-mixes.length == 0): Text {
@@ -18318,7 +18321,7 @@ export component AppWindow inherits Window {
                     }
                     Rectangle {
                         max-width: 880px;
-                        border-radius: 12px;
+                        border-radius: Theme.radius;
                         background: #ffffff0a;
                         VerticalLayout {
                             padding: 20px;
@@ -18337,7 +18340,7 @@ export component AppWindow inherits Window {
                     }
                     Rectangle {
                         max-width: 880px;
-                        border-radius: 12px;
+                        border-radius: Theme.radius;
                         background: #ffffff0a;
                         VerticalLayout {
                             padding: 20px;
@@ -18372,7 +18375,7 @@ export component AppWindow inherits Window {
                     }
                     Rectangle {
                         max-width: 880px;
-                        border-radius: 12px;
+                        border-radius: Theme.radius;
                         background: #ffffff0a;
                         ChoiceSetting {
                             title: "Turn off after";
@@ -18410,7 +18413,7 @@ export component AppWindow inherits Window {
                     }
                     Rectangle {
                         max-width: 880px;
-                        border-radius: 12px;
+                        border-radius: Theme.radius;
                         background: #ffffff0a;
                         HorizontalLayout {
                             padding: 20px;
@@ -18471,7 +18474,7 @@ export component AppWindow inherits Window {
                     }
                     Rectangle {
                         max-width: 880px;
-                        border-radius: 12px;
+                        border-radius: Theme.radius;
                         background: #ffffff0a;
                         HorizontalLayout {
                             padding: 20px;
@@ -18526,7 +18529,7 @@ export component AppWindow inherits Window {
                     }
                     Rectangle {
                         max-width: 880px;
-                        border-radius: 12px;
+                        border-radius: Theme.radius;
                         background: #ffffff0a;
                         VerticalLayout {
                             padding: 20px;
@@ -18574,7 +18577,7 @@ export component AppWindow inherits Window {
                     }
                     Rectangle {
                         max-width: 880px;
-                        border-radius: 12px;
+                        border-radius: Theme.radius;
                         background: #ffffff0a;
                         VerticalLayout {
                             padding: 20px;
@@ -18590,7 +18593,7 @@ export component AppWindow inherits Window {
                     }
                     Rectangle {
                         max-width: 880px;
-                        border-radius: 12px;
+                        border-radius: Theme.radius;
                         background: #ffffff0a;
                         HorizontalLayout {
                             padding: 20px;
@@ -18609,7 +18612,7 @@ export component AppWindow inherits Window {
                     }
                     Rectangle {
                         max-width: 880px;
-                        border-radius: 12px;
+                        border-radius: Theme.radius;
                         background: #ffffff0a;
                         ChoiceSetting {
                             title: "Download quality";
@@ -18624,7 +18627,7 @@ export component AppWindow inherits Window {
                     }
                     Rectangle {
                         max-width: 880px;
-                        border-radius: 12px;
+                        border-radius: Theme.radius;
                         background: #ffffff0a;
                         VerticalLayout {
                             padding: 20px;
@@ -18751,7 +18754,7 @@ export component AppWindow inherits Window {
                     }
                     Rectangle {
                         max-width: 880px;
-                        border-radius: 12px;
+                        border-radius: Theme.radius;
                         background: #ffffff0a;
                         HorizontalLayout {
                             padding: 20px;
@@ -20100,7 +20103,7 @@ export component AppWindow inherits Window {
                 spacing: 16px;
                 if root.has-track && (root.up-next.length > 1 || root.up-next-loading): Rectangle {
                     height: 112px;
-                    border-radius: 12px;
+                    border-radius: Theme.radius;
                     background: #ffffff0d;
                     CardHeader {
                         x: 0;
@@ -20143,7 +20146,7 @@ export component AppWindow inherits Window {
                 // knows it, else YouTube Music's own credits as text.
                 if root.has-track && root.track-credits.length > 0: Rectangle {
                     height: credits-list.preferred-height;
-                    border-radius: 12px;
+                    border-radius: Theme.radius;
                     background: #ffffff0d;
                     credits-list := VerticalLayout {
                         width: parent.width;
@@ -20226,7 +20229,7 @@ export component AppWindow inherits Window {
                 // it can come in late without moving the cards above.
                 if root.has-track && root.lastfm-plays >= 0: Rectangle {
                     height: plays-list.preferred-height;
-                    border-radius: 12px;
+                    border-radius: Theme.radius;
                     background: #ffffff0d;
                     plays-list := VerticalLayout {
                         width: parent.width;
@@ -21335,7 +21338,7 @@ export component AppWindow inherits Window {
                         // then invite friends from their rows.
                         if !root.party-on && !root.friends-card-closed: Rectangle {
                             height: 104px;
-                            border-radius: 12px;
+                            border-radius: Theme.radius;
                             background: #ffffff12;
                             Text {
                                 x: 16px;
@@ -21779,7 +21782,7 @@ export component AppWindow inherits Window {
                         Rectangle {
                             x: parent.width * root.mix-card-from;
                             width: parent.width * (root.mix-card-to - root.mix-card-from);
-                            border-radius: 12px;
+                            border-radius: Theme.radius;
                             background: #ffffff0f;
                             clip: true;
                             MixPath {
@@ -22565,7 +22568,7 @@ export component AppWindow inherits Window {
             height: root.np-art-h + (root.wide-art-h - root.np-art-h) * parent.t;
             // A bass hit grows the cover a little, only once it is full screen.
             transform-scale: 1 + 0.035 * root.bass-hit * parent.t;
-            border-radius: 12px;
+            border-radius: Theme.radius;
             clip: true;
             // Only seen while there is no cover. It fades as the cover grows.
             background: root.panel-color.transparentize(parent.t);
@@ -22600,8 +22603,8 @@ export component AppWindow inherits Window {
             // backdrop.
             if root.mix-anim: MixCovers {
                 back: root.panel-color.transparentize(root.flight-t);
-                corner-full: 12px;
-                corner: 12px;
+                corner-full: Theme.radius;
+                corner: Theme.radius;
                 lined: root.flight-t;
                 fade-whole: root.fade-whole;
                 track-whole: root.track-whole;
@@ -22621,7 +22624,7 @@ export component AppWindow inherits Window {
                 t: root.xfade-elapsed / 1s;
             }
             if !root.mix-anim: CoverLine {
-                border-radius: 12px;
+                border-radius: Theme.radius;
                 opacity: root.flight-t;
             }
             // The panel's shading, which the expanded cover does without.
@@ -26563,7 +26566,7 @@ export component AppWindow inherits Window {
             height: 100%;
             back: #000000;
             corner-full: 0px;
-            corner: 12px;
+            corner: Theme.radius;
             fade-whole: root.fade-whole;
             track-whole: root.track-whole;
             // A song with no video keeps its cover's shape at full size, as
@@ -26738,7 +26741,7 @@ export component AppWindow inherits Window {
             opacity: !root.mix-anim && (parent.shown || root.video-menu-open || foot.has-hover) ? 1 : 0;
             animate opacity { duration: 200ms; }
             visible: self.opacity > 0;
-            border-radius: 12px;
+            border-radius: Theme.radius;
             background: #0000008c;
             Rectangle {
                 x: 8px;
