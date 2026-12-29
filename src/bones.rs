@@ -26,6 +26,7 @@ pub(crate) fn header(route: &Route, guess: i32, signed_in: bool) -> PageHeader {
         can_shuffle: made_up.kind != PageKind::Podcast,
         has_list: made_up.liked.is_some(),
         can_follow: signed_in && made_up.kind == PageKind::Artist,
+        links_coming: made_up.kind == PageKind::Artist,
         slim: matches!(route, Route::Browse { id, .. } if id.starts_with(liked_by::PREFIX)),
         ..detail::header_data(&made_up, signed_in)
     }

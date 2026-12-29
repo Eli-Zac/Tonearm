@@ -5,8 +5,9 @@
 use crate::innertube::Client;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The sites linked to, in the order they are shown.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -23,6 +24,18 @@ pub enum Site {
 }
 
 impl Site {
+    const ALL: [Site; 9] = [
+        Site::Website,
+        Site::Instagram,
+        Site::TikTok,
+        Site::X,
+        Site::Facebook,
+        Site::YouTube,
+        Site::SoundCloud,
+        Site::Spotify,
+        Site::AppleMusic,
+    ];
+
     pub fn name(self) -> &'static str {
         match self {
             Site::Website => "Website",
@@ -62,11 +75,65 @@ pub struct Link {
     pub url: String,
 }
 
-static KNOWN: Mutex<Option<HashMap<String, Vec<Link>>>> = Mutex::new(None);
+/// How long links found are shown before they are looked up again.
+const DAYS: u64 = 30;
+/// The most artists remembered, the oldest let go first.
+const MOST: usize = 500;
 
-/// The links found for a channel since the app started, if it was looked up.
+/// Each channel's links and when they were found, kept on disk, so an artist
+/// opened before has theirs at once.
+static KNOWN: Mutex<Option<HashMap<String, (u64, Vec<Link>)>>> = Mutex::new(None);
+
+fn with_known<T>(f: impl FnOnce(&mut HashMap<String, (u64, Vec<Link>)>) -> T) -> T {
+    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    f(known.get_or_insert_with(|| {
+        file().and_then(|path| std::fs::read_to_string(path).ok()).map(|text| from_text(&text)).unwrap_or_default()
+    }))
+}
+
+fn file() -> Option<PathBuf> {
+    Some(crate::store::data_dir()?.join("artist-links.json"))
+}
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+fn to_text(known: &HashMap<String, (u64, Vec<Link>)>) -> String {
+    let links = |links: &[Link]| links.iter().map(|l| json!([l.site.name(), l.url])).collect::<Vec<_>>();
+    let channels = known.iter().map(|(channel, (at, found))| (channel.clone(), json!([at, links(found)])));
+    Value::Object(channels.collect()).to_string()
+}
+
+fn from_text(text: &str) -> HashMap<String, (u64, Vec<Link>)> {
+    let link = |l: &Value| {
+        let site = Site::ALL.into_iter().find(|site| Some(site.name()) == l[0].as_str())?;
+        Some(Link { site, url: l[1].as_str()?.into() })
+    };
+    let entry = |v: &Value| Some((v[0].as_u64()?, v[1].as_array()?.iter().filter_map(link).collect()));
+    let all: Value = serde_json::from_str(text).unwrap_or_default();
+    all.as_object().into_iter().flatten().filter_map(|(channel, v)| Some((channel.clone(), entry(v)?))).collect()
+}
+
+fn remember(channel: &str, links: &[Link]) {
+    let text = with_known(|known| {
+        known.insert(channel.into(), (now(), links.to_vec()));
+        while known.len() > MOST {
+            let Some(oldest) = known.iter().min_by_key(|(_, (at, _))| *at).map(|(c, _)| c.clone()) else { break };
+            known.remove(&oldest);
+        }
+        to_text(known)
+    });
+    if let Some(path) = file() {
+        let _ = std::fs::create_dir_all(path.parent().unwrap());
+        let _ = std::fs::write(path, text);
+    }
+}
+
+/// The links found for a channel lately, if it was looked up.
 pub fn known(channel: &str) -> Option<Vec<Link>> {
-    KNOWN.lock().unwrap_or_else(|e| e.into_inner()).as_ref()?.get(channel).cloned()
+    let (at, links) = with_known(|known| known.get(channel).cloned())?;
+    (now().saturating_sub(at) < DAYS * 86_400).then_some(links)
 }
 
 /// An artist's links, by the channel their page follows
@@ -83,7 +150,7 @@ pub fn fetch(channel: &str) -> Vec<Link> {
     let links = together(own.unwrap_or_default(), listed.unwrap_or_default());
     // One that couldn't be asked is asked again next time.
     if whole {
-        KNOWN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(channel.into(), links.clone());
+        remember(channel, &links);
     }
     links
 }
@@ -206,6 +273,14 @@ mod tests {
         for other in ["dontoliver.com", "wisp.lnk.to/ifnotwinter", "notinstagram.com/wisp", "instagram.com.example.org/wisp", "x.com"] {
             assert_eq!(link(other), None, "{other}");
         }
+    }
+
+    #[test]
+    fn links_kept_on_disk_read_back() {
+        let links = Site::ALL.map(|site| Link { site, url: format!("https://x.test/{site:?}") }).to_vec();
+        let known = HashMap::from([("UCa".to_string(), (7, links)), ("UCnone".to_string(), (8, Vec::new()))]);
+        assert_eq!(from_text(&to_text(&known)), known);
+        assert!(from_text("not json").is_empty());
     }
 
     #[test]

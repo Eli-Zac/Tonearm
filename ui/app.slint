@@ -495,8 +495,10 @@ export struct PageHeader {
     // Its songs have people on them (who added each, or who it's for):
     // the list keeps a column for their faces.
     people: bool,
-    // An artist's links elsewhere, found after the page has come.
+    // An artist's links elsewhere, found after the page has come, and
+    // whether they still are being found.
     links: [ArtistLink],
+    links-coming: bool,
     // Its songs can be voted on: the list has a votes column.
     voting: bool,
     // A playlist of the user's own: chips under the actions to add songs
@@ -6841,25 +6843,38 @@ component PanelTitle inherits LinkText {
 // How far apart an artist's links stand.
 global LinkRow {
     out property <length> step: IconSize.of(IconRole.nav) + 12px;
+    out property <length> ink: IconSize.of(IconRole.nav) * 0.81;
+    // The most an artist can have, one for each of the core's sites. Their
+    // place and how close they stand go by it, so neither changes once it is
+    // known how many there are.
+    out property <int> most: 9;
 }
 
 // An artist's links elsewhere, a logo each, the last one's ink on the
-// right edge of its box. They come after the page, so they fade in.
+// right edge of its box. They come after the page: bones hold the place of
+// as many as most artists have, and they fade in over them.
 component ArtistLinks inherits Rectangle {
     in property <[ArtistLink]> links;
     callback open(string);
     // The room there is for them: past it they stand closer.
     in property <length> most;
-    property <length> step: min(LinkRow.step, root.most / max(1, root.links.length));
-    property <bool> made;
-    init => { root.made = true; }
-    width: root.links.length * root.step;
+    in property <bool> coming;
+    property <length> step: min(LinkRow.step, root.most / LinkRow.most);
+    property <float> shown: root.coming ? 0 : 1;
+    animate shown { duration: root.coming ? 0ms : Fade.arrive; easing: ease-out; }
+    width: LinkRow.most * root.step;
     height: 36px;
-    opacity: root.made ? 1 : 0;
-    animate opacity { duration: Fade.arrive; easing: ease-out; }
+    for i in (root.shown < 1 ? 6 : 0): Bone {
+        x: root.width - i * root.step - self.width;
+        y: (root.height - self.height) / 2;
+        width: LinkRow.ink;
+        height: LinkRow.ink;
+        opacity: 1 - root.shown;
+    }
     for link[i] in root.links: IconButton {
-        x: root.width - (root.links.length - 1 - i) * root.step - self.width + (self.width - IconSize.of(IconRole.nav) * 0.81) / 2;
+        x: root.width - (root.links.length - 1 - i) * root.step - self.width + (self.width - LinkRow.ink) / 2;
         y: 0;
+        opacity: root.shown;
         width: min(36px, root.step);
         icon: link.icon;
         role: IconRole.nav;
@@ -12284,18 +12299,27 @@ component DetailHeader inherits Rectangle {
 
     // An artist's links, at the right of the line about their audience, or
     // where the page is too narrow for both, in the header's top corner.
+    // Which goes by the longest that line gets, so they don't move once its
+    // own words are known.
     meta-measure := Text {
         visible: false;
         text: root.data.meta;
         font-size: 14px;
     }
-    out property <bool> links-up: root.data.links.length > 0
-        && meta-measure.preferred-width + 24px + root.data.links.length * LinkRow.step > root.words-w;
+    longest-meta := Text {
+        visible: false;
+        text: "88.8M subscribers • 88.8M monthly audience";
+        font-size: 14px;
+    }
+    property <bool> has-links: root.data.links-coming || root.data.links.length > 0;
+    out property <bool> links-up: root.has-links
+        && max(longest-meta.preferred-width, meta-measure.preferred-width) + 24px + LinkRow.most * LinkRow.step > root.words-w;
     // The room between the logos and the picture's foot (or its top): they
     // keep the same beside the scroll bar, which would crowd them if they
     // stood on the page's edge.
-    property <length> links-clear: Edge.page + 13px - IconSize.of(IconRole.nav) * 0.81 / 2;
-    if root.data.links.length > 0: ArtistLinks {
+    property <length> links-clear: Edge.page + 13px - LinkRow.ink / 2;
+    if root.has-links: ArtistLinks {
+        coming: root.data.links-coming;
         most: root.words-w;
         x: root.width - self.width - root.links-clear - Edge.thumb-room;
         // Centred on that line, 26px high at the foot of the words.

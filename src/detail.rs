@@ -64,6 +64,8 @@ pub fn header_data(header: &Header, signed_in: bool) -> PageHeader {
         meta: header.meta.as_str().into(),
         round: artist,
         banner: header.banner,
+        // Until they are found (`find_artist_links`).
+        links_coming: artist && header.channel_id.is_some(),
         icon_tile: header.label == DOWNLOADS_LABEL && header.thumb.is_empty(),
         // Following and saving change the account, so they need a sign in.
         can_follow: signed_in && header.subscribed.is_some() && header.channel_id.is_some(),

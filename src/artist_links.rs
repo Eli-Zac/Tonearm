@@ -6,7 +6,7 @@ use tonearm_core::artist_links::{self, Link, Site};
 
 impl App {
     /// Puts an artist's links on their page: at once when known, else when
-    /// they come. The header keeps a place for them, so nothing moves.
+    /// they come. Bones hold their place (`links_coming`), so nothing moves.
     pub(crate) fn find_artist_links(self: &Rc<Self>, generation: u64) {
         let Some(channel) = self.page.borrow().header.as_ref().and_then(|h| h.channel_id.clone()) else { return };
         if let Some(links) = artist_links::known(&channel) {
@@ -23,9 +23,6 @@ impl App {
     }
 
     fn show_artist_links(&self, links: Vec<Link>) {
-        if links.is_empty() {
-            return;
-        }
         let icons = self.ui.global::<Icons>();
         let icon = |site| match site {
             Site::Website => icons.get_globe(),
@@ -41,6 +38,7 @@ impl App {
         let links = links.into_iter().map(|l| ArtistLink { icon: icon(l.site), name: l.site.name().into(), url: l.url.into() });
         let mut data = self.ui.get_header();
         data.links = ModelRc::new(VecModel::from(links.collect::<Vec<_>>()));
+        data.links_coming = false;
         self.ui.set_header(data);
     }
 }
