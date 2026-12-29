@@ -2363,6 +2363,10 @@ export global Hero {
     public pure function art(compact: bool) -> length { return compact ? 152px : 232px; }
     // The play button, the same in the header and in the bar the page scrolls into.
     out property <length> disc: 44px;
+    // A page's action beside it, and the row they are all centred in: as tall
+    // as the taller, as a layout puts what is too tall for it at its top.
+    out property <length> icon: max(40px, IconSize.page + 13px);
+    out property <length> actions: max(self.disc, self.icon);
     // That bar, with the play button and the title (`BarHeader`).
     out property <length> bar: 64px;
     // A release not out yet has a countdown card, which on a narrow page
@@ -10290,7 +10294,7 @@ export global HomeTop {
     out property <length> hello-size: 50px;
     // How far down the shortcuts start, and each row of them.
     out property <length> tiles-y: 284px;
-    out property <length> tile-h: 64px;
+    out property <length> tile-h: CoverRows.height;
     out property <length> tile-gap: 12px;
     // The height of Home's top (kind 22) with this many rows of shortcuts.
     public pure function height(rows: int) -> length {
@@ -11667,6 +11671,7 @@ component PageFind inherits Rectangle {
 // The sort's name and the view's icon, at the right of a list page's
 // actions. A click opens the menu of sorts and views under it.
 component SortButton inherits Rectangle {
+    in property <bool> bones;
     in property <string> text;
     // The Compact view, one line per song, rather than the List.
     in property <bool> dense;
@@ -11683,21 +11688,28 @@ component SortButton inherits Rectangle {
         padding-left: 8px;
         padding-right: 8px;
         spacing: 10px;
-        if root.label-shown: Text {
+        if root.label-shown: Words {
+            bones: root.bones;
             text: root.text;
-            color: root.hot ? Theme.text : Theme.soft;
+            tone: root.hot ? Theme.text : Theme.soft;
             font-size: 14px;
             font-weight: 600;
             vertical-alignment: center;
         }
-        IconBeside {
-            text: root.busy ? "" : root.dense ? Icons.list : Icons.view-list;
-            label-size: 14px;
-            role: IconRole.control;
-            tone: root.hot ? IconTone.strong : IconTone.soft;
-            if root.busy: Spinner {
-                x: (parent.width - self.width) / 2;
-                y: (parent.height - self.height) / 2;
+        icon-room := Coming {
+            bones: root.bones;
+            width: IconSize.of(IconRole.control);
+            corner: 5px;
+            IconBeside {
+                opacity: icon-room.shown;
+                text: root.busy ? "" : root.dense ? Icons.list : Icons.view-list;
+                label-size: 14px;
+                role: IconRole.control;
+                tone: root.hot ? IconTone.strong : IconTone.soft;
+                if root.busy: Spinner {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                }
             }
         }
     }
@@ -11721,6 +11733,7 @@ component SortButton inherits Rectangle {
 // search keeps its words and the keys wherever the page is.
 component ListTools inherits Rectangle {
     in property <bool> shown;
+    in property <bool> bones;
     in property <bool> album;
     in property <bool> compact;
     // The list's sort, by name, and whether it shows in the Compact view.
@@ -11736,13 +11749,21 @@ component ListTools inherits Rectangle {
     height: 40px;
     row := HorizontalLayout {
         spacing: 8px;
-        if root.shown: PageFind {
-            placeholder: root.album ? "Search in album" : "Search in playlist";
-            open-width: root.compact ? 180px : 220px;
-            text <=> root.find;
-            edited(text) => { root.find-edited(text); }
+        if root.shown: find-room := Coming {
+            bones: root.bones;
+            width: page-find.width;
+            // As the actions' at the header's other end.
+            across: 36px;
+            page-find := PageFind {
+                opacity: find-room.shown;
+                placeholder: root.album ? "Search in album" : "Search in playlist";
+                open-width: root.compact ? 180px : 220px;
+                text <=> root.find;
+                edited(text) => { root.find-edited(text); }
+            }
         }
         if root.shown: SortButton {
+            bones: root.bones;
             text: root.sort-name;
             busy: root.sorting;
             dense: root.dense;
@@ -11750,11 +11771,13 @@ component ListTools inherits Rectangle {
             clicked => { root.sort-menu(); }
         }
     }
+    // Nothing to search or sort yet.
+    if root.bones: TouchArea { }
 }
 
 // The room of a page's action, a HeroIcon.
 component HeroIconRoom inherits Coming {
-    width: max(40px, IconSize.page + 13px);
+    width: Hero.icon;
     height: self.width;
     // As tall as a PillButton beside it.
     across: 36px;
@@ -11874,21 +11897,25 @@ component DetailHeader inherits Rectangle {
     }
     // Darkens the bottom of the banner so the name on it reads.
     if root.banner: Rectangle {
+        opacity: root.come;
         y: 0;
         height: root.top;
         background: @linear-gradient(180deg, #00000000 20%, #000000d8 100%);
     }
 
-    // The square or round art, with a soft shadow under it.
+    // The square or round art, with a soft shadow under it, which comes with
+    // the art: its Bone is see-through, and the shadow would smudge it.
     if root.side-art: Rectangle {
+        property <float> solid: root.data.has-art || root.data.icon-tile || root.data.art-missing || root.data.dj ? 1 : 0;
+        animate solid { duration: root.data.bones ? 0ms : Fade.arrive; easing: ease-out; }
         x: Edge.page;
         y: Edge.page;
         width: root.art-size;
         height: root.art-size;
         border-radius: root.data.round ? root.art-size / 2 : Theme.cover-corner(self.height);
-        background: #00000040;
+        background: #000000.with-alpha(0.25 * self.solid);
         drop-shadow-blur: 24px;
-        drop-shadow-color: #00000070;
+        drop-shadow-color: #000000.with-alpha(0.44 * self.solid);
         drop-shadow-offset-y: 8px;
         if !root.data.icon-tile: Art {
             width: 100%;
@@ -12199,9 +12226,9 @@ component DetailHeader inherits Rectangle {
     // icons alone, and at the right end the list's search and sort.
     HorizontalLayout {
         x: Edge.page;
-        y: root.top + Edge.page;
+        y: root.top + Edge.page - (self.height - root.disc) / 2;
         width: root.room;
-        height: root.disc;
+        height: Hero.actions;
         spacing: 8px;
         alignment: start;
         if root.data.can-play: VerticalLayout {
@@ -12980,10 +13007,6 @@ component HomeTile inherits ArtRow {
     callback clicked();
     playable: true;
     play-button: true;
-    // Between a list row's room round its art and the 4 (12 less 8) that would
-    // be exactly even round the corner.
-    gap: 6px;
-    art-size: HomeTop.tile-h - 2 * self.gap;
     hovered: (touch.has-hover || root.art-hovered || root.link-hovered) && !Scroll.active;
     background: root.hovered ? #ffffff24 : #ffffff14;
     animate background { duration: Fade.hover; }
@@ -13774,7 +13797,8 @@ export component AppWindow inherits Window {
     // Colour pulled from the page art. Tints the hero as `tint` tints the player.
     in property <color> page-tint: #2b2440;
     property <color> shown-page-tint: page-tint;
-    animate shown-page-tint { duration: 700ms; easing: ease-in-out; }
+    // At once while a page loads: the last one's colour isn't its.
+    animate shown-page-tint { duration: root.loading ? 0ms : 700ms; easing: ease-in-out; }
     callback show-all(int);
     callback play-shelf(int, int);
     // A mood chip over Home, by its place in the row.
@@ -16899,10 +16923,12 @@ export component AppWindow inherits Window {
                         list-tools := ListTools {
                             property <length> hero-top: page-box.hero-left - 12px - root.hero-height + root.page-pull;
                             x: parent.width - Edge.page - self.width;
-                            // Beside the header's actions, then in the middle of the bar.
-                            y: max((Hero.bar - self.height) / 2, self.hero-top + Hero.top(root.header, root.compact)
+                            // Beside the header's actions, then in the middle of the bar,
+                            // where a slim header has them from the start.
+                            y: root.header.slim ? (Hero.bar - self.height) / 2 : max((Hero.bar - self.height) / 2, self.hero-top + Hero.top(root.header, root.compact)
                                 + Edge.page + (Hero.disc - self.height) / 2);
-                            shown: root.header.has-list && !root.header.bones && !root.header.slim && root.rows.length > 0 && root.rows[0].kind == 4;
+                            bones: root.header.bones;
+                            shown: root.header.has-list && root.rows.length > 0 && root.rows[0].kind == 4;
                             album: root.header.kind == 2 || root.header.kind == 4;
                             compact: root.compact;
                             sort-name: root.sort-name;
@@ -20124,7 +20150,7 @@ export component AppWindow inherits Window {
                 VerticalLayout {
                 spacing: 16px;
                 if root.has-track && (root.up-next.length > 1 || root.up-next-loading): Rectangle {
-                    height: 52px + CoverRows.height;
+                    height: 42px + CoverRows.height + Edge.row;
                     border-radius: Theme.radius;
                     background: #ffffff0d;
                     CardHeader {
@@ -20243,7 +20269,7 @@ export component AppWindow inherits Window {
                             }
                         }
                         Rectangle {
-                            height: Edge.card;
+                            height: Edge.row;
                         }
                     }
                 }

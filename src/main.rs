@@ -2171,8 +2171,11 @@ impl App {
         let guess = detail::guess_kind(&route);
         let mut header = bones::header(&route, guess, self.client.signed_in());
         self.show_mix_header(&mut header, guess == 3);
+        // A list opens in its own order: the sort's words, for their Bone.
+        self.ui.set_sort_name(tonearm_core::song_sort::name(0, guess == 2).into());
         self.ui.set_header(header);
-        self.ui.set_page_tint(slint::Color::from_rgb_u8(0x33, 0x33, 0x3a));
+        // No colour of its own until its picture comes: the plain page's.
+        self.ui.set_page_tint(self.ui.global::<Theme>().get_island());
         self.ui.set_loading(true);
         self.stand_in_rows(&route, guess);
         self.tally_rows();
