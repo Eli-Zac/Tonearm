@@ -2122,7 +2122,7 @@ private fun MixRowLine(row: MixRow?, starting: Boolean, level: () -> Float, onPr
             ) {
                 Bone(Modifier.width(84.dp).height(28.dp), Tonearm.iconShape)
                 Spacer(Modifier.weight(1f))
-                Bone(Modifier.width(28.dp).height(12.dp))
+                Bone(Modifier.width(48.dp).height(12.dp))
                 Spacer(Modifier.width(10.dp))
                 Bone(Modifier.width(26.dp).height(12.dp))
             }
@@ -2218,7 +2218,7 @@ private fun MixRowEnd(row: MixRow) {
                 }
             }
         } else {
-            Dim(row.bpm, 12.sp, modifier = Modifier.widthIn(min = 28.dp))
+            if (row.bpm.isNotEmpty()) Dim("${row.bpm} BPM", 12.sp)
             Spacer(Modifier.width(10.dp))
             if (row.key.isNotEmpty()) {
                 KeyChip(row.key, row.keyColor)
