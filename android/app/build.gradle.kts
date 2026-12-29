@@ -294,6 +294,28 @@ val checkShapes = tasks.register("checkShapes") {
 }
 tasks.named("preBuild") { dependsOn(checkShapes) }
 
+// Every page is the same dark, Tonearm.bg, which the app draws once behind
+// them all: anything filling the screen in another of the theme's plain
+// colours stops the build, naming where. A sheet or a card, by its shape, is
+// no page.
+val checkPageColour = tasks.register("checkPageColour") {
+    val sources = fileTree("src/main/java") { include("**/*.kt") }
+    inputs.files(sources)
+    doLast {
+        val filled = Regex("""fillMaxSize\(\)[^{\n]*(?:\n\s*\.[^{\n]*)*""")
+        val colour = Regex("""\.background\((?:Tonearm\.(?!bg\b)\w+|Palette\.\w+|Color\(0x[Ff]{2}\w+\))""")
+        val found = sources.files.flatMap { file ->
+            val text = file.readText()
+            filled.findAll(text).filter { colour.containsMatchIn(it.value) && "sheetShape" !in it.value && "panelShape" !in it.value }
+                .map { "${file.name}:${text.take(it.range.first).count { c -> c == '\n' } + 1}: ${it.value.trim()}" }
+        }
+        if (found.isNotEmpty()) {
+            throw GradleException("A page has no colour of its own; leave its background out:\n" + found.joinToString("\n"))
+        }
+    }
+}
+tasks.named("preBuild") { dependsOn(checkPageColour) }
+
 // A cover has the same corners on both apps: Theme.kt's artShape has the
 // steps of the Windows build's Theme.cover-corner, or the build stops.
 val checkCoverCorners = tasks.register("checkCoverCorners") {

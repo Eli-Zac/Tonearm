@@ -2758,7 +2758,7 @@ private object PinnedHeights {
  * A page whose header stays where it is while the page scrolls under it:
  * Home's, Explore's and Library's title, Search's box. The header itself
  * stays clear; whatever goes up under it fades out over its bottom edge.
- * Home's page is a `panel` under the header. The page starts just under the header, whole; scrolled, it is
+ * Home has its sky as a `panel` under the header. The page starts just under the header, whole; scrolled, it is
  * gone at the header's edge (a little under its chips) and fades back in
  * below it. A page runs its list up under the header (`PinnedSpace`
  * first, or `LocalPinnedHeight` added to its top padding) and hands that
@@ -2772,8 +2772,8 @@ fun PinnedHeaderPage(
      *  read while drawing so it keeps up with any fling. */
     list: LazyListState?,
     header: @Composable ColumnScope.() -> Unit,
-    /** The page is a panel, its top corners round, with this on it behind
-     *  the list: given how far the list is scrolled, in pixels, without end
+    /** Something behind the list, its top corners round and the page's own
+     *  colour round it: given how far the list is scrolled, in pixels, without end
      *  once its first item is gone. */
     panel: (@Composable (scrolled: () -> Float) -> Unit)? = null,
     body: @Composable () -> Unit,
@@ -2792,7 +2792,7 @@ fun PinnedHeaderPage(
     }
     Box(Modifier.fillMaxSize()) {
         if (panel != null && height > 0.dp) {
-            Box(Modifier.fillMaxSize().padding(top = height).clip(Tonearm.pageShape).background(Tonearm.island)) { panel(scrolled) }
+            Box(Modifier.fillMaxSize().padding(top = height).clip(Tonearm.pageShape)) { panel(scrolled) }
         }
         Box(
             // Not until the header is measured: it would start up under it.

@@ -38,6 +38,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
@@ -234,11 +235,11 @@ private fun DrawScope.light(scrolled: Float): Float {
     return 1f - t * t * (3f - 2f * t)
 }
 
-private fun DrawScope.picture(picture: ImageBitmap, x: Float, y: Float, scale: Float, alpha: Float = 1f) =
+private fun DrawScope.picture(picture: ImageBitmap, x: Float, y: Float, scale: Float, alpha: Float = 1f, tint: ColorFilter? = null) =
     withTransform({
         translate(x, y)
         scale(scale, scale, Offset.Zero)
-    }) { drawImage(picture, alpha = alpha) }
+    }) { drawImage(picture, alpha = alpha, colorFilter = tint) }
 
 private fun DrawScope.sky(picture: ImageBitmap, scrolled: Float) {
     val foot = HomeSky.foot.toPx()
@@ -258,6 +259,8 @@ private fun DrawScope.sky(picture: ImageBitmap, scrolled: Float) {
     }
 }
 
+private val pageTint = ColorFilter.tint(Tonearm.bg)
+
 /** What is over every sky: the moon, then the trees. */
 private fun DrawScope.over(scrolled: Float) {
     val foot = HomeSky.foot.toPx()
@@ -270,9 +273,10 @@ private fun DrawScope.over(scrolled: Float) {
         clipRect(bottom = foot - scrolled) { picture(it, x, y - scrolled / 2f, side / it.width, moonlight) }
     }
     HomeSky.trees?.let {
-        // Solid from six sevenths down, which is where the page begins.
+        // Solid from six sevenths down, which is where the page begins, so
+        // always in the page's colour, whatever the picture's own.
         val scale = max(size.width, 720.dp.toPx()) / it.width
-        picture(it, (size.width - it.width * scale) / 2f, foot - it.height * scale * 6f / 7f - scrolled, scale)
+        picture(it, (size.width - it.width * scale) / 2f, foot - it.height * scale * 6f / 7f - scrolled, scale, tint = pageTint)
     }
 }
 
