@@ -184,7 +184,7 @@ pub(crate) fn forget() {
 /// isn't one of those already, once its YouTube Music song is known.
 fn songs(youtube: &[Item], liked_on_spotify: &[Track], name: &str, channel: Option<&str>) -> Vec<Item> {
     let mut songs: Vec<Item> = youtube.iter().filter(|item| by_artist(item, name, channel)).cloned().collect();
-    for track in spotify_only(&songs, liked_on_spotify, name) {
+    for track in spotify_only(&songs, liked_on_spotify, name, channel) {
         let Some(Some(found)) = spotify::known(track) else { continue };
         if !songs.iter().any(|song| song.video_id.is_some() && song.video_id == found.video_id) {
             songs.push(spotify::song_item(track, Some(&found)));
@@ -197,14 +197,14 @@ fn songs(youtube: &[Item], liked_on_spotify: &[Track], name: &str, channel: Opti
 /// the count to show while some are still being looked for.
 fn count(youtube: &[Item], liked_on_spotify: &[Track], name: &str, channel: Option<&str>) -> usize {
     let youtube: Vec<Item> = youtube.iter().filter(|item| by_artist(item, name, channel)).cloned().collect();
-    youtube.len() + spotify_only(&youtube, liked_on_spotify, name).into_iter().filter(|track| spotify::known(track) != Some(None)).count()
+    youtube.len() + spotify_only(&youtube, liked_on_spotify, name, channel).into_iter().filter(|track| spotify::known(track) != Some(None)).count()
 }
 
 /// Looks for the YouTube Music songs of the artist's Spotify likes not
 /// looked for yet, and keeps what it finds. Blocks. Whether it looked.
 fn find_missing(client: &Client, youtube: &[Item], liked_on_spotify: &[Track], name: &str, channel: Option<&str>) -> bool {
     let youtube: Vec<Item> = youtube.iter().filter(|item| by_artist(item, name, channel)).cloned().collect();
-    let missing: Vec<&Track> = spotify_only(&youtube, liked_on_spotify, name).into_iter().filter(|track| spotify::known(track).is_none()).collect();
+    let missing: Vec<&Track> = spotify_only(&youtube, liked_on_spotify, name, channel).into_iter().filter(|track| spotify::known(track).is_none()).collect();
     for track in &missing {
         spotify::find(client, track);
     }
@@ -214,18 +214,30 @@ fn find_missing(client: &Client, youtube: &[Item], liked_on_spotify: &[Track], n
     !missing.is_empty()
 }
 
+/// By their channel, as two artists can share a name, and by name only where
+/// a channel isn't known.
 fn by_artist(item: &Item, name: &str, channel: Option<&str>) -> bool {
-    item.artists.iter().any(|(artist, id)| (id.is_some() && id.as_deref() == channel) || same_name(artist, name))
+    item.artists.iter().any(|(artist, id)| match (id.as_deref(), channel) {
+        (Some(id), Some(channel)) => id == channel,
+        _ => same_name(artist, name),
+    })
+}
+
+/// Whether the song is by another artist of the same name.
+fn by_namesake(item: &Item, name: &str, channel: Option<&str>) -> bool {
+    !by_artist(item, name, channel) && item.artists.iter().any(|(artist, _)| same_name(artist, name))
 }
 
 /// The artist's Spotify likes that aren't among `youtube`, the same song
-/// as Spotify syncing judges it.
-fn spotify_only<'t>(youtube: &[Item], liked_on_spotify: &'t [Track], name: &str) -> Vec<&'t Track> {
+/// as Spotify syncing judges it. Spotify's have only a name to go by, until
+/// their YouTube Music song says which artist of that name it is.
+fn spotify_only<'t>(youtube: &[Item], liked_on_spotify: &'t [Track], name: &str, channel: Option<&str>) -> Vec<&'t Track> {
     liked_on_spotify
         .iter()
         .filter(|track| {
             track.artists.iter().any(|artist| same_name(artist, name))
                 && !youtube.iter().any(|item| spotify::same_song_in(std::slice::from_ref(*track), item).is_some())
+                && !spotify::known(track).flatten().is_some_and(|found| by_namesake(&found, name, channel))
         })
         .collect()
 }
@@ -262,6 +274,17 @@ mod tests {
         // Only songs that can play are listed until Really Matter is found.
         let listed = songs(&youtube, &spotify, "Dice SoHo", Some("UC-Dice SoHo"));
         assert_eq!(listed.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), ["Switch Up"]);
+    }
+
+    #[test]
+    fn a_namesakes_songs_are_not_theirs() {
+        let by = |id: Option<&str>| Item { artists: vec![("Shelly".into(), id.map(Into::into))], ..song("Cross Your Mind", "Shelly", "a") };
+        assert!(by_artist(&by(Some("UC-band")), "Shelly", Some("UC-band")));
+        assert!(!by_artist(&by(Some("UC-band")), "Shelly", Some("UC-other")));
+        assert!(by_namesake(&by(Some("UC-band")), "Shelly", Some("UC-other")));
+        // The name alone, where either channel isn't known.
+        assert!(by_artist(&by(None), "shelly", Some("UC-other")));
+        assert!(by_artist(&by(Some("UC-band")), "Shelly", None));
     }
 
     /// One test, as they share what is kept.
