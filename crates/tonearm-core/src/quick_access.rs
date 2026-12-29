@@ -287,17 +287,16 @@ const MOST_ARTISTS: usize = 3;
 /// And mixes made for the listener.
 const MOST_MIXES: usize = 1;
 
-/// The shortcuts at Home's top: `count` of them, never one of `pins`, which
-/// both apps show themselves, nor of `but` (as `name_of` has them). They are
-/// the pages used most lately,
-/// then YouTube Music's picks (`suggested`) where there are few of those,
-/// each something to stay with a while. Songs only fill what is left.
-/// Tonearm Mixes have a row of their own right under them.
-pub fn picks(pins: &QuickAccess, taste: &crate::history::History, suggested: &[Item], count: usize, but: &[&str]) -> Vec<Item> {
-    let mut skip: HashSet<String> = pins.items().iter().filter_map(name_of).chain(but.iter().map(|b| b.to_string())).collect();
+/// The shortcuts at Home's top, `count` of them: the pages played most
+/// lately, pinned or not. Where there are few of those, `pins`, which were
+/// likely pinned for being played a lot, then YouTube Music's picks
+/// (`suggested`). Songs only fill what is left. Tonearm Mixes have a row of
+/// their own right under them.
+pub fn picks(pins: &QuickAccess, taste: &crate::history::History, suggested: &[Item], count: usize) -> Vec<Item> {
+    let mut skip = HashSet::new();
     let (songs, pages): (Vec<&Item>, Vec<&Item>) = suggested.iter().partition(|item| item.video_id.is_some());
-    let pages = taste.lately().into_iter().chain(pages.into_iter().cloned());
-    let played = taste.recent(true, count + skip.len()).into_iter().map(|song| crate::item_line::kept(&song));
+    let pages = taste.lately().into_iter().chain(pins.items().iter().chain(pages).cloned());
+    let played = taste.recent(true, count).into_iter().map(|song| crate::item_line::kept(&song));
     let songs = played.chain(songs.into_iter().cloned());
     let (mut artists, mut mixes) = (0, 0);
     let mut out: Vec<Item> = Vec::new();
@@ -631,18 +630,27 @@ mod tests {
         // The most used first.
         let used = [
             page(Kind::Artist, "UC1"), page(Kind::Artist, "UC2"), page(Kind::Artist, "UC3"), page(Kind::Artist, "UC4"),
-            page(Kind::Playlist, "Replay Mix"), page(Kind::Playlist, "My Mix 1"), page(Kind::Playlist, "tonearm:dj:01"), page(Kind::Playlist, "VLpinned"),
+            page(Kind::Playlist, "Replay Mix"), page(Kind::Playlist, "My Mix 1"), page(Kind::Playlist, "tonearm:dj:01"),
         ];
-        used.iter().enumerate().for_each(|(n, item)| taste.record(item, 10.0 - n as f64));
+        for (n, item) in used.iter().enumerate() {
+            taste.record(item, 0.5);
+            (0..9 - n).for_each(|_| taste.played_from(&item.title));
+        }
         taste.record(&song("played"), 1.0);
         let suggested = [song("suggested"), page(Kind::Artist, "MPLAUC1"), page(Kind::Album, "MPREb1")];
         let mut pins = QuickAccess::default();
         pins.put(page(Kind::Playlist, "VLpinned"));
-        // Three artists, one mix, no Tonearm mix, nothing pinned or twice.
-        assert_eq!(names(picks(&pins, &taste, &suggested, 8, &[])), ["UC1", "UC2", "UC3", "Replay Mix", "MPREb1", "played", "suggested"]);
-        assert_eq!(names(picks(&pins, &taste, &suggested, 4, &["UC2"])), ["UC1", "UC3", "UC4", "Replay Mix"]);
+        // Three artists, one mix, no Tonearm mix, nothing twice, and a pin
+        // that isn't played only where there is room.
+        assert_eq!(names(picks(&pins, &taste, &suggested, 8)), ["UC1", "UC2", "UC3", "Replay Mix", "VLpinned", "MPREb1", "played", "suggested"]);
+        assert_eq!(names(picks(&pins, &taste, &suggested, 4)), ["UC1", "UC2", "UC3", "Replay Mix"]);
+        // Played, it earns its place like any other.
+        let mut played = crate::history::History::default();
+        [&used[0], &page(Kind::Playlist, "VLpinned")].iter().for_each(|item| played.record(item, 0.5));
+        (0..5).for_each(|_| played.played_from("VLpinned"));
+        assert_eq!(names(picks(&pins, &played, &suggested, 2)), ["VLpinned", "UC1"]);
         // A new account has only YouTube Music's picks.
-        assert_eq!(names(picks(&pins, &Default::default(), &suggested, 8, &[])), ["MPLAUC1", "MPREb1", "suggested"]);
+        assert_eq!(names(picks(&pins, &Default::default(), &suggested, 8)), ["VLpinned", "MPLAUC1", "MPREb1", "suggested"]);
     }
 
     #[test]

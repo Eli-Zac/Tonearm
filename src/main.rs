@@ -9150,12 +9150,14 @@ impl App {
                 }
                 Moment::Scrobble => self.services.send(Event::Scrobble),
                 Moment::Counted(play) => {
-                    let item = {
+                    let (item, past_list) = {
                         let player = self.player.borrow();
-                        player.queue.current().cloned()
+                        (player.queue.current().cloned(), player.queue.past_list())
                     };
                     if let Some(item) = item.clone() {
-                        self.taste.borrow_mut().played_from(&self.playing_from.borrow().key);
+                        if !past_list {
+                            self.taste.borrow_mut().played_from(&self.playing_from.borrow().key);
+                        }
                         self.remember(&item, 0.75);
                         let play = play.clone();
                         self.disk.run(move || tonearm_core::listening::counted(&play, &item));

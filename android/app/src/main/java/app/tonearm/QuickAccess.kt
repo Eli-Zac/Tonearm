@@ -105,11 +105,11 @@ private val tileHeight: Dp
     @Composable get() = 54.dp * LocalDensity.current.fontScale.coerceIn(1f, 2f)
 
 /**
- * Quick access at the top of Home: the pins the desktop's side menu
- * lists, then what you use most lately (the core's `picks`), as the
- * desktop's shortcuts there (`ShortcutTile`), two by four and swiped page to page. A tap opens or plays, a long press
- * gives the menu; a pinned tile held and moved is dragged instead
- * (`TileDrag`).
+ * Quick access at the top of Home: a page of what you play most lately (the
+ * core's `picks`), as the desktop's shortcuts there (`ShortcutTile`), then
+ * the other pins the desktop's side menu lists, two by four and swiped page
+ * to page. A tap opens or plays, a long press gives the menu; a pin among
+ * the pins held and moved is dragged instead (`TileDrag`).
  */
 @Composable
 fun QuickAccessShelf(core: Core, actions: Actions) {
@@ -140,7 +140,8 @@ fun QuickAccessShelf(core: Core, actions: Actions) {
     // and how wide, for a hold at either side to turn the page.
     var origin by remember { mutableStateOf(Offset.Zero) }
     var shelfWidth by remember { mutableFloatStateOf(0f) }
-    val pinnedCount = tiles.indexOfFirst { !it.pinned }.let { if (it < 0) tiles.size else it }
+    // The pins in their order run from here to the end.
+    val firstPlaced = tiles.indexOfFirst { it.placed }.let { if (it < 0) tiles.size else it }
     fun drop() {
         val a = drag.from
         val b = drag.to
@@ -151,15 +152,16 @@ fun QuickAccessShelf(core: Core, actions: Actions) {
         if (folder != null) {
             dropped = tiles.filterIndexed { i, _ -> i != a }
             scope.launch {
-                val said = withContext(Dispatchers.IO) { runCatching { core.pinTileInto(a.toUInt(), folder.name) }.getOrDefault("") }
+                val said = withContext(Dispatchers.IO) { runCatching { core.pinTo(tiles[a].item, folder.name) }.getOrDefault("") }
                 if (said.isNotEmpty()) actions.notify(said)
                 QuickAccess.changed()
                 Prefs.syncSoon(core)
             }
         } else if (b in tiles.indices && b != a) {
-            dropped = tiles.toMutableList().also { it.add(b, it.removeAt(a)) }
+            val moved = tiles.toMutableList().also { it.add(b, it.removeAt(a)) }
+            dropped = moved
             scope.launch {
-                withContext(Dispatchers.IO) { runCatching { core.movePinTile(a.toUInt(), b.toUInt()) } }
+                withContext(Dispatchers.IO) { runCatching { core.movePinTile(moved[b], moved.getOrNull(b + 1)) } }
                 QuickAccess.changed()
                 Prefs.syncSoon(core)
             }
@@ -179,7 +181,7 @@ fun QuickAccessShelf(core: Core, actions: Actions) {
         val lo = pager.currentPage * PER_PAGE
         val hi = minOf(lo + PER_PAGE, tiles.size)
         drag.aim(
-            lo until minOf(hi, pinnedCount), lo until hi,
+            maxOf(lo, firstPlaced) until hi, lo until hi,
             { tiles.getOrNull(it)?.folder != null }, tiles.getOrNull(drag.from)?.folder != null,
         )
     }
@@ -231,7 +233,6 @@ fun QuickAccessShelf(core: Core, actions: Actions) {
             ) { page ->
                 val lo = page * PER_PAGE
                 val onPage = tiles.drop(lo).take(PER_PAGE)
-                val pinnedHere = lo until minOf(lo + onPage.size, pinnedCount)
                 Column(verticalArrangement = Arrangement.spacedBy(gap)) {
                     onPage.chunked(ACROSS).forEachIndexed { r, row ->
                         Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
@@ -242,7 +243,7 @@ fun QuickAccessShelf(core: Core, actions: Actions) {
                                     if (folder == null) actions.menu(tile.item)
                                     else folderMenu(core, folder) { renaming = true; open = OpenFolder(folder, TransformOrigin.Center) }
                                 }
-                                val held = n in pinnedHere
+                                val held = tile.placed
                                 val slide by animateOffsetAsState(
                                     drag.shift(n),
                                     if (drag.active) tween(180, easing = slideEasing) else snap(),
@@ -578,7 +579,7 @@ private fun FolderPanel(
             Column(verticalArrangement = Arrangement.spacedBy(gap)) {
                 onPage.chunked(ACROSS).forEach { row ->
                     Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
-                        row.forEach { item -> ShortcutTile(QuickTile(item, true, null), actions, Modifier.weight(1f)) }
+                        row.forEach { item -> ShortcutTile(QuickTile(item, true, false, null), actions, Modifier.weight(1f)) }
                         repeat(ACROSS - row.size) { Spacer(Modifier.weight(1f)) }
                     }
                 }
@@ -642,7 +643,7 @@ private fun QuickAccessSkeleton(actions: Actions) = Bones {
                 Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
                     repeat(ACROSS) { c ->
                         val item = remember { uniffi.tonearm_android.blankItem((r * ACROSS + c).toUInt()) }
-                        ShortcutTile(QuickTile(item, false, null), actions, Modifier.weight(1f))
+                        ShortcutTile(QuickTile(item, false, false, null), actions, Modifier.weight(1f))
                     }
                 }
             }

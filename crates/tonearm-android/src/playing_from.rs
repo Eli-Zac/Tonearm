@@ -96,9 +96,13 @@ impl Tonearm {
     /// The line for this phone's own queue, whatever it shows.
     pub(crate) fn own_playing_from(&self) -> Option<PlayingFrom> {
         let from = line(self.from.lock().unwrap().clone()?);
+        shown(if self.past_list() { from.based_on() } else { from })
+    }
+
+    /// The song playing is from the radio added after the list's end.
+    pub(crate) fn past_list(&self) -> bool {
         let current = self.queue.lock().unwrap().current().map(|s| s.video_id.clone());
-        let past = current.is_some_and(|id| self.topped.lock().unwrap().contains(&id));
-        shown(if past { from.based_on() } else { from })
+        current.is_some_and(|id| self.topped.lock().unwrap().contains(&id))
     }
 
     /// The queue was just replaced by a play from the app: it takes the

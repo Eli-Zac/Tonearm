@@ -17,9 +17,17 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Days for a score to fall to half.
 const HALF_LIFE_DAYS: f64 = 21.0;
-/// And for how much a page is used lately, which moves on within days.
+/// And for how much a page is played lately, which moves on within days.
 const LATELY_HALF_LIFE_DAYS: f64 = 3.0;
-/// What a song played from a page adds to it: five are an opening of it.
+/// What opening a page adds to that, where a song played from it adds 1:
+/// what is only looked at is seldom what is wanted next.
+const OPENED: f64 = 0.25;
+/// The most it comes to, so one long party doesn't stay ahead for a week.
+const PLENTY: f64 = 20.0;
+/// Below this a page isn't used lately at all: opened a week ago, or a song
+/// of it played two weeks ago.
+const FORGOTTEN: f64 = 0.05;
+/// What a song played from a page adds to the page's score.
 const PLAYED_FROM: f64 = 0.1;
 /// Entries kept. The weakest go first.
 const LIMIT: usize = 1500;
@@ -94,23 +102,80 @@ fn is_prompt(key: &str) -> bool {
     matches!(key, "tonearm:ytm-sign-in" | crate::spotify::CONNECT) || key.starts_with("FEmusic_")
 }
 
+/// How much a page is played lately, and at which times of day, on one device.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Use {
+    much: f64,
+    /// The same by part of the day, fading in weeks: a habit.
+    parts: [f64; 4],
+    at: u64,
+}
+
+/// Morning, afternoon, evening or night, where the listener is.
+fn part_of_day(when: u64) -> usize {
+    use chrono::{Local, TimeZone, Timelike};
+    match Local.timestamp_opt(when as i64, 0).earliest().map_or(12, |t| t.hour()) {
+        5..12 => 0,
+        12..17 => 1,
+        17..22 => 2,
+        _ => 3,
+    }
+}
+
+impl Use {
+    fn at(&self, now: u64) -> Use {
+        Use { much: faded(self.much, self.at, now, LATELY_HALF_LIFE_DAYS), parts: self.parts.map(|p| decayed(p, self.at, now)), at: now }
+    }
+
+    fn add(&mut self, weight: f64, when: u64) {
+        *self = self.at(when.max(self.at));
+        self.much += faded(weight, when, self.at, LATELY_HALF_LIFE_DAYS) * (1.0 - self.much / PLENTY).max(0.0);
+        self.parts[part_of_day(when)] += decayed(weight, when, self.at);
+    }
+
+    /// Up to twice as much at a time of day it is usually played. A few plays
+    /// are no habit yet.
+    fn worth(&self, now: u64) -> f64 {
+        self.much * (1.0 + self.parts[part_of_day(now)] / (self.parts.iter().sum::<f64>() + 5.0))
+    }
+
+    fn to_json(&self) -> Value {
+        let short = |n: f64| (n * 1000.0).round() / 1000.0;
+        json!([short(self.much), self.at, self.parts.map(short)])
+    }
+
+    fn from_json(v: &Value) -> Option<Use> {
+        let parts = std::array::from_fn(|i| v[2][i].as_f64().unwrap_or(0.0));
+        Some(Use { much: v[0].as_f64()?, at: v[1].as_u64()?, parts })
+    }
+
+    fn once(at: u64) -> Use {
+        let mut used = Use::default();
+        used.add(OPENED, at);
+        used
+    }
+}
+
 struct Entry {
     item: Item,
     score: f64,
-    /// As `score`, fading in days (`History::lately`).
-    lately: f64,
     at: u64,
+    /// A page's, here and on the account's other devices, by device id.
+    used: Use,
+    elsewhere: HashMap<String, Use>,
     /// The name, cover and song count came from the page itself this run
     /// (`freshen`): a card recorded after keeps them, as it may be older.
     from_page: bool,
 }
 
 impl Entry {
-    /// Adds `weight` from `when`, which may be before it was last used.
-    fn used(&mut self, weight: f64, when: u64) {
-        let latest = when.max(self.at);
-        self.lately = faded(self.lately, self.at, latest, LATELY_HALF_LIFE_DAYS) + faded(weight, when, latest, LATELY_HALF_LIFE_DAYS);
-        bump(&mut self.score, &mut self.at, weight, when);
+    fn lately(&self, now: u64) -> f64 {
+        let mut all = self.used.at(now);
+        for theirs in self.elsewhere.values().map(|used| used.at(now)) {
+            all.much += theirs.much;
+            (0..all.parts.len()).for_each(|i| all.parts[i] += theirs.parts[i]);
+        }
+        all.worth(now)
     }
 }
 
@@ -129,7 +194,15 @@ pub struct Elsewhere {
     /// One of them cleared the history then.
     cleared: Option<u64>,
     plays: Vec<(Item, u64)>,
-    pages: Vec<(Item, u64)>,
+    pages: Vec<Opened>,
+}
+
+/// A page another device played or opened last at `at`.
+struct Opened {
+    item: Item,
+    at: u64,
+    device: String,
+    used: Use,
 }
 
 /// Each comes once, so what this gives has to be kept (`History::take_in`,
@@ -141,13 +214,13 @@ pub fn elsewhere() -> Option<Elsewhere> {
     told(|devices| {
         for (device, theirs) in devices {
             let taken = theirs["taken"].as_u64().unwrap_or(0);
-            let new: Vec<(Item, u64)> = pages_from(&theirs["pages"]).into_iter().filter(|(_, at)| *at > taken).collect();
-            if let Some(last) = new.iter().map(|(_, at)| *at).max() {
+            let new: Vec<Opened> = pages_from(device, &theirs["pages"]).into_iter().filter(|page| page.at > taken).collect();
+            if let Some(last) = new.iter().map(|page| page.at).max() {
                 theirs["taken"] = json!(last);
             }
             // Another Google account's playlists may be private to it.
             let shared = crate::youtube_account::shared_with(device);
-            pages.extend(new.into_iter().filter(|(item, _)| shared || !item.browse_id.as_deref().is_some_and(|id| id.starts_with("VL"))));
+            pages.extend(new.into_iter().filter(|page| shared || !page.item.browse_id.as_deref().is_some_and(|id| id.starts_with("VL"))));
         }
     });
     let any = cleared.is_some() || !plays.is_empty() || !pages.is_empty();
@@ -169,8 +242,14 @@ fn told<T>(work: impl FnOnce(&mut serde_json::Map<String, Value>) -> T) -> T {
     out
 }
 
-fn pages_from(list: &Value) -> Vec<(Item, u64)> {
-    list.as_array().into_iter().flatten().filter_map(|page| Some((Item::from_json(&page[0]), page[1].as_u64()?))).collect()
+fn pages_from(device: &str, list: &Value) -> Vec<Opened> {
+    let page = |page: &Value| {
+        let at = page[1].as_u64()?;
+        // Earlier versions tell only when.
+        let used = Use::from_json(&page[2]).unwrap_or_else(|| Use::once(at));
+        Some(Opened { item: Item::from_json(&page[0]), at, device: device.to_string(), used })
+    };
+    list.as_array().into_iter().flatten().filter_map(page).collect()
 }
 
 /// The other devices', as the account's settings hold them.
@@ -237,9 +316,11 @@ impl History {
             if let Some(key) = key_of(&item) {
                 let score = e["score"].as_f64().unwrap_or(0.0);
                 let at = e["at"].as_u64().unwrap_or(0);
-                // Kept from before it was counted: as if used once.
-                let lately = e["lately"].as_f64().unwrap_or(score.min(1.0));
-                history.entries.insert(key, Entry { item, score, lately, at, from_page: false });
+                // Kept from before it was counted: as if opened then.
+                let used = Use::from_json(&e["used"]).unwrap_or_else(|| Use::once(at));
+                let theirs = e["elsewhere"].as_object().into_iter().flatten();
+                let elsewhere = theirs.filter_map(|(device, used)| Some((device.clone(), Use::from_json(used)?))).collect();
+                history.entries.insert(key, Entry { item, score, at, used, elsewhere, from_page: false });
             }
         }
         if let Some(map) = v["artists"].as_object() {
@@ -260,8 +341,11 @@ impl History {
             .map(|e| {
                 let mut v = e.item.to_json();
                 v["score"] = json!(e.score);
-                v["lately"] = json!(e.lately);
                 v["at"] = json!(e.at);
+                if e.item.video_id.is_none() {
+                    v["used"] = e.used.to_json();
+                    v["elsewhere"] = e.elsewhere.iter().map(|(device, used)| (device.clone(), used.to_json())).collect();
+                }
                 v
             })
             .collect();
@@ -296,14 +380,37 @@ impl History {
     /// start of a song a little, opening a page a little more.
     pub fn record(&mut self, item: &Item, weight: f64) {
         self.add(item, weight, now());
+        self.opened(item, now());
         self.prune(now());
     }
 
+    fn opened(&mut self, item: &Item, when: u64) {
+        if let Some(page) = key_of(item).and_then(|key| self.entries.get_mut(&key)) {
+            page.used.add(OPENED, when);
+        }
+    }
+
     /// A song was played from the page `key` (`PlayingFrom::key`), which
-    /// counts for the page too.
+    /// counts for the page too. Not one from the radio after its end.
     pub fn played_from(&mut self, key: &str) {
-        if let Some(page) = self.entries.get_mut(key).filter(|e| e.item.video_id.is_none()) {
-            page.used(PLAYED_FROM, now());
+        self.played_from_at(key, now());
+    }
+
+    fn played_from_at(&mut self, key: &str, when: u64) {
+        if key.is_empty() {
+            return;
+        }
+        // Most are kept under the key itself; an album or a playlist may
+        // play under its playlist's id.
+        let same = |id: &Option<String>| id.as_deref().is_some_and(|id| crate::quick_access::same_page(id, key));
+        let kept = if self.entries.contains_key(key) {
+            Some(key.to_string())
+        } else {
+            self.entries.iter().find(|(_, e)| same(&e.item.browse_id) || same(&e.item.playlist_id)).map(|(kept, _)| kept.clone())
+        };
+        if let Some(page) = kept.and_then(|kept| self.entries.get_mut(&kept)).filter(|e| e.item.video_id.is_none()) {
+            page.used.add(1.0, when);
+            bump(&mut page.score, &mut page.at, PLAYED_FROM, when);
         }
     }
 
@@ -316,11 +423,15 @@ impl History {
         for (item, at) in &news.plays {
             self.add(item, 1.0, *at);
         }
-        for (item, at) in &news.pages {
+        for Opened { item, at, device, used } in news.pages {
+            let Some(key) = key_of(&item) else { continue };
             // A page this device opened since, or took in before.
-            let known = key_of(item).and_then(|key| self.entries.get(&key)).is_some_and(|e| e.at >= *at);
-            if !known {
-                self.add(item, 0.5, *at);
+            if self.entries.get(&key).is_none_or(|e| e.at < at) {
+                self.add(&item, 0.5, at);
+            }
+            // All of that device's, so in the place of what it told before.
+            if let Some(entry) = self.entries.get_mut(&key) {
+                entry.elsewhere.insert(device, used);
             }
         }
         self.prune(now());
@@ -331,12 +442,13 @@ impl History {
         let entry = self.entries.entry(key).or_insert_with(|| Entry {
             item: item.clone(),
             score: 0.0,
-            lately: 0.0,
             at: now,
+            used: Use::default(),
+            elsewhere: HashMap::new(),
             from_page: false,
         });
         let latest = now >= entry.at;
-        entry.used(weight, now);
+        bump(&mut entry.score, &mut entry.at, weight, now);
         let artist = fold(&artist_of(item));
         // Who made a playlist isn't an artist listened to.
         if !artist.is_empty() && item.kind != Kind::Playlist {
@@ -438,15 +550,20 @@ impl History {
         entries.into_iter().take(limit).map(|e| with_cover(e.item.clone())).collect()
     }
 
-    /// The playlists, albums, artists and mixes used most these last days,
-    /// most first. Never of all time, which would hardly change.
+    /// The playlists, albums, artists and mixes played most these last days,
+    /// more so at this time of day, most first: what is likely played next.
+    /// Never of all time, which would hardly change.
     pub fn lately(&self) -> Vec<Item> {
-        let now = now();
+        self.lately_at(now())
+    }
+
+    fn lately_at(&self, now: u64) -> Vec<Item> {
         let mut pages: Vec<(&Entry, f64)> = self
             .entries
             .values()
             .filter(|e| e.item.video_id.is_none() && e.item.browse_id.is_some())
-            .map(|e| (e, faded(e.lately, e.at, now, LATELY_HALF_LIFE_DAYS)))
+            .map(|e| (e, e.lately(now)))
+            .filter(|(_, worth)| *worth >= FORGOTTEN)
             .collect();
         pages.sort_by(|a, b| b.1.total_cmp(&a.1).then(b.0.at.cmp(&a.0.at)));
         pages.into_iter().map(|(e, _)| with_cover(crate::item_line::kept(&e.item))).collect()
@@ -469,7 +586,7 @@ impl History {
                 if item.thumb.starts_with("file:") {
                     item.thumb.clear();
                 }
-                json!([crate::listening::slim(&item.to_json().to_string()), e.at])
+                json!([crate::listening::slim(&item.to_json().to_string()), e.at, e.used.to_json()])
             })
             .collect();
         while Value::from(pages.clone()).to_string().len() > TOLD_BYTES {
@@ -757,17 +874,61 @@ mod tests {
         let names = |h: &History| h.lately().into_iter().map(|i| i.title).collect::<Vec<_>>();
         let day = 86_400;
         let mut history = History::default();
-        // Opened daily for months, until two weeks ago.
-        (14..100).rev().for_each(|ago| history.add(&page("VLold"), 0.5, now() - ago * day));
-        history.add(&page("VLnew"), 0.5, now() - day);
-        assert_eq!(names(&history), ["VLnew", "VLold"]);
-        assert!(history.entries["VLold"].score > history.entries["VLnew"].score);
-        // Listening to one counts, not only opening it.
-        history.add(&page("VLplayed"), 0.5, now() - day);
-        (0..10).for_each(|_| history.played_from("VLplayed"));
-        assert_eq!(names(&history), ["VLplayed", "VLnew", "VLold"]);
-        history.played_from("VLunknown");
+        let open = |h: &mut History, id: &str, ago: u64| {
+            h.add(&page(id), 0.5, now() - ago);
+            h.opened(&page(id), now() - ago);
+        };
+        // Played daily for months, until two weeks ago.
+        for ago in (14..100).rev() {
+            open(&mut history, "VLold", ago * day);
+            (0..9).for_each(|_| history.played_from_at("VLold", now() - ago * day));
+        }
+        (0..3).for_each(|_| open(&mut history, "VLlooked at", day));
+        open(&mut history, "VLplayed", 2 * day);
+        (0..9).for_each(|_| history.played_from_at("PL", now()));
+        (0..2).for_each(|_| history.played_from_at("played", now() - 2 * day));
+        // Looked at three times is less than two songs played, days before.
+        assert_eq!(names(&history), ["VLplayed", "VLold", "VLlooked at"]);
+        assert!(history.entries["VLold"].score > history.entries["VLplayed"].score);
         assert_eq!(history.entries.len(), 3);
+        // Opened once, long ago: not used lately.
+        open(&mut history, "VLonce", 10 * day);
+        assert_eq!(names(&history).len(), 3);
+        // Hundreds of songs in one evening are no more than plenty.
+        (0..300).for_each(|_| history.played_from_at("VLonce", now()));
+        assert!(history.entries["VLonce"].used.much <= PLENTY);
+    }
+
+    #[test]
+    fn a_habit_comes_first_at_its_time_of_day() {
+        use chrono::{Duration, Local, TimeZone};
+        let page = |id: &str| Item { kind: Kind::Playlist, title: id.into(), browse_id: Some(id.into()), ..Item::default() };
+        let today = Local::now().date_naive();
+        let at = |ago: i64, hour: u32| {
+            let time = (today - Duration::days(ago)).and_hms_opt(hour, 0, 0).unwrap();
+            Local.from_local_datetime(&time).earliest().unwrap().timestamp() as u64
+        };
+        let mut h = History::default();
+        for (id, hour) in [("VLmorning", 8), ("VLevening", 19)] {
+            h.add(&page(id), 0.5, at(9, hour));
+            (2..9).rev().for_each(|ago| (0..5).for_each(|_| h.played_from_at(id, at(ago, hour))));
+        }
+        let first = |h: &History, when| h.lately_at(when)[0].title.clone();
+        assert_eq!(first(&h, at(1, 8)), "VLmorning");
+        assert_eq!(first(&h, at(1, 19)), "VLevening");
+        // Kept and read again, and told to another device, it is the same.
+        let told = h.told().unwrap();
+        let mut other = History::default();
+        for _ in 0..2 {
+            let pages = pages_from("pc", &serde_json::from_str(&told).unwrap());
+            other.take_in(Elsewhere { cleared: None, plays: Vec::new(), pages });
+        }
+        assert_eq!(first(&other, at(1, 8)), "VLmorning");
+        let much = |e: &Entry| e.lately(at(1, 8));
+        assert!((much(&other.entries["VLmorning"]) - much(&h.entries["VLmorning"])).abs() < 0.01);
+        let kept: Value = serde_json::from_str(&other.serialize()).unwrap();
+        let used = |e: &Value| Use::from_json(&e["elsewhere"]["pc"]).unwrap().much;
+        assert!(kept["entries"].as_array().unwrap().iter().all(|e| used(e) > 0.0));
     }
 
     #[test]
@@ -802,6 +963,10 @@ mod tests {
         Item { kind: Kind::Album, title: id.into(), browse_id: Some(id.into()), ..Item::default() }
     }
 
+    fn opened_on(id: &str, at: u64) -> Opened {
+        Opened { item: album(id), at, device: "pc".into(), used: Use::once(at) }
+    }
+
     #[test]
     fn plays_elsewhere_count_as_if_made_here() {
         let day = 86_400;
@@ -818,20 +983,20 @@ mod tests {
     #[test]
     fn a_page_opened_elsewhere_comes_back_once() {
         let mut h = History::default();
-        let mut opened = |at| h.take_in(Elsewhere { cleared: None, plays: Vec::new(), pages: vec![(album("MPRE1"), at)] });
+        let mut opened = |at| h.take_in(Elsewhere { cleared: None, plays: Vec::new(), pages: vec![opened_on("MPRE1", at)] });
         opened(100);
         opened(100);
         let before = h.entries["MPRE1"].score;
         assert_eq!((before, h.entries["MPRE1"].at), (0.5, 100));
         // And what this device tells is what another takes.
         let told = h.told().unwrap();
-        assert_eq!(pages_from(&serde_json::from_str(&told).unwrap())[0].0.browse_id.as_deref(), Some("MPRE1"));
+        assert_eq!(pages_from("pc", &serde_json::from_str(&told).unwrap())[0].item.browse_id.as_deref(), Some("MPRE1"));
     }
 
     #[test]
     fn a_history_cleared_elsewhere_goes_here_up_to_then() {
         let mut h = History::default();
-        let pages = vec![(album("old"), 100), (album("new"), 300)];
+        let pages = vec![opened_on("old", 100), opened_on("new", 300)];
         h.take_in(Elsewhere { cleared: None, plays: Vec::new(), pages });
         h.take_in(Elsewhere { cleared: Some(200), plays: Vec::new(), pages: Vec::new() });
         assert_eq!(h.entries.keys().collect::<Vec<_>>(), ["new"]);

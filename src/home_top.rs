@@ -274,11 +274,10 @@ impl App {
         RowData { kind: TOP, style: tiles.div_ceil(TILES / 2) as i32, ..RowData::default() }
     }
 
-    /// Fills the shortcuts, as the Android build fills Quick access after its
-    /// pins, which are in the side menu here. Not with the liked songs, which
-    /// Shuffle your likes is over them for.
+    /// Fills the shortcuts, as the Android build fills the first page of
+    /// Quick access.
     pub(crate) fn fill_home_tiles(self: &Rc<Self>) {
-        let picks = quick_access::picks(&self.quick_access.borrow(), &self.taste.borrow(), &quick_access::suggested(), TILES, &["LM", spotify::LIKED]);
+        let picks = quick_access::picks(&self.quick_access.borrow(), &self.taste.borrow(), &quick_access::suggested(), TILES);
         let (generation, model) = {
             let mut top = self.home_top.borrow_mut();
             top.generation += 1;

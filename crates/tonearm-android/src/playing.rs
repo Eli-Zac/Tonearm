@@ -623,7 +623,7 @@ impl Tonearm {
                 Moment::Counted(play) => {
                     let song = self.current_song();
                     if let Some(song) = &song {
-                        if let Some(from) = self.own_playing_from() {
+                        if let Some(from) = self.own_playing_from().filter(|_| !self.past_list()) {
                             self.taste.lock().unwrap().played_from(&from.key);
                         }
                         self.remember(song, 0.75);
