@@ -2288,6 +2288,18 @@ fun headerRatio(banner: Boolean): Float {
     return maxOf(if (banner) 1.25f else 1f, screen.screenWidthDp / (screen.screenHeightDp * 0.6f))
 }
 
+/** From clear at [from] of the way down to all [color] at the foot, eased at
+ *  both ends: a straight fade shows a line where it starts and stops. */
+private fun meltInto(color: Color, from: Float): Brush {
+    val steps = 16
+    return Brush.verticalGradient(
+        *Array(steps + 1) { i ->
+            val t = i / steps.toFloat()
+            (from + (1f - from) * t) to color.copy(alpha = t * t * (3f - 2f * t))
+        },
+    )
+}
+
 /**
  * The top of every page with art: `art` across the full width, from the top
  * edge, fading into the page from part way down, with `over` on top (the
@@ -2300,14 +2312,7 @@ private fun HeaderTop(banner: Boolean, art: @Composable BoxScope.() -> Unit, ove
         Box(Modifier.fillMaxSize().staysPut()) {
             art()
             // A square cover keeps more of itself clear before the fade.
-            Box(
-                Modifier.fillMaxSize().background(
-                    Brush.verticalGradient(
-                        (if (banner) 0.45f else 0.6f) to Color.Transparent,
-                        1f to Tonearm.bg,
-                    ),
-                ),
-            )
+            Box(Modifier.fillMaxSize().background(remember(banner) { meltInto(Tonearm.bg, if (banner) 0.15f else 0.3f) }))
         }
         over()
     }
