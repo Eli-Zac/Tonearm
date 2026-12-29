@@ -15,7 +15,7 @@
 //!   explicit and no clean one.
 //! - A song no one labels goes by its lyrics, once they are shown.
 //!
-//! What the user says of a song always holds. Answers are kept on the device.
+//! Answers are kept on the device.
 //! A list's songs are looked up behind it, a few a second, signed out so
 //! that nothing lands in the user's search history.
 
@@ -46,17 +46,11 @@ enum Answer {
     /// No, though its lyrics swear: not asked again when they next show.
     SurelyNo,
     Yes,
-    UserNo,
-    UserYes,
 }
 
 impl Answer {
     fn explicit(self) -> bool {
-        matches!(self, Answer::Yes | Answer::UserYes)
-    }
-
-    fn by_user(self) -> bool {
-        matches!(self, Answer::UserNo | Answer::UserYes)
+        self == Answer::Yes
     }
 
     fn code(self) -> u64 {
@@ -64,7 +58,7 @@ impl Answer {
     }
 
     fn from_code(code: u64) -> Option<Answer> {
-        [Answer::No, Answer::SurelyNo, Answer::Yes, Answer::UserNo, Answer::UserYes].into_iter().find(|a| a.code() == code)
+        [Answer::No, Answer::SurelyNo, Answer::Yes].into_iter().find(|a| a.code() == code)
     }
 }
 
@@ -114,7 +108,7 @@ fn answers() -> MutexGuard<'static, HashMap<String, (Answer, u64)>> {
             .unwrap_or_default();
         Mutex::new(kept.into_iter().filter_map(|(id, (code, at))| {
             let answer = Answer::from_code(code)?;
-            (answer.by_user() || at >= RULES_SINCE).then_some((id, (answer, at)))
+            (at >= RULES_SINCE).then_some((id, (answer, at)))
         }).collect())
     }))
 }
@@ -127,7 +121,7 @@ fn save() {
         let mut answers = answers();
         if answers.len() > KEEP {
             let mut noes: Vec<(u64, String)> =
-                answers.iter().filter(|(_, (a, _))| !a.explicit() && !a.by_user()).map(|(id, (_, at))| (*at, id.clone())).collect();
+                answers.iter().filter(|(_, (a, _))| !a.explicit()).map(|(id, (_, at))| (*at, id.clone())).collect();
             noes.sort_unstable();
             for (_, id) in noes.into_iter().take(KEEP / 4) {
                 answers.remove(&id);
@@ -146,17 +140,8 @@ fn now() -> u64 {
 }
 
 fn note(id: &str, answer: Answer) {
-    let was = {
-        let mut answers = answers();
-        let was = answers.get(id).map(|(a, _)| *a);
-        // The user may have said while it was looked up.
-        if was.is_some_and(Answer::by_user) && !answer.by_user() {
-            return;
-        }
-        answers.insert(id.to_string(), (answer, now()));
-        was
-    };
-    if was.is_some_and(Answer::explicit) != answer.explicit() || answer.by_user() {
+    let was = answers().insert(id.to_string(), (answer, now())).map(|(a, _)| a);
+    if was.is_some_and(Answer::explicit) != answer.explicit() {
         if let Some(found) = FOUND.get() {
             found(id, answer.explicit());
         }
@@ -165,11 +150,7 @@ fn note(id: &str, answer: Answer) {
 
 /// Whether the song is explicit, as far as is known.
 pub fn is_explicit(item: &Item) -> bool {
-    let known = item.video_id.as_deref().and_then(|id| answers().get(id).map(|(a, _)| *a));
-    match known {
-        Some(answer) if answer.by_user() => answer.explicit(),
-        known => item.explicit || known.is_some_and(Answer::explicit),
-    }
+    item.explicit || item.video_id.as_deref().is_some_and(|id| answers().get(id).is_some_and(|(a, _)| a.explicit()))
 }
 
 /// `is_explicit` for a song about to be shown: one not known yet is looked
@@ -179,17 +160,11 @@ pub fn show(item: &Item) -> bool {
         return true;
     }
     let Some(id) = item.video_id.as_deref() else { return false };
-    let fresh = answers().get(id).is_some_and(|(a, at)| a.by_user() || now().saturating_sub(*at) < RECHECK_DAYS * 86_400);
+    let fresh = answers().get(id).is_some_and(|(_, at)| now().saturating_sub(*at) < RECHECK_DAYS * 86_400);
     if FOUND.get().is_some() && !fresh && item.kind == Kind::Song && !item.episode && !crate::song_version::metered() {
         want(song_of(item, id), false);
     }
     false
-}
-
-/// The user says whether the song is explicit.
-pub fn set(video_id: &str, explicit: bool) {
-    note(video_id, if explicit { Answer::UserYes } else { Answer::UserNo });
-    std::thread::spawn(save);
 }
 
 /// The song's lyrics are here: with strong swearing in them, a song without
@@ -204,11 +179,6 @@ pub(crate) fn lyrics_came(q: &crate::lyrics::Query, lines: &[crate::lyrics::Line
     }
     let song = Song { id: q.video_id.into(), title: q.title.into(), artist: q.artist.into(), seconds: q.seconds, video: q.video };
     want(song, true);
-}
-
-/// What to tell the user after `set`.
-pub fn set_words(title: &str, explicit: bool) -> String {
-    format!("Marked {title} as {}explicit", if explicit { "" } else { "not " })
 }
 
 // ---------------------------------------------------------------- lookups

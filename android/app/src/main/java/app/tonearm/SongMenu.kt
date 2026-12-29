@@ -461,7 +461,6 @@ private fun menuPicker(
             // The app opens Android's save screen: the menu is closing.
             is MenuAction.SaveToFile -> SongSaver.pending = item
             is MenuAction.Enhance -> host.run { core.enhanceVocals(item) }
-            is MenuAction.MarkExplicit -> host.run { item.videoId?.let { core.markExplicit(it, item.title, action.explicit) } }
             is MenuAction.EditOrder -> item.browseId?.let { EditOrder.flow.tryEmit(it.removePrefix("VL")) }
             is MenuAction.TogglePin -> host.run {
                 val told = core.togglePin(item)

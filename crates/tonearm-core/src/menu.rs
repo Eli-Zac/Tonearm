@@ -143,8 +143,6 @@ pub enum Action {
     /// Shares the mix into or out of the song playing as a link
     /// (docs/transition-share.md).
     ShareTransition,
-    /// Says the song is explicit, or isn't (`explicit::set`).
-    MarkExplicit(bool),
     /// Reports the last mix heard as sounding off (docs/mix-reports.md).
     ReportMix,
     /// Shares this link to the item, on YouTube Music or Spotify.
@@ -311,8 +309,6 @@ fn song_menu(item: &Item, video_id: &str, context: &Context) -> Menu {
     if context.enhances && karaoke::kept_better(video_id).is_none() {
         more.push(Line::new("Enhance vocals", Icon::Vocals, Action::Enhance));
     }
-    let explicit = crate::explicit::is_explicit(item);
-    more.push(Line::new(if explicit { "Mark as not explicit" } else { "Mark as explicit" }, Icon::Edit, Action::MarkExplicit(!explicit)));
     menu.fold(more);
     menu
 }
@@ -723,7 +719,7 @@ mod tests {
         let menu = menu(&song(), &Context { downloads: true, ..signed_in() });
         assert_eq!(buttons(&menu), ["Play next", "Playlist", "Share"]);
         assert_eq!(labels(&menu.lines), ["Start radio", "Add to queue", "Go to album", "Go to artist", "Download", "More"]);
-        assert_eq!(labels(&menu.more), ["Pin to Quick access", "Save to file…", "Mark as explicit"]);
+        assert_eq!(labels(&menu.more), ["Pin to Quick access", "Save to file…"]);
         assert_eq!(menu.like.map(|l| (l.label, l.action, l.on)), Some(("Like".into(), Action::Like, false)));
         // B has no page, so Go to artist goes straight to A.
         assert_eq!(menu.lines[3].action, Action::Browse("UCa".into()));
@@ -735,7 +731,7 @@ mod tests {
         let on = menu(&song(), &context);
         assert_eq!(buttons(&on), ["Pin", "Playlist", "Share"]);
         assert_eq!(labels(&on.lines), ["Start radio", "Go to album", "Go to artist", "Download", "More"]);
-        assert_eq!(labels(&on.more), ["Save to file…", "Sound sync", "Report last mix", "Mark as explicit"]);
+        assert_eq!(labels(&on.more), ["Save to file…", "Sound sync", "Report last mix"]);
         assert_eq!(on.like.map(|l| (l.label, l.action, l.on)), Some(("Unlike".into(), Action::LikePlaying, true)));
         let pinned = menu(&song(), &Context { pinned: true, ..context });
         assert_eq!((pinned.buttons[0].short.as_str(), pinned.buttons[0].on), ("Pinned", true));
@@ -770,8 +766,7 @@ mod tests {
         let menu = menu(&song(), &Context::default());
         assert_eq!(buttons(&menu), ["Play next", "Share"]);
         assert_eq!(menu.like, None);
-        assert_eq!(labels(&menu.lines).last(), Some(&"More"));
-        assert_eq!(labels(&menu.more), ["Pin to Quick access", "Mark as explicit"]);
+        assert_eq!(labels(&menu.lines).last(), Some(&"Pin to Quick access"));
     }
 
     #[test]

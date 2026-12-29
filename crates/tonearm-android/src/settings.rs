@@ -250,12 +250,6 @@ impl Tonearm {
         *crate::EXPLICIT.lock().unwrap() = Some(marks);
     }
 
-    /// The user says whether a song is explicit. What to tell them.
-    pub fn mark_explicit(&self, video_id: String, title: String, explicit: bool) -> String {
-        tonearm_core::explicit::set(&video_id, explicit);
-        tonearm_core::explicit::set_words(&title, explicit)
-    }
-
     /// A music video's picture alone (no sound), to show in step with the
     /// song: its link and the user agent to fetch it with. None for a song
     /// with no music video, or none to be had. Blocks on the network.
