@@ -20078,24 +20078,27 @@ export component AppWindow inherits Window {
                 padding-right: 20px;
                 // A few lines from where the song is, straight on the panel.
                 // Opens the lyrics. Their room, with the gap under it, eases
-                // open and closed, sliding the cards; it stays while the next
-                // song's lyrics load.
+                // open and closed, sliding the cards. It stays as it is while
+                // the next song's lyrics are looked for, and opens for what
+                // stands in for them if that takes long.
                 lyrics-room := Rectangle {
                     property <bool> ready: root.has-track && root.lyrics-state == 2 && root.lyrics-preview.length > 0;
                     property <bool> loading: root.has-track && root.lyrics-state == 1;
+                    property <bool> looking: self.loading && root.lyrics-sought;
                     property <bool> open;
                     // The panel is made afresh each time it opens or is
                     // peeked at: lyrics already there are simply there, and
                     // only a change slides.
                     property <bool> slides;
                     function settle() {
-                        if !self.loading {
-                            self.open = self.ready;
+                        if self.looking || !self.loading {
+                            self.open = self.looking || self.ready;
                         }
                     }
                     init => { self.settle(); }
                     changed ready => { self.slides = true; self.settle(); }
                     changed loading => { self.slides = true; self.settle(); }
+                    changed looking => { self.slides = true; self.settle(); }
                     property <float> shown: self.open ? 1 : 0;
                     animate shown { duration: self.slides ? 320ms : 0ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
                     // As the lyrics view's.
