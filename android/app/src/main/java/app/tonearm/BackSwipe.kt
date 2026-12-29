@@ -18,6 +18,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 // The system's own curve for a back swipe: most of the way early on.
 private val curve = CubicBezierEasing(0.1f, 0.1f, 0f, 1f)
@@ -47,7 +48,15 @@ class BackSwipe(private val scope: CoroutineScope) {
     var going by mutableStateOf(false)
         private set
 
+    /** How far a page has faded, 0 to 1. It runs on its own time once the
+     *  pull is far enough: tied to the finger, a quick swipe rushed it and a
+     *  slow one rested with both pages showing. */
+    var faded by mutableFloatStateOf(0f)
+        private set
+
     private var settling: Job? = null
+    private var fading: Job? = null
+    private var fadesTo = 0f
 
     /** What is left of the pull while a sheet's own slide takes over: both
      *  run on one curve, so together they only ever go down. */
@@ -55,15 +64,26 @@ class BackSwipe(private val scope: CoroutineScope) {
 
     internal fun follow(event: BackEventCompat) {
         settling?.cancel()
+        if (going) {
+            fading?.cancel()
+            faded = 0f
+            fadesTo = 0f
+        }
         gone = 0f
         going = false
         held = true
         pull = curve.transform(event.progress)
+        // Further to start than to undo, so a still finger can't flicker it.
+        fade(if (pull > (if (fadesTo == 1f) FADES_UNTIL else FADES_FROM)) 1f else 0f)
     }
 
-    internal fun giveUp() = settle {
-        animate(pull, 0f, animationSpec = tween(200, easing = FastOutSlowInEasing)) { v, _ -> pull = v }
-        held = false
+    internal fun giveUp() {
+        fade(0f)
+        settle {
+            animate(pull, 0f, animationSpec = tween(200, easing = FastOutSlowInEasing)) { v, _ -> pull = v }
+            fading?.join()
+            held = false
+        }
     }
 
     internal fun go() {
@@ -71,11 +91,25 @@ class BackSwipe(private val scope: CoroutineScope) {
         // A press of the back button has nothing to carry on from.
         if (pull == 0f) return
         going = true
+        fade(1f)
         settle {
             animate(0f, 1f, animationSpec = tween(220, easing = FastOutSlowInEasing)) { v, _ -> gone = v }
+            fading?.join()
             going = false
             pull = 0f
             gone = 0f
+            faded = 0f
+            fadesTo = 0f
+        }
+    }
+
+    private fun fade(to: Float) {
+        if (to == fadesTo) return
+        fadesTo = to
+        fading?.cancel()
+        fading = scope.launch {
+            val time = (FADE_MS * abs(to - faded)).toInt()
+            animate(faded, to, animationSpec = tween(time, easing = FastOutSlowInEasing)) { v, _ -> faded = v }
         }
     }
 
@@ -119,14 +153,12 @@ internal const val SINK = 0.2f
 /** A whole page going back with [swipe]: it fades where it stands, so what it
  *  shares with the page under it (the account's picture, the corner buttons)
  *  never moves or shows twice, and a held swipe shows all of that page. */
-fun Modifier.fadesWith(swipe: BackSwipe): Modifier = graphicsLayer {
-    alpha = (1f - FastOutSlowInEasing.transform(((swipe.pull - FADES_FROM) / FADES_OVER).coerceIn(0f, 1f))) * (1f - swipe.gone)
-}
+fun Modifier.fadesWith(swipe: BackSwipe): Modifier = graphicsLayer { alpha = 1f - swipe.faded }
 
-// A short stretch of the pull, about where letting go starts to count: both
-// pages' words show in it, so a swipe should seldom rest there.
-private const val FADES_FROM = 0.28f
-private const val FADES_OVER = 0.2f
+/** How long a page takes to fade, and how far the pull starts and undoes it. */
+private const val FADE_MS = 350
+private const val FADES_FROM = 0.3f
+private const val FADES_UNTIL = 0.2f
 
 /**
  * The page in sight, [now], and while [swipe] is held the one Back leads to,
