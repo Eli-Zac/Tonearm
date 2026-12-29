@@ -911,9 +911,10 @@ export global Theme {
     // The corners of a panel, a card, a row with a cover and a big cover, as the
     // phone's Tonearm.panel.
     out property <length> radius: 12px;
-    // A cover's corners, by its size: small covers small corners.
+    // A cover's corners, by its size: small covers small corners. The phone's
+    // Tonearm.artShape has the same steps, which its build checks.
     public pure function cover-corner(size: length) -> length {
-        return size < 40px ? 4px : size < 100px ? 8px : self.radius;
+        return size < 40px ? 4px : size < 48px ? 6px : size < 100px ? 8px : self.radius;
     }
     // Every button, chip, icon button and search box has corners a
     // quarter of its height (`self.height / 4`), on both apps (the phone's
@@ -10307,6 +10308,15 @@ export global HomeTop {
     public pure function height(rows: int) -> length {
         return self.tiles-y + 4px + rows * (self.tile-h + self.tile-gap);
     }
+    // How many shortcuts fit side by side across `width`.
+    public pure function across(width: length) -> int {
+        return width >= 860px ? 4 : width >= 600px ? 3 : width >= 400px ? 2 : 1;
+    }
+    // One under another they take twice the rows, so as many show as in two
+    // columns, and this much more room than `height`.
+    public pure function more(width: length, rows: int) -> length {
+        return self.across(width) == 1 ? rows * (self.tile-h + self.tile-gap) : 0px;
+    }
 }
 
 // Holiday themes: whether Tonearm is dressed for Christmas
@@ -13030,7 +13040,7 @@ component HomeTile inherits ArtRow {
 }
 
 // Home's top, over the sky: the greeting, what to carry on with, and Quick
-// access's shortcuts, two rows of as many as fit.
+// access's shortcuts, two rows of as many as fit, or four in one column.
 component HomeTopRow inherits Rectangle {
     // The song in the player, if there is one.
     in property <string> title;
@@ -13046,7 +13056,7 @@ component HomeTopRow inherits Rectangle {
     property <float> now: HomeTop.here ? LyricsIn.whole : 0;
     animate now { duration: LyricsIn.whole * 1ms; }
     property <bool> song: root.title != "";
-    property <int> across: root.width >= 860px ? 4 : root.width >= 600px ? 3 : 2;
+    property <int> across: HomeTop.across(root.width);
     property <length> tile-w: (root.width - (root.across - 1) * HomeTop.tile-gap) / root.across;
     for b in [false, true]: HelloLine {
         x: 0;
@@ -13099,7 +13109,7 @@ component HomeTopRow inherits Rectangle {
         x: mod(i, root.across) * (root.tile-w + HomeTop.tile-gap);
         y: HomeTop.tiles-y + floor(i / root.across) * (HomeTop.tile-h + HomeTop.tile-gap);
         width: root.tile-w;
-        visible: i < root.across * root.rows;
+        visible: i < max(2, root.across) * root.rows;
         item: tile;
         song-source: 12;
         clicked => { HomeTop.tile-open(i); }
@@ -14726,7 +14736,7 @@ export component AppWindow inherits Window {
         triggered => { root.lyrics-sought = true; }
     }
     // Which of its lines lyrics have taken over, here and in the preview:
-    // made anew, all false, with each song's rows.
+    // made anew, all false, as each search starts.
     in-out property <[bool]> lyrics-taken;
     in-out property <[bool]> preview-taken;
     // How far that has faded in: as slowly as the lyrics do.
@@ -15633,14 +15643,17 @@ export component AppWindow inherits Window {
             + root.row-tally.nines * 64px
             + root.row-tally.grids * SongGrids.height
             + root.row-tally.chips * 52px
-            + root.row-tally.home
+            + (root.row-tally.home > 0px ? root.row-tally.home + root.home-more(root.rows[0].style) : 0px)
             + root.row-tally.others * 120px
             + (root.row-tally.wrapped > 0 ? CardGrid.height(width - 32px, root.row-tally.wrapped-cards, root.row-tally.wrapped-wide) : 0px);
     }
+    // What Home's top, a page's first row, takes over `HomeTop.height`.
+    pure function home-more(rows: int) -> length { return HomeTop.more(root.page-w - 2 * Edge.page, rows); }
     // Where `row` starts down the page list, exactly, as `row-height`
     // gives the rows above it.
     pure function row-top(row: RowData, width: length) -> length {
-        return row.top * 1px + row.heroes-before * (hero-height + 12px) + row.mixed-before * 34px * mix-level
+        return row.top * 1px + (root.row-tally.home > 0px && row.top > 0 ? root.home-more(root.rows[0].style) : 0px)
+            + row.heroes-before * (hero-height + 12px) + row.mixed-before * 34px * mix-level
             + row.asides-before * root.aside-room
             + (row.wrapped-cards-before > 0 ? CardGrid.height(width - 32px, row.wrapped-cards-before, root.row-tally.wrapped-wide) : 0px);
     }
@@ -15674,7 +15687,7 @@ export component AppWindow inherits Window {
             : kind == 19 ? 0px
             : kind == 20 ? root.aside-room
             : kind == 21 ? 206px
-            : kind == 22 ? HomeTop.height(style)
+            : kind == 22 ? HomeTop.height(style) + root.home-more(style)
             : 120px;
     }
 
@@ -15782,6 +15795,9 @@ export component AppWindow inherits Window {
     // with it without saying so.
     out property <bool> now-playing-expanded: root.expand-t > 0;
     animate expand-t { duration: 320ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    // Its words show only once it hides most of the page under it, and go
+    // first as it closes, so they never lie over the page's own.
+    property <float> expand-words: max(0, expand-t * 2 - 1);
     // Another panel open beside it, which the view makes room for.
     property <bool> np-beside: np-shown && panel != 3;
     property <float> beside-t: np-beside ? 1 : 0;
@@ -22894,7 +22910,7 @@ export component AppWindow inherits Window {
         width: max(0px, self.right - self.x);
         height: 36px;
         visible: !root.video-full;
-        opacity: root.expand-t;
+        opacity: root.expand-words;
         room-name := Text {
             x: 0;
             y: 0;
@@ -22947,7 +22963,7 @@ export component AppWindow inherits Window {
         visible: !root.video-full && ((root.lyrics-t > 0 && root.panel-t > 0) || wide);
         // Fades as the panel closes: drawn at window level, the panel's
         // edge does not clip it.
-        opacity: wide ? root.expand-t : root.lyrics-t * root.panel-t;
+        opacity: wide ? root.expand-words : root.lyrics-t * root.panel-t;
         x: wide ? root.wide-x + root.wide-width * root.art-share : root.panel-x;
         y: wide ? top-bar + 72px : top-bar + 56px + root.panel-rise(root.lyrics-t);
         width: wide ? root.wide-width * (1 - root.art-share) - 32px : panel-width; // own edge: no thumb, words centred
@@ -26805,7 +26821,7 @@ export component AppWindow inherits Window {
                 y: 8px;
                 width: 56px;
                 height: 56px;
-                border-radius: 8px;
+                border-radius: Theme.cover-corner(self.height);
                 clip: true;
                 background: #ffffff1a;
                 Image {

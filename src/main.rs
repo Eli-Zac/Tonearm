@@ -8382,6 +8382,11 @@ impl App {
         self.ui.set_lyrics_preview(ModelRc::default());
         self.ui.set_lyrics_sub(ModelRc::default());
         self.ui.set_lyrics_has_sub(false);
+        // Not as lyrics are shown: the same search can show them twice (a
+        // translation), and the blurred lines already gone would come back.
+        let none_taken = |lines: usize| ModelRc::new(VecModel::from(vec![false; lines]));
+        self.ui.set_lyrics_taken(none_taken(64));
+        self.ui.set_preview_taken(none_taken(8));
         self.ui.set_lyrics_state(1);
         self.ui.set_lyrics_synced(false);
     }
@@ -8572,9 +8577,6 @@ impl App {
         if shown.row_count() != texts.len() || texts.iter().enumerate().any(|(i, t)| shown.row_data(i).as_ref() != Some(t)) {
             self.ui.set_lyrics_preview(ModelRc::new(VecModel::from(texts)));
         }
-        let none_taken = |lines: usize| ModelRc::new(VecModel::from(vec![false; lines]));
-        self.ui.set_lyrics_taken(none_taken(64));
-        self.ui.set_preview_taken(none_taken(8));
         self.ui.set_lyrics(ModelRc::from(rows.clone()));
         self.ui.set_lyrics_synced(found.synced);
         self.ui.set_lyrics_source(found.source.into());

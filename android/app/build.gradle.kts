@@ -287,6 +287,29 @@ val checkShapes = tasks.register("checkShapes") {
 }
 tasks.named("preBuild") { dependsOn(checkShapes) }
 
+// A cover has the same corners on both apps: Theme.kt's artShape has the
+// steps of the Windows build's Theme.cover-corner, or the build stops.
+val checkCoverCorners = tasks.register("checkCoverCorners") {
+    val phone = file("src/main/java/app/tonearm/Theme.kt")
+    val windows = file("../../ui/app.slint")
+    inputs.files(phone, windows)
+    doLast {
+        fun steps(source: File, from: String, to: String): List<Int> {
+            val text = source.readText()
+            val start = text.indexOf(from)
+            val end = text.indexOf(to, start)
+            if (start < 0 || end < 0) throw GradleException("${source.name}: a cover's corners not found; have they moved?")
+            return Regex("\\d+").findAll(text.substring(start, end)).map { it.value.toInt() }.toList()
+        }
+        val here = steps(phone, "fun artShape(", "else ->")
+        val there = steps(windows, "function cover-corner(", "self.radius")
+        if (here != there) {
+            throw GradleException("A cover's corners differ (size, corner, ...): $here in Theme.kt, $there in app.slint")
+        }
+    }
+}
+tasks.named("preBuild") { dependsOn(checkCoverCorners) }
+
 // Settings' first page (RootPage in SettingsScreen.kt) shows each page's
 // name alone: its rows are SettingsPageRow, which has no subtitle, and a
 // subtitle or any other row there stops the build.

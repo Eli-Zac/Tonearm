@@ -81,10 +81,14 @@ object Tonearm {
     /** A loading placeholder for a line of text. */
     val textBone = androidx.compose.foundation.shape.RoundedCornerShape(percent = 30)
 
-    /** A cover's corners, by its size: small covers small corners. */
+    /**
+     * A cover's corners, by its size: small covers small corners. The Windows
+     * build's Theme.cover-corner has the same steps, or this build stops.
+     */
     fun artShape(size: Dp) = androidx.compose.foundation.shape.RoundedCornerShape(
         when {
             size < 40.dp -> 4.dp
+            size < 48.dp -> 6.dp
             size < 100.dp -> 8.dp
             else -> panel
         },
