@@ -9,7 +9,6 @@ import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -229,7 +228,8 @@ fun SongListener(
         onDismissRequest = onClose,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
-        BackHandler(onBack = onClose)
+        val back = rememberBackSwipe()
+        BackSwipeHandler(back, onBack = onClose)
         // A sheet over Search, as YouTube Music's: it slides up from the
         // foot, and pulled down by anywhere on it, it slides off and closes.
         val enter = remember { Animatable(1f) }
@@ -239,7 +239,7 @@ fun SongListener(
             Modifier.fillMaxSize().statusBarsPadding().padding(top = 10.dp)
                 .graphicsLayer { translationY = enter.value * size.height },
           ) {
-           DragToClose(true, onClose) {
+           DragToClose(true, onClose, back) {
             Box(
                 Modifier.fillMaxSize()
                     .clip(Tonearm.sheetShape)

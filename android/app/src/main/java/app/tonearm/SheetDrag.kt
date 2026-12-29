@@ -1,6 +1,5 @@
 package app.tonearm
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -73,7 +72,8 @@ fun androidx.compose.foundation.layout.BoxScope.Sheet(open: Boolean, onClose: ()
     val showing by remember { derivedStateOf { off.value < 1f } }
     if (!open && !showing) return
     // Composed as it opens, so it comes before the pages' and sheets' under it.
-    if (open) BackHandler(onBack = onClose)
+    val back = rememberBackSwipe()
+    if (open) BackSwipeHandler(back, onBack = onClose)
     Box(
         Modifier.fillMaxSize()
             .graphicsLayer { alpha = 1f - off.value }
@@ -88,7 +88,7 @@ fun androidx.compose.foundation.layout.BoxScope.Sheet(open: Boolean, onClose: ()
         Modifier.align(androidx.compose.ui.Alignment.BottomCenter)
             .graphicsLayer { translationY = off.value * size.height },
     ) {
-        DragToClose(open, onClose, content)
+        DragToClose(open, onClose, back, content)
     }
     // The second tap of a double tap on what opened it picks nothing.
     var opening by remember { mutableStateOf(open) }
@@ -154,7 +154,7 @@ fun FadingScroll(modifier: Modifier, inside: Modifier = Modifier, content: @Comp
 }
 
 @Composable
-fun DragToClose(open: Boolean, onClose: () -> Unit, content: @Composable () -> Unit) {
+fun DragToClose(open: Boolean, onClose: () -> Unit, back: BackSwipe, content: @Composable () -> Unit) {
     val scope = rememberCoroutineScope()
     // How far down the sheet has been pulled, in pixels.
     var y by remember { mutableFloatStateOf(0f) }
@@ -227,6 +227,7 @@ fun DragToClose(open: Boolean, onClose: () -> Unit, content: @Composable () -> U
     Box(
         Modifier
             .onSizeChanged { height = it.height }
+            .sinksWith(back)
             .graphicsLayer { translationY = y }
             .nestedScroll(connection)
             .draggable(
@@ -255,6 +256,9 @@ class SidePanelState {
     var fraction by mutableFloatStateOf(0f)
         internal set
 
+    /** The same while a back swipe is taking it in. */
+    internal fun out(back: BackSwipe) = fraction * (1f - SINK * back.sinking)
+
     /** Its width in pixels, once laid out. */
     var widthPx by mutableFloatStateOf(0f)
         internal set
@@ -268,7 +272,7 @@ class SidePanelState {
 }
 
 /** Moves the page aside as [panel] comes out, as Spotify's sidebar does. */
-fun Modifier.pushedBy(panel: SidePanelState): Modifier = graphicsLayer { translationX = -panel.fraction * panel.widthPx }
+fun Modifier.pushedBy(panel: SidePanelState, back: BackSwipe): Modifier = graphicsLayer { translationX = -panel.out(back) * panel.widthPx }
 
 /**
  * A panel over the whole app from the right edge (the profile sidebar),
@@ -279,7 +283,7 @@ fun Modifier.pushedBy(panel: SidePanelState): Modifier = graphicsLayer { transla
  * moves aside with it through [pushedBy]. Back closing it is App's.
  */
 @Composable
-fun androidx.compose.foundation.layout.BoxScope.SidePanel(state: SidePanelState, content: @Composable () -> Unit) {
+fun androidx.compose.foundation.layout.BoxScope.SidePanel(state: SidePanelState, back: BackSwipe, content: @Composable () -> Unit) {
     val flick = with(LocalDensity.current) { 1000.dp.toPx() }
     // Opened or closed by a tap or Back. A drag that lets go settles it
     // itself, at the speed the finger had.
@@ -292,7 +296,7 @@ fun androidx.compose.foundation.layout.BoxScope.SidePanel(state: SidePanelState,
     if (!state.shown) return
     Box(
         Modifier.fillMaxSize()
-            .graphicsLayer { alpha = state.fraction }
+            .graphicsLayer { alpha = state.out(back) }
             .background(androidx.compose.ui.graphics.Color(0x99000000))
             .clickable(
                 interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
@@ -304,7 +308,7 @@ fun androidx.compose.foundation.layout.BoxScope.SidePanel(state: SidePanelState,
             .fillMaxHeight()
             .fillMaxWidth(0.86f)
             .onSizeChanged { state.widthPx = it.width.toFloat() }
-            .graphicsLayer { translationX = (1f - state.fraction) * size.width }
+            .graphicsLayer { translationX = (1f - state.out(back)) * size.width }
             .background(Tonearm.raised)
             .draggable(
                 orientation = Orientation.Horizontal,

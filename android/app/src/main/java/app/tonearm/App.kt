@@ -1,6 +1,5 @@
 package app.tonearm
 
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -91,6 +90,11 @@ data class Route(val id: String, val params: String?, val title: String)
 
 /** Where a tab's own top keeps what it remembers while out of sight. */
 private fun rootKey(tab: Tab) = "tab:${tab.name}"
+
+/** What a tab shows, `at` pages deep: the page there, or its own top. */
+private data class Place(val tab: Tab, val at: Int, val route: Route?) {
+    val key get() = if (route == null) rootKey(tab) else pageKey(tab, at, route)
+}
 
 /** Where the page `i` deep in a tab's stack keeps it. */
 private fun pageKey(tab: Tab, i: Int, route: Route) = "page:${tab.name}:$i:${route.id}:${route.params}"
@@ -786,24 +790,35 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
     // The account's picture, opening the sidebar, at the top of Home,
     // Explore and Library alike.
     val headerButtons: @Composable RowScope.() -> Unit = { HeaderButtons(core) }
-    BackHandler(enabled = Sidebar.panel.open || mixEdit != null || artistMixOpen || queueOpen || nowPlayingOpen || stack.isNotEmpty() || tab != Tab.Home) {
-        when {
-            Sidebar.panel.open -> Sidebar.panel.open = false
-            mixEdit != null -> mixEdit = null
-            artistMixOpen -> artistMixOpen = false
-            queueOpen -> queueOpen = false
-            nowPlayingOpen -> nowPlayingOpen = false
-            stack.isNotEmpty() -> stack.removeAt(stack.lastIndex)
-            // Back to the tab before this one, or Home.
-            else -> tab = tabsBefore.removeLastOrNull()?.takeIf { it != tab } ?: Tab.Home
+    // Where Back goes from a tab's top: the tab before it, or Home.
+    fun tabBefore() = tabsBefore.lastOrNull()?.takeIf { it != tab } ?: Tab.Home
+    fun placeIn(t: Tab, at: Int = stacks.getValue(t).lastIndex) = Place(t, at, stacks.getValue(t).getOrNull(at))
+    // Back closes the last of these that is open, each following a swipe
+    // while it is held. The sheets' own come before them all.
+    val pagesBack = rememberBackSwipe()
+    BackSwipeHandler(pagesBack, stack.isNotEmpty() || tab != Tab.Home) {
+        if (stack.isNotEmpty()) {
+            stack.removeAt(stack.lastIndex)
+        } else {
+            val to = tabBefore()
+            tabsBefore.removeLastOrNull()
+            tab = to
         }
     }
+    val playingBack = rememberBackSwipe()
+    BackSwipeHandler(playingBack, nowPlayingOpen) { nowPlayingOpen = false }
+    val queueBack = rememberBackSwipe()
+    BackSwipeHandler(queueBack, queueOpen) { queueOpen = false }
+    val artistMixBack = rememberBackSwipe()
+    BackSwipeHandler(artistMixBack, artistMixOpen) { artistMixOpen = false }
+    val sidebarBack = rememberBackSwipe()
+    BackSwipeHandler(sidebarBack, Sidebar.panel.open) { Sidebar.panel.open = false }
 
     // Height of the mini-player and tabs under the pages, in pixels.
     var below by remember { mutableIntStateOf(0) }
     CompositionLocalProvider(LocalDownloads provides downloads, LocalOverscrollFactory provides rememberRubberOverscroll()) {
     Box(Modifier.fillMaxSize().background(Tonearm.bg)) {
-        Column(Modifier.fillMaxSize().pushedBy(Sidebar.panel)) {
+        Column(Modifier.fillMaxSize().pushedBy(Sidebar.panel, sidebarBack)) {
             // The pages end above the mini-player and tabs, so a page that
             // makes room for the keyboard counts only the part of it that
             // reaches higher than they do.
@@ -814,7 +829,6 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
             val playerPad = with(LocalDensity.current) { playerHeight.toDp() }
             Box(Modifier.weight(1f).consumeWindowInsets(PaddingValues(bottom = with(LocalDensity.current) { below.toDp() }))) {
                 CompositionLocalProvider(LocalUnderPlayer provides playerPad) {
-                val top = stack.lastOrNull()
                 // A page closed is forgotten, so opening it again starts fresh.
                 val live = Tab.entries.flatMap { t -> listOf(rootKey(t)) + stacks.getValue(t).mapIndexed { i, r -> pageKey(t, i, r) } }.toSet()
                 SideEffect {
@@ -822,7 +836,15 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
                     keptKeys.clear()
                     keptKeys.addAll(live)
                 }
-                kept.SaveableStateProvider(if (top == null) rootKey(tab) else pageKey(tab, stack.lastIndex, top)) {
+                BackPages(
+                    placeIn(tab),
+                    before = if (stack.isNotEmpty()) placeIn(tab, stack.lastIndex - 1) else if (tab != Tab.Home) placeIn(tabBefore()) else null,
+                    pagesBack,
+                    id = Place::key,
+                ) { place ->
+                val top = place.route
+                val stack = stacks.getValue(place.tab)
+                kept.SaveableStateProvider(place.key) {
                 if (top != null && SettingsPages.isSettings(top.id)) {
                     SettingsScreen(
                         top.id, core,
@@ -860,7 +882,7 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
                         },
                     ) { stack.removeAt(stack.lastIndex) }
                 } else {
-                    when (tab) {
+                    when (place.tab) {
                         // Home runs up under the status bar, so its glows
                         // reach the top edge rather than stopping short.
                         Tab.Home -> Box {
@@ -877,6 +899,7 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
                             onOpenSettings = { stack.add(Route(it, null, "")) },
                         )
                     }
+                }
                 }
                 }
                 }
@@ -933,6 +956,7 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
                     onOpenArtist = { id, name -> host.open(id, name) },
                     onFollow = actions::follow,
                     onSwipedAway = { swipedAway = true },
+                    back = playingBack,
                     open = nowPlayingOpen,
                     arriving = { transition.currentState != EnterExitState.Visible },
                     rateMix = rateMix != null,
@@ -949,7 +973,7 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
             exit = slideOutVertically(tween(220, easing = FastOutSlowInEasing)) { it },
         ) {
             if (now != null && controller != null) {
-                DragToClose(queueOpen, { queueOpen = false }) {
+                DragToClose(queueOpen, { queueOpen = false }, queueBack) {
                     QueueSheet(core, partyUi, now, controller, ::askParty, onMenu = { song, at -> menuItem = MenuRequest(song.asItem(), queueIndex = at) }, onRemove = host::removeFromQueue) {
                         queueOpen = false
                     }
@@ -1009,9 +1033,11 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
             enter = slideInVertically(tween(300, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) { it },
             exit = slideOutVertically(tween(220, easing = FastOutSlowInEasing)) { it },
         ) {
-            ArtistMixScreen(core, onClose = { artistMixOpen = false }, onToast = { toast = it }) { id, title ->
-                artistMixOpen = false
-                actions.playItem(playlistItem(id, title))
+            Box(Modifier.sinksWith(artistMixBack)) {
+                ArtistMixScreen(core, onClose = { artistMixOpen = false }, onToast = { toast = it }) { id, title ->
+                    artistMixOpen = false
+                    actions.playItem(playlistItem(id, title))
+                }
             }
         }
         // Edit playlist, the same way as New.
@@ -1111,7 +1137,7 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
         }
         // The profile sidebar, from the right edge over everything, the
         // page pushed aside under it (`pushedBy` above).
-        SidePanel(Sidebar.panel) {
+        SidePanel(Sidebar.panel, sidebarBack) {
             val go = { route: Route ->
                 Sidebar.panel.open = false
                 nowPlayingOpen = false

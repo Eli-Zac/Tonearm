@@ -95,6 +95,8 @@ fun NowPlayingScreen(
     onFollow: (channelId: String, follow: Boolean, name: String) -> Unit,
     /** Swiped off the bottom: already gone, so no closing slide after. */
     onSwipedAway: () -> Unit = {},
+    /** The back swipe that closes it. */
+    back: BackSwipe,
     /** Whether it is meant to be showing: opened again, it comes back
      *  from wherever the last swipe left it. */
     open: Boolean = true,
@@ -178,7 +180,7 @@ fun NowPlayingScreen(
         VideoScreen.time = time
     }
     val coverT by animateFloatAsState(if (panel == Panel.Cover) 1f else 0f, tween(220, easing = panelEasing))
-    DragToClose(open, onClose = { onSwipedAway(); onClose() }) {
+    DragToClose(open, onClose = { onSwipedAway(); onClose() }, back) {
         PlayerPage(
             cover, open,
             scrolls = panel == Panel.Cover,

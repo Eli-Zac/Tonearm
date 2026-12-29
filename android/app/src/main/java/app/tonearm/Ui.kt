@@ -1462,10 +1462,11 @@ private fun FindScreen(
         if (wanted.isEmpty()) songs
         else songs.copy(items = songs.items.filterIndexed { i, _ -> wanted.all { it in words[i] } })
     }
-    androidx.activity.compose.BackHandler(onBack = onClose)
+    val back = rememberBackSwipe()
+    BackSwipeHandler(back, onBack = onClose)
     val list = rememberLazyListState()
     Box(
-        Modifier.fillMaxSize().background(Tonearm.bg)
+        Modifier.fadesWith(back).fillMaxSize().background(Tonearm.bg)
             // Nothing under it takes a touch.
             .clickable(interactionSource = null, indication = null) {},
     ) {

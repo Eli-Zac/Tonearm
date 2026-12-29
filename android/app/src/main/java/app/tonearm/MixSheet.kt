@@ -253,7 +253,8 @@ fun MixSheet(
     fun leave() {
         if (data?.changed == true) asking = true else onClose()
     }
-    androidx.activity.compose.BackHandler { leave() }
+    val back = rememberBackSwipe()
+    BackSwipeHandler(back, asks = data?.changed == true) { leave() }
     if (asking) {
         ConfirmDialog(
             title = "Discard changes?",
@@ -317,6 +318,7 @@ fun MixSheet(
     // sheet left the page showing above it.
     Column(
         Modifier
+            .fadesWith(back)
             .fillMaxSize()
             .background(Tonearm.bg)
             // Taps land on the editor, not the page under it.
