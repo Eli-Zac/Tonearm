@@ -8,10 +8,10 @@ import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -19,6 +19,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
@@ -35,6 +36,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -52,6 +54,8 @@ import uniffi.tonearm_android.Tonearm as Core
 
 /** How often the clock is looked at. */
 private const val LOOK_MS = 30_000L
+/** The height of the sky over the shortcuts. */
+private val HELLO = 153.dp
 /** How long one sky takes to become the next, as the desktop's `CHANGE`. */
 private const val CHANGE_MS = 2400
 
@@ -239,34 +243,18 @@ private fun DrawScope.over(scrolled: Float) {
     }
 }
 
-/** Home's top over the sky: the greeting, what is playing, and the button
- *  that plays the listener's likes shuffled. */
+/** Home's top over the sky: the greeting, in the middle of it. */
 @Composable
-fun HomeHello(now: NowPlaying?, actions: Actions) {
+fun HomeHello() {
     val density = LocalDensity.current
-    Column(
-        Modifier.fillMaxWidth()
+    Box(
+        Modifier.fillMaxWidth().heightIn(min = HELLO)
             .onSizeChanged { HomeSky.foot = with(density) { it.height.toDp() } + 10.dp }
-            .padding(start = 16.dp, end = 16.dp, top = 32.dp, bottom = 16.dp),
+            .padding(horizontal = 16.dp, vertical = 16.dp),
+        contentAlignment = Alignment.Center,
     ) {
         Crossfade(HomeSky.greeting, animationSpec = tween(600), label = "greeting") {
-            Title(it, size = 29.sp, color = Color.White, weight = FontWeight.ExtraBold, modifier = Modifier.fillMaxWidth())
-        }
-        val title = now?.meta?.title?.toString().orEmpty()
-        val line = if (title.isEmpty()) {
-            "Search for a song, or pick a mood below"
-        } else {
-            // Read only while paused: playing, it would be drawn each tick.
-            val left = if (now!!.playing || now.duration <= 0) 0L else now.duration - now.position
-            listOf(title, now.meta?.artist?.toString().orEmpty(), if (left > 0) "${clock(left)} left" else "")
-                .filter { it.isNotEmpty() }.joinToString(" • ")
-        }
-        Title(line, size = 14.sp, color = Color(0xF2FFFFFF), weight = FontWeight.Medium, modifier = Modifier.padding(top = 3.dp))
-        if (actions.signedIn) {
-            PillButton(
-                "Shuffle your likes", overPicture = true, modifier = Modifier.padding(top = 12.dp),
-                icon = { Icon(Icons.shuffle, role = IconRole.Small, tone = IconTone.Strong) },
-            ) { actions.shuffleItem(uniffi.tonearm_android.likedSongs()) }
+            Title(it, size = 29.sp, color = Color.White, weight = FontWeight.ExtraBold, align = TextAlign.Center, modifier = Modifier.fillMaxWidth())
         }
     }
 }

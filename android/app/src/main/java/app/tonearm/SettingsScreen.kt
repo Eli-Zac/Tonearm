@@ -830,7 +830,7 @@ private fun AppearancePage(core: Core) {
                 "Holiday themes",
                 holidays,
                 Modifier.padding(20.dp),
-                subtitle = "Dresses Tonearm up by itself: fairy lights, snow and a hat for the logo through December.",
+                subtitle = "Dresses Tonearm up by itself: fairy lights and snow through December.",
             ) {
                 holidays = it
                 core.setHolidayThemes(it)

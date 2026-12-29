@@ -1,10 +1,7 @@
 //! Home's top on the phone, as the desktop's: the sky for the time of day
 //! and the greeting over it, from the core's `daytime`.
 
-use tonearm_core::innertube::model;
 use tonearm_core::{daytime, store};
-
-use crate::pages::{self, Item};
 
 /// The name last greeted, for a start before the account has answered.
 const NAME: &str = "greeted-as";
@@ -47,16 +44,4 @@ pub fn home_day(hour: f32, name: Option<String>) -> HomeDay {
         moon: (sky == daytime::Sky::Night).then(|| daytime::moon(hour)),
         greeting: daytime::greeting(hour, &name),
     }
-}
-
-/// The listener's liked songs, for "Shuffle your likes".
-#[uniffi::export]
-pub fn liked_songs() -> Item {
-    pages::item(&model::Item {
-        kind: model::Kind::Playlist,
-        title: "Liked Music".into(),
-        browse_id: Some("VLLM".into()),
-        playlist_id: Some("LM".into()),
-        ..model::Item::default()
-    })
 }

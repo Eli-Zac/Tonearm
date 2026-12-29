@@ -2,11 +2,8 @@ package app.tonearm
 
 import android.animation.ValueAnimator
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -53,11 +50,6 @@ fun FairyLights(modifier: Modifier = Modifier) {
         }
     }
 }
-
-/** The logo in its hat, before Home's title. */
-@Composable
-fun ChristmasLogo() =
-    Image(painterResource(R.drawable.logo_christmas), null, Modifier.padding(end = 10.dp).size(32.dp))
 
 private const val SNOW_SECS = 14f
 private const val FLAKES = 26

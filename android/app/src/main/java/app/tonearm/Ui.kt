@@ -52,8 +52,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.pullToRefresh
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -150,8 +150,6 @@ interface Actions {
     fun playRadio(item: Item)
     /** A card's play button: plays the album, playlist, artist or mix. */
     fun playItem(item: Item)
-    /** Plays an album or playlist shuffled. */
-    fun shuffleItem(item: Item) {}
     /** An artist's shuffle or radio. */
     fun playWatch(item: Item)
     /** An item's menu, on a long press. */
@@ -267,9 +265,9 @@ fun Actions.tap(item: Item) {
 // ------------------------------------------------------------------ text
 
 @Composable
-fun Title(text: String, size: TextUnit = 16.sp, color: Color = Tonearm.text, weight: FontWeight = FontWeight.SemiBold, lines: Int = 1, modifier: Modifier = Modifier) {
+fun Title(text: String, size: TextUnit = 16.sp, color: Color = Tonearm.text, weight: FontWeight = FontWeight.SemiBold, lines: Int = 1, align: TextAlign? = null, modifier: Modifier = Modifier) {
     val laid = remember { Laid() }
-    Text(text, modifier = modifier.coming(laid), onTextLayout = { laid.text = it }, color = color, fontFamily = Tonearm.font, fontWeight = weight,
+    Text(text, modifier = modifier.coming(laid), onTextLayout = { laid.text = it }, color = color, textAlign = align, fontFamily = Tonearm.font, fontWeight = weight,
         fontSize = size, maxLines = linesFor(lines), overflow = TextOverflow.Ellipsis, lineHeight = size * 1.25f)
 }
 
@@ -3144,6 +3142,18 @@ class PageFind {
     var rows: LazyListScope.(Shelf, Actions) -> Unit = { _, _ -> }
 }
 
+/** What a page puts on its list, loading or loaded. */
+private class PageRows(
+    val edit: OrderEdit? = null,
+    /** The page's bar, which the list fades out under. */
+    val pin: PinnedHeader? = null,
+    val slim: Boolean = false,
+    val behind: @Composable () -> Unit = {},
+    /** Over the list, the last thing drawn. */
+    val over: @Composable BoxScope.() -> Unit = {},
+    val rows: LazyListScope.() -> Unit,
+)
+
 /** One measured height for all of a tab's pages (Home and its chips). */
 private fun pinnedKey(key: Any): Any = if (key is Pair<*, *>) "home" else key
 
@@ -3226,20 +3236,23 @@ private fun PageViewBody(
         snapshotFlow { state.scrolledDown() }
             .collect { onScrolled(it) }
     }
-    when {
+    val drawn: PageRows? = when {
         // A page that keeps its top while loading keeps it on failing too:
         // Library's way to Downloads stays there offline.
-        error != null && shown == null -> Column(Modifier.fillMaxSize()) {
-            if (topWhileLoading) top?.invoke(null)
-            LoadFailed(
-                error!!,
-                onDownloads = { actions.open(DOWNLOADS_ROUTE, null, "Downloads") },
-            ) {
-                error = null
-                attempt++
+        error != null && shown == null -> {
+            Column(Modifier.fillMaxSize()) {
+                if (topWhileLoading) top?.invoke(null)
+                LoadFailed(
+                    error!!,
+                    onDownloads = { actions.open(DOWNLOADS_ROUTE, null, "Downloads") },
+                ) {
+                    error = null
+                    attempt++
+                }
             }
+            null
         }
-        shown == null -> Box(Modifier.fillMaxSize()) {
+        shown == null -> {
             val standIn = remember(key, blank) { blankPage?.invoke() ?: uniffi.tonearm_android.blankPage(blank, actions.signedIn) }
             val mixes = remember(key) { pageId != null && actions.playlistMixes(pageId) }
             val own = pageId != null && OwnPlaylists.has(pageId)
@@ -3253,10 +3266,21 @@ private fun PageViewBody(
                     sort = {}
                 }
             }
-            // A list like the page's own, so it can be scrolled through
-            // while the page loads.
-            LazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(bottom = 24.dp + LocalUnderPlayer.current)) {
-                if (topWhileLoading) item(key = "top") { top?.invoke(null) }
+            PageRows(over = {
+                if (slim) Bones { PinnedBar(pin) }
+                // The buttons' place at the top right (search, Sort by and the
+                // menu, on one of the user's own playlists the pen before the
+                // menu, on an artist's page the menu alone), so they come in
+                // where something already was.
+                else if (own || blank == Blank.ALBUM || blank == Blank.PLAYLIST || blank == Blank.ARTIST) {
+                    Bone(
+                        Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(8.dp)
+                            .size(width = if (own) 160.dp else if (blank == Blank.ARTIST) 40.dp else 120.dp, height = 40.dp),
+                        Tonearm.iconShape,
+                    )
+                }
+            }) {
+                if (topWhileLoading) item(key = "top", contentType = "top") { top?.invoke(null) }
                 // There is no saving one of the user's own.
                 standIn.header?.let { if (own) it.copy(saved = null) else it }?.let { h ->
                     item(key = "header") {
@@ -3269,18 +3293,6 @@ private fun PageViewBody(
                 // A playlist's songs have a menu at their end.
                 val list = if (standIn.header?.label == "Playlist") "" else null
                 standIn.shelves.forEach { shelf(it, actions, mixing = mixes, playlistId = list, artist = blank == Blank.ARTIST) }
-            }
-            if (slim) Bones { PinnedBar(pin) }
-            // The buttons' place at the top right (search, Sort by and the
-            // menu, on one of the user's own playlists the pen before the
-            // menu, on an artist's page the menu alone), so they come in
-            // where something already was.
-            else if (own || blank == Blank.ALBUM || blank == Blank.PLAYLIST || blank == Blank.ARTIST) {
-                Bone(
-                    Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(8.dp)
-                        .size(width = if (own) 160.dp else if (blank == Blank.ARTIST) 40.dp else 120.dp, height = 40.dp),
-                    Tonearm.iconShape,
-                )
             }
         }
         else -> {
@@ -3659,69 +3671,16 @@ private fun PageViewBody(
                     } else null
                 }
             }
-            // Pulled down from the top: the page loads again from YouTube
-            // Music, not from what was kept, as its app's Home does. What it
-            // showed stays up until the new one is in.
-            var refreshing by remember(key) { mutableStateOf(false) }
-            val pull = rememberPullToRefreshState()
-            PullToRefreshBox(
-                isRefreshing = refreshing,
-                onRefresh = {
-                    refreshing = true
-                    scope.launch {
-                        try {
-                            page = load {}.also { PageCache.loaded(key, it) }
-                        } catch (e: kotlinx.coroutines.CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            actions.notify("Couldn't load this page again")
-                        } finally {
-                            refreshing = false
-                        }
-                    }
-                },
-                state = pull,
-                indicator = {
-                    PullToRefreshDefaults.Indicator(
-                        state = pull,
-                        isRefreshing = refreshing,
-                        modifier = Modifier.align(Alignment.TopCenter).let {
-                            val pinned = LocalPinnedHeight.current
-                            if (pinned > 0.dp) it.padding(top = pinned) else it.statusBarsPadding()
-                        },
-                        containerColor = Tonearm.raised,
-                        color = Tonearm.text,
-                    )
-                },
-            ) {
             ArrivesAfter(loadingMore)
             ArrivesAfter(canRecommend && recommended == null)
             val edit = ordering
-            // Where the list starts on the screen, for the bar's edge.
-            var listTop by remember { mutableFloatStateOf(0f) }
-            val barFade = with(LocalDensity.current) { 48.dp.toPx() }
             val orderRowPx = with(LocalDensity.current) { ORDER_ROW.toPx() }
-            val slim = isSlim(pageId)
-            if (slim) SlimGround(shown.header?.thumb.orEmpty())
-            LazyColumn(
-                Modifier.orderDrag(edit, state)
-                    .onGloballyPositioned { c -> listTop = c.positionInRoot().y }
-                    .fadeUnder(
-                        edge = { pin.barBottom - listTop },
-                        // Whole at the top under a slim header, whose title is always in the bar.
-                        amount = { if (slim) (if (state.firstVisibleItemIndex > 0) 1f else state.firstVisibleItemScrollOffset / barFade)
-                            else if (pin.barBottom > 0f) (pin.barBottom + barFade - pin.titleBottom) / barFade else 0f },
-                    ),
-                state = state,
-                userScrollEnabled = (edit == null || edit.drag.from < 0) && !QuickAccess.holding,
-                // Room under the last song for Edit order's bar.
-                contentPadding = PaddingValues(bottom = (if (edit != null) 96.dp else 24.dp) + LocalUnderPlayer.current),
-            ) {
+            val rows: LazyListScope.() -> Unit = {
                 // Only on a page without a header: every page with one draws
                 // nothing there, and an empty first item made the list
                 // count its top as scrolled past, so the status bar went
                 // solid over the banner.
-                if (shown.header == null) top?.let { t -> item(contentType = "top") { t(shown) } }
+                if (shown.header == null) top?.let { t -> item(key = "top", contentType = "top") { t(shown) } }
                 shown.header?.let { h ->
                     item(contentType = "header") {
                         PageHeader(
@@ -3852,19 +3811,6 @@ private fun PageViewBody(
                     }
                 }
             }
-            // Edit order: the song being dragged, over the list, and the bar.
-            edit?.let { e ->
-                OrderLifted(e)
-                OrderBar(
-                    e,
-                    bottom = LocalUnderPlayer.current,
-                    modifier = Modifier.align(Alignment.BottomCenter),
-                    onDiscard = { ordering = null },
-                    onSave = { saveOrder(e) },
-                )
-            }
-            }
-            if (shown.header != null) PinnedBar(pin)
             val searched = if (findable) listed.getOrNull(tracks) else null
             SideEffect {
                 find.songs = searched
@@ -3913,7 +3859,88 @@ private fun PageViewBody(
                     },
                 )
             }
+            val slim = isSlim(pageId)
+            PageRows(
+                edit, pin, slim,
+                behind = { if (slim) SlimGround(shown.header?.thumb.orEmpty()) },
+                over = {
+                    // Edit order: the song being dragged, over the list, and the bar.
+                    edit?.let { e ->
+                        OrderLifted(e)
+                        OrderBar(
+                            e,
+                            bottom = LocalUnderPlayer.current,
+                            modifier = Modifier.align(Alignment.BottomCenter),
+                            onDiscard = { ordering = null },
+                            onSave = { saveOrder(e) },
+                        )
+                    }
+                    if (shown.header != null) PinnedBar(pin)
+                },
+                rows = rows,
+            )
         }
+    }
+    if (drawn == null) return
+    // Pulled down from the top: the page loads again from YouTube
+    // Music, not from what was kept, as its app's Home does. What it
+    // showed stays up until the new one is in.
+    var refreshing by remember(key) { mutableStateOf(false) }
+    val refreshScope = rememberCoroutineScope()
+    val pull = rememberPullToRefreshState()
+    // Where the list starts on the screen, for the bar's edge.
+    var listTop by remember { mutableFloatStateOf(0f) }
+    val barFade = with(LocalDensity.current) { 48.dp.toPx() }
+    val edit = drawn.edit
+    // One list for the page's whole life, loading and loaded: one made anew as
+    // the page came in let go of the finger and stopped its scroll dead.
+    Box(
+        Modifier.fillMaxSize().pullToRefresh(refreshing, pull, enabled = shown != null) {
+            refreshing = true
+            refreshScope.launch {
+                try {
+                    page = load {}.also { PageCache.loaded(key, it) }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    actions.notify("Couldn't load this page again")
+                } finally {
+                    refreshing = false
+                }
+            }
+        },
+    ) {
+        drawn.behind()
+        LazyColumn(
+            Modifier.fillMaxSize().orderDrag(edit, state)
+                .onGloballyPositioned { c -> listTop = c.positionInRoot().y }
+                .fadeUnder(
+                    edge = { (drawn.pin?.barBottom ?: 0f) - listTop },
+                    // Whole at the top under a slim header, whose title is always in the bar.
+                    amount = {
+                        val pin = drawn.pin
+                        if (pin == null) 0f
+                        else if (drawn.slim) (if (state.firstVisibleItemIndex > 0) 1f else state.firstVisibleItemScrollOffset / barFade)
+                        else if (pin.barBottom > 0f) (pin.barBottom + barFade - pin.titleBottom) / barFade else 0f
+                    },
+                ),
+            state = state,
+            userScrollEnabled = (edit == null || edit.drag.from < 0) && !QuickAccess.holding,
+            // Room under the last song for Edit order's bar.
+            contentPadding = PaddingValues(bottom = (if (edit != null) 96.dp else 24.dp) + LocalUnderPlayer.current),
+            content = drawn.rows,
+        )
+        PullToRefreshDefaults.Indicator(
+            state = pull,
+            isRefreshing = refreshing,
+            modifier = Modifier.align(Alignment.TopCenter).let {
+                val pinned = LocalPinnedHeight.current
+                if (pinned > 0.dp) it.padding(top = pinned) else it.statusBarsPadding()
+            },
+            containerColor = Tonearm.raised,
+            color = Tonearm.text,
+        )
+        drawn.over(this)
     }
 }
 

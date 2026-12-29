@@ -604,11 +604,6 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
             openForPlay(waits)
             runPlay(playingFromItem(item) ?: playingFromHere(), waits) { core.playItem(item) }
         }
-        override fun shuffleItem(item: Item) {
-            val waits = core.partyPicksWait()
-            openForPlay(waits)
-            runPlay(playingFromItem(item) ?: playingFromHere(), waits) { core.playCollection(item, true) }
-        }
         override fun playWatch(item: Item) {
             val waits = core.partyPicksWait()
             openForPlay(waits)
@@ -869,7 +864,7 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
                         // Home runs up under the status bar, so its glows
                         // reach the top edge rather than stopping short.
                         Tab.Home -> Box {
-                            HomeScreen(core, actions, now, headerButtons)
+                            HomeScreen(core, actions, headerButtons)
                         }
                         Tab.Explore -> ExploreScreen(core, actions, headerButtons)
                         Tab.Search -> SearchScreen(core, actions) { searchedWords = it }
@@ -1382,9 +1377,9 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
 
 /** A tab's heading, the same on Home, Explore and Library: the title in a
  *  row as tall as Home's buttons beside it, so it sits at the same height
- *  on every tab, buttons or not. `trailing` goes at the right, `leading` before the title. */
+ *  on every tab, buttons or not. `trailing` goes at the right. */
 @Composable
-fun TabHeading(title: String, leading: (@Composable () -> Unit)? = null, trailing: (@Composable RowScope.() -> Unit)? = null) {
+fun TabHeading(title: String, trailing: (@Composable RowScope.() -> Unit)? = null) {
     Row(
         Modifier.fillMaxWidth()
             .padding(start = 16.dp, end = if (trailing != null) 4.dp else 16.dp)
@@ -1392,7 +1387,6 @@ fun TabHeading(title: String, leading: (@Composable () -> Unit)? = null, trailin
             .heightIn(min = 44.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        leading?.invoke()
         // Smaller where a button beside it, or a large text size, leaves less room.
         BasicText(
             title,
@@ -1557,7 +1551,7 @@ fun Toast(text: String, action: ToastAction? = null, modifier: Modifier = Modifi
 // ------------------------------------------------------------------- tabs
 
 @Composable
-fun HomeScreen(core: Core, actions: Actions, now: NowPlaying?, buttons: @Composable RowScope.() -> Unit) {
+fun HomeScreen(core: Core, actions: Actions, buttons: @Composable RowScope.() -> Unit) {
     // Back on Home: Quick access is read again, with what you played since
     // (not as it scrolls out of sight and back, which reshuffled it).
     LaunchedEffect(Unit) { QuickAccess.changed() }
@@ -1648,7 +1642,7 @@ fun HomeScreen(core: Core, actions: Actions, now: NowPlaying?, buttons: @Composa
         more = { token -> withContext(Dispatchers.IO) { core.more(token) } },
         actions = actions,
         listState = list,
-        pinned = { TabHeading("Home", leading = if (Season.christmas) ({ ChristmasLogo() }) else null, trailing = buttons) },
+        pinned = { TabHeading("Home", trailing = buttons) },
         panel = { scrolled -> HomeSkyView(scrolled) },
         // The greeting, Quick access and the moods, there from the start
         // and on every mood's page.
@@ -1656,7 +1650,7 @@ fun HomeScreen(core: Core, actions: Actions, now: NowPlaying?, buttons: @Composa
             Stayed(true) {
                 Column {
                     PinnedSpace()
-                    HomeHello(now, actions)
+                    HomeHello()
                     Stayed(QuickAccess.shownAt != null) { QuickAccessShelf(core, actions) }
                     Spacer(Modifier.height(14.dp))
                     val coming = page == null || page.shelves.any { it.blank }
