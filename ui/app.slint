@@ -2443,9 +2443,19 @@ component BannerArt inherits Rectangle {
     }
 }
 
+// Fades what is under it into the page, from near its top to nothing at its
+// foot, eased at both ends: a straight fade shows a line where it stops. The
+// Android build's `meltInto` has the same curve.
+component Melt inherits Rectangle {
+    background: @linear-gradient(180deg,
+        Theme.island.with-alpha(0) 15%, Theme.island.with-alpha(0.043) 25.6%, Theme.island.with-alpha(0.156) 36.3%,
+        Theme.island.with-alpha(0.316) 46.9%, Theme.island.with-alpha(0.5) 57.5%, Theme.island.with-alpha(0.684) 68.1%,
+        Theme.island.with-alpha(0.844) 78.8%, Theme.island.with-alpha(0.957) 89.4%, Theme.island 100%);
+}
+
 // The whole picture an artist's page opens on: the banner, their moving
-// picture faded in over it once it plays, and the foot darkened so the name
-// on it reads, as is the top where the artist's links stand there.
+// picture faded in over it once it plays, melting into the page so the name
+// on it reads, and darkened at the top where the artist's links stand there.
 component HeroBanner inherits Rectangle {
     in property <image> source;
     in property <image> motion;
@@ -2457,7 +2467,7 @@ component HeroBanner inherits Rectangle {
         animate opacity { duration: 450ms; }
         source: root.motion;
     }
-    Rectangle { background: @linear-gradient(180deg, #00000000 20%, #000000d8 100%); }
+    Melt { }
     Rectangle {
         y: 0;
         height: 96px;
@@ -11946,14 +11956,13 @@ component DetailHeader inherits Rectangle {
     }
 
     // The art and words on the page's colour, then the band under them
-    // fading on out into the list.
-    Rectangle {
+    // fading on out into the list. A banner melts into the plain page instead.
+    if !root.banner: Rectangle {
         y: 0;
         height: root.top;
-        background: root.banner && root.data.has-art && root.lifted ? transparent
-            : @linear-gradient(180deg, root.tint.with-alpha(0.78) 0%, root.tint.with-alpha(0.40) 100%);
+        background: @linear-gradient(180deg, root.tint.with-alpha(0.78) 0%, root.tint.with-alpha(0.40) 100%);
     }
-    Rectangle {
+    if !root.banner: Rectangle {
         y: root.top;
         height: root.height - root.top;
         // On from where the top ends, so they meet without a seam.
@@ -11963,10 +11972,11 @@ component DetailHeader inherits Rectangle {
     // The banner fades in over its Bone.
     property <float> come: root.data.has-art ? 1 : 0;
     animate come { duration: 220ms; easing: ease-out; }
-    if root.banner && root.come < 1 && !root.data.art-missing: Bone {
+    if root.banner && root.come < 1 && !root.data.art-missing: Rectangle {
         y: 0;
         height: root.top;
-        corner: 0;
+        Bone { corner: 0; }
+        Melt { }
     }
     if root.banner && root.data.has-art && !root.lifted: HeroBanner {
         y: 0;
@@ -16520,14 +16530,7 @@ export component AppWindow inherits Window {
                             motion-on: root.page-motion-on;
                             links-up: root.hero-links-up;
                         }
-                        if root.banner-lifted: Rectangle {
-                            // The gap that opens under it, in the colour the
-                            // hero goes on from.
-                            y: Hero.top(root.header, root.compact);
-                            height: root.page-pull;
-                            background: root.shown-page-tint.with-alpha(0.40);
-                        }
-                        if root.page-pull > 0 && root.rows.length > 0 && root.rows[0].kind == 4 && !root.banner-lifted: Rectangle {
+                        if root.page-pull > 0 && root.rows.length > 0 && root.rows[0].kind == 4 && !root.header.banner: Rectangle {
                             z: 1;
                             y: 0;
                             height: root.page-pull + 1px;

@@ -3423,6 +3423,8 @@ impl App {
                 let clip = canvas::Clip::play_at(
                     path,
                     width,
+                    // A cover is square already; a banner is wide.
+                    true,
                     move |pixels, _blur| {
                         on_ui(move |app| {
                             if app.page.borrow().generation == generation && app.page_motion.borrow().is_some() {
@@ -7613,6 +7615,7 @@ impl App {
         let clip = canvas::Clip::play_at(
             path,
             width,
+            false,
             move |pixels, _blur| {
                 on_ui(move |app| {
                     let live = |slot: &RefCell<Option<Motion>>| slot.borrow().as_ref().is_some_and(|m| m.id == id);
@@ -10525,6 +10528,7 @@ fn probe(args: &[String]) {
                 canvas::Clip::play_at(
                     source,
                     640,
+                    false,
                     move |pixels, _| {
                         let _ = tx.send(Ok((pixels.width(), pixels.height())));
                     },
@@ -11053,6 +11057,7 @@ fn probe(args: &[String]) {
             let clip = canvas::Clip::play_at(
                 std::path::PathBuf::from(arg(1)),
                 animated_art::WIDTH,
+                false,
                 move |p, _blur| {
                     let mut seen = seen.lock().unwrap();
                     if seen.is_empty() && !arg_owned.is_empty() {

@@ -335,11 +335,13 @@ impl Clip {
     /// start; the blur goes back and forth, so a clip that does not loop
     /// cleanly never jumps behind the expanded view. It decodes at `width`,
     /// or the clip's own width when that is smaller (Canvas at `WIDTH`;
-    /// Apple's moving covers larger). `failed` runs once if the clip cannot
-    /// be decoded at all.
+    /// Apple's moving covers larger), cut to its middle square as a cover
+    /// is, or `whole` for a banner. `failed` runs once if the clip cannot be
+    /// decoded at all.
     pub fn play_at(
         path: PathBuf,
         width: u32,
+        whole: bool,
         show: impl Fn(Pixels, Pixels) + Send + 'static,
         failed: impl FnOnce(String) + Send + 'static,
     ) -> Clip {
@@ -349,7 +351,7 @@ impl Clip {
         std::thread::Builder::new()
             .name("canvas".into())
             .spawn(move || {
-                if let Err(message) = video::run(&path, width, &s, &p, &show) {
+                if let Err(message) = video::run(&path, width, whole, &s, &p, &show) {
                     failed(message);
                 }
             })
@@ -378,6 +380,7 @@ mod video {
     pub fn run(
         path: &Path,
         width: u32,
+        whole: bool,
         stop: &AtomicBool,
         paused: &AtomicBool,
         show: &dyn Fn(Pixels, Pixels),
@@ -385,7 +388,7 @@ mod video {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             let started = MFStartup(MF_VERSION, MFSTARTUP_FULL).map_err(|e| e.to_string());
-            let result = started.and_then(|_| decode(path, width, stop, paused, show));
+            let result = started.and_then(|_| decode(path, width, whole, stop, paused, show));
             let _ = MFShutdown();
             CoUninitialize();
             result
@@ -426,6 +429,7 @@ mod video {
     unsafe fn decode(
         path: &Path,
         wanted_width: u32,
+        whole: bool,
         stop: &AtomicBool,
         paused: &AtomicBool,
         show: &dyn Fn(Pixels, Pixels),
@@ -548,7 +552,7 @@ mod video {
             if stop.load(Ordering::SeqCst) {
                 break;
             }
-            let pixels = frame(&sample, width, height, stride, rgba).map_err(err)?;
+            let pixels = frame(&sample, (width, height), whole, stride, rgba).map_err(err)?;
             let blur = if pass == 0 {
                 let blur = crate::blur::backdrop(&pixels);
                 blurs.push(blur.clone());
@@ -566,23 +570,24 @@ mod video {
         Ok(())
     }
 
-    /// Copies the middle square of a sample's BGRX rows into RGBA. A cover
-    /// is square, and the page rounds its corners.
+    /// Copies a sample's BGRX rows into RGBA: all of them when `whole`, or
+    /// the middle square, as a cover is, and the page rounds its corners.
     unsafe fn frame(
         sample: &IMFSample,
-        width: u32,
-        height: u32,
+        (width, height): (u32, u32),
+        whole: bool,
         stride: i32,
         rgba: bool,
     ) -> windows::core::Result<Pixels> {
         let buffer = sample.ConvertToContiguousBuffer()?;
         let side = width.min(height);
-        let (left, top) = ((width - side) as usize / 2, (height - side) as usize / 2);
-        let mut pixels = Pixels::new(side, side);
+        let (across, down) = if whole { (width, height) } else { (side, side) };
+        let (left, top) = ((width - across) as usize / 2, (height - down) as usize / 2);
+        let mut pixels = Pixels::new(across, down);
         let out = pixels.make_mut_bytes();
-        let row_bytes = side as usize * 4;
+        let row_bytes = across as usize * 4;
         let mut copy = |base: *const u8, pitch: isize| {
-            for y in 0..side as usize {
+            for y in 0..down as usize {
                 let row = std::slice::from_raw_parts(
                     base.offset(pitch * (y + top) as isize).add(left * 4),
                     row_bytes,
@@ -629,7 +634,7 @@ mod video {
     use std::path::Path;
     use std::sync::atomic::AtomicBool;
 
-    pub fn run(_: &Path, _: u32, _: &AtomicBool, _: &AtomicBool, _: &dyn Fn(Pixels, Pixels)) -> Result<(), String> {
+    pub fn run(_: &Path, _: u32, _: bool, _: &AtomicBool, _: &AtomicBool, _: &dyn Fn(Pixels, Pixels)) -> Result<(), String> {
         Err("Canvas plays on Windows only".into())
     }
 }
