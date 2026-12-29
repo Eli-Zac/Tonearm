@@ -149,9 +149,22 @@ pub enum Action {
     Share(String),
 }
 
+/// What a menu's lines are grouped by, in this order, with a line between
+/// two groups.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Group {
+    /// Does something with the item.
+    Do,
+    /// Goes to its album or artist.
+    Go,
+    More,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Line {
     pub label: String,
+    /// Under the label: the album or artist gone to. Empty for none.
+    pub detail: String,
     /// The label where there is little room, as under a button's icon.
     pub short: String,
     pub icon: Icon,
@@ -163,7 +176,7 @@ pub struct Line {
 impl Line {
     fn new(label: impl Into<String>, icon: Icon, action: Action) -> Self {
         let label = label.into();
-        Line { short: label.clone(), label, icon, action, on: false }
+        Line { short: label.clone(), label, detail: String::new(), icon, action, on: false }
     }
 
     fn short(self, short: &str) -> Self {
@@ -172,6 +185,20 @@ impl Line {
 
     fn on(self, on: bool) -> Self {
         Line { on, ..self }
+    }
+
+    fn detail(self, detail: &str) -> Self {
+        Line { detail: detail.into(), ..self }
+    }
+
+    pub fn group(&self) -> Group {
+        match self.action {
+            // Open is the item itself, not a way on from it.
+            _ if self.icon == Icon::Open => Group::Do,
+            Action::Browse(_) | Action::FindAlbum | Action::Artists => Group::Go,
+            Action::More => Group::More,
+            _ => Group::Do,
+        }
     }
 }
 
@@ -192,17 +219,17 @@ pub struct Menu {
 }
 
 impl Menu {
-    /// The heart as a line, just above the download, for a menu without the
+    /// The heart as a line, just above the download or last of its group, for a menu without the
     /// song's name to put it beside.
     pub fn like_in_lines(&mut self) {
         if let Some(like) = self.like.take() {
-            let at = self.lines.iter().position(|line| matches!(line.action, Action::Download | Action::RemoveDownload | Action::More));
+            let at = self.lines.iter().position(|line| matches!(line.action, Action::Download | Action::RemoveDownload) || line.group() != Group::Do);
             self.lines.insert(at.unwrap_or(self.lines.len()), like);
         }
     }
 
     /// Adds the lines that aren't used much behind More, or the only one of
-    /// them as it is.
+    /// them as it is, and puts the lines in their groups.
     fn fold(&mut self, mut more: Vec<Line>) {
         if more.len() > 1 {
             self.lines.push(Line::new("More", Icon::More, Action::More));
@@ -210,6 +237,7 @@ impl Menu {
         } else {
             self.lines.append(&mut more);
         }
+        self.lines.sort_by_key(Line::group);
     }
 }
 
@@ -278,8 +306,8 @@ fn song_menu(item: &Item, video_id: &str, context: &Context) -> Menu {
             lines.push(Line::new(Pick::Now.label("", 1), Icon::Play, Action::PlayForAll));
         }
     }
-    if let Some((_, id)) = &item.album {
-        lines.push(Line::new("Go to album", Icon::Album, Action::Browse(id.clone())));
+    if let Some((name, id)) = &item.album {
+        lines.push(Line::new("Go to album", Icon::Album, Action::Browse(id.clone())).detail(name));
     } else if crate::innertube::kind_label(item) != "Episode" {
         // An episode has a show, not an album.
         lines.push(Line::new("Go to album", Icon::Album, Action::FindAlbum));
@@ -368,6 +396,7 @@ fn list_menu(item: &Item, context: &Context) -> Menu {
         });
     }
     menu.lines.extend(pin_lines(item, context));
+    menu.lines.sort_by_key(Line::group);
     menu
 }
 
@@ -377,10 +406,11 @@ fn add_artists(menu: &mut Menu, item: &Item) {
     let linked = item.artists.iter().filter_map(|(name, id)| Some((name, id.as_ref()?)));
     let mut artists: Vec<Line> = linked.map(|(name, id)| Line::new(name, Icon::Artist, Action::Browse(id.clone()))).collect();
     if artists.len() > 1 {
-        menu.lines.push(Line::new("Go to artist", Icon::Artist, Action::Artists));
+        let names: Vec<&str> = artists.iter().map(|line| line.label.as_str()).collect();
+        menu.lines.push(Line::new("Go to artist", Icon::Artist, Action::Artists).detail(&names.join(", ")));
         menu.artists = artists;
     } else if let Some(only) = artists.pop() {
-        menu.lines.push(Line::new("Go to artist", Icon::Artist, only.action));
+        menu.lines.push(Line::new("Go to artist", Icon::Artist, only.action).detail(&only.label));
     }
 }
 
@@ -718,11 +748,12 @@ mod tests {
     fn a_song_keeps_its_places() {
         let menu = menu(&song(), &Context { downloads: true, ..signed_in() });
         assert_eq!(buttons(&menu), ["Play next", "Playlist", "Share"]);
-        assert_eq!(labels(&menu.lines), ["Start radio", "Add to queue", "Go to album", "Go to artist", "Download", "More"]);
+        assert_eq!(labels(&menu.lines), ["Start radio", "Add to queue", "Download", "Go to album", "Go to artist", "More"]);
+        assert_eq!(menu.lines.iter().map(|l| l.detail.as_str()).collect::<Vec<_>>(), ["", "", "", "Album", "A", ""]);
         assert_eq!(labels(&menu.more), ["Pin to Quick access", "Save to file…"]);
         assert_eq!(menu.like.map(|l| (l.label, l.action, l.on)), Some(("Like".into(), Action::Like, false)));
         // B has no page, so Go to artist goes straight to A.
-        assert_eq!(menu.lines[3].action, Action::Browse("UCa".into()));
+        assert_eq!(menu.lines[4].action, Action::Browse("UCa".into()));
     }
 
     #[test]
@@ -730,7 +761,7 @@ mod tests {
         let context = Context { playing: true, liked: true, downloads: true, last_mix: true, sound_sync: true, ..signed_in() };
         let on = menu(&song(), &context);
         assert_eq!(buttons(&on), ["Pin", "Playlist", "Share"]);
-        assert_eq!(labels(&on.lines), ["Start radio", "Go to album", "Go to artist", "Download", "More"]);
+        assert_eq!(labels(&on.lines), ["Start radio", "Download", "Go to album", "Go to artist", "More"]);
         assert_eq!(labels(&on.more), ["Save to file…", "Sound sync", "Report last mix"]);
         assert_eq!(on.like.map(|l| (l.label, l.action, l.on)), Some(("Unlike".into(), Action::LikePlaying, true)));
         let pinned = menu(&song(), &Context { pinned: true, ..context });
@@ -750,6 +781,7 @@ mod tests {
         let artists = vec![("B".into(), Some("UCb".into())), ("No page".into(), None), ("A".into(), Some("UCa".into()))];
         let menu = menu(&Item { artists, ..song() }, &signed_in());
         assert!(menu.lines.iter().any(|l| l.action == Action::Artists));
+        assert!(menu.lines.iter().any(|l| l.detail == "B, A"));
         assert_eq!(labels(&menu.artists), ["B", "A"]);
     }
 
@@ -759,6 +791,9 @@ mod tests {
         menu.like_in_lines();
         assert_eq!(menu.like, None);
         assert!(labels(&menu.lines).windows(2).any(|two| two == ["Like", "Download"]));
+        let mut without = super::menu(&song(), &signed_in());
+        without.like_in_lines();
+        assert!(labels(&without.lines).windows(2).any(|two| two == ["Like", "Go to album"]));
     }
 
     #[test]
@@ -766,7 +801,7 @@ mod tests {
         let menu = menu(&song(), &Context::default());
         assert_eq!(buttons(&menu), ["Play next", "Share"]);
         assert_eq!(menu.like, None);
-        assert_eq!(labels(&menu.lines).last(), Some(&"Pin to Quick access"));
+        assert_eq!(labels(&menu.lines), ["Start radio", "Add to queue", "Pin to Quick access", "Go to album", "Go to artist"]);
     }
 
     #[test]
@@ -793,7 +828,7 @@ mod tests {
         let context = Context { downloads: true, ..signed_in() };
         let saved = menu(&album, &context);
         assert_eq!(buttons(&saved), ["Play", "Saved", "Share"]);
-        assert_eq!(labels(&saved.lines), ["Shuffle", "Go to artist", "Download", "Pin to Quick access"]);
+        assert_eq!(labels(&saved.lines), ["Shuffle", "Download", "Pin to Quick access", "Go to artist"]);
         // From a list that doesn't say whether it is saved, its place is held.
         let unknown = menu(&Item { library: None, ..album }, &context);
         assert_eq!((buttons(&unknown), &unknown.buttons[1].action), (vec!["Play", "Save", "Share"], &Action::Finding));

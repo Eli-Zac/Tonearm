@@ -822,6 +822,10 @@ export struct SyncRowData {
 // Rust fills the list for the item clicked.
 export struct MenuEntry {
     label: string,
+    // Under it, as the album it goes to.
+    detail: string,
+    // The first of a group, with a line between it and the one before.
+    divided: bool,
     icon: string,
     // What a click does, as Rust numbers it, or the list it opens beside the
     // menu: one of `menu-lists`, from 1. 0 for none.
@@ -1784,7 +1788,10 @@ global Menu {
     // The buttons over the rows, and with the line under them, as far from
     // them as from the first row.
     out property <length> button: 54px;
-    out property <length> buttons: self.button + 2 * self.pad + 1px - self.gap;
+    out property <length> buttons: self.button + self.parting;
+    // The line between two groups with its room, as much either side, beside
+    // the gap there is already.
+    out property <length> parting: 2 * self.pad + 1px - self.gap;
     // The height of a menu of `rows`.
     public pure function height(rows: int) -> length {
         return rows * (self.row + self.gap) - self.gap + 2 * self.pad;
@@ -4874,6 +4881,8 @@ component ButtonMenu {
 // after it.
 component MenuRow inherits Rectangle {
     in property <string> text;
+    // Under it, smaller.
+    in property <string> detail;
     in property <string> icon;
     // The choice it has now.
     in property <bool> chosen;
@@ -4891,7 +4900,7 @@ component MenuRow inherits Rectangle {
     out property <bool> over: touch.has-hover && !Scroll.active;
     callback clicked;
     property <bool> hot: root.over || root.open;
-    height: Menu.row;
+    height: root.detail != "" ? Menu.row + 16px : Menu.row;
     border-radius: 8px;
     background: root.hot ? Theme.hover : transparent;
     animate background { duration: Fade.hover; }
@@ -4925,14 +4934,23 @@ component MenuRow inherits Rectangle {
             role: IconRole.small;
             tone: root.chosen || root.on ? IconTone.on : !root.enabled ? IconTone.off : root.hot ? IconTone.strong : IconTone.idle;
         }
-        Text {
-            text: root.text;
-            color: root.chosen ? Theme.accent : !root.enabled ? Theme.faint : root.danger ? #ff8095 : Theme.text;
-            font-size: 14px;
-            font-weight: root.chosen ? 600 : 400;
-            vertical-alignment: center;
+        VerticalLayout {
+            alignment: center;
             horizontal-stretch: 1;
-            overflow: elide;
+            spacing: 1px;
+            Text {
+                text: root.text;
+                color: root.chosen ? Theme.accent : !root.enabled ? Theme.faint : root.danger ? #ff8095 : Theme.text;
+                font-size: 14px;
+                font-weight: root.chosen ? 600 : 400;
+                overflow: elide;
+            }
+            if root.detail != "": Text {
+                text: root.detail;
+                color: Theme.dim;
+                font-size: 12px;
+                overflow: elide;
+            }
         }
         if root.chosen: IconBeside {
             width: 18px;
@@ -27146,29 +27164,42 @@ export component AppWindow inherits Window {
                 background: Theme.line;
             }
         }
-        for entry[i] in root.menu-entries: MenuRow {
-            text: entry.label;
-            icon: entry.icon;
-            chosen: entry.chosen;
-            on: entry.on;
-            enabled: !entry.greyed;
-            heading: entry.heading;
-            parted: entry.heading && i > 0;
-            opens: entry.opens > 0;
-            open: entry.opens > 0 && entry.opens == root.menu-side;
-            changed over => {
-                if self.over {
-                    root.menu-want = entry.opens;
-                    root.menu-want-y = self.y;
-                }
+        for entry[i] in root.menu-entries: Rectangle {
+            property <length> above: entry.divided ? Menu.parting : 0px;
+            height: self.above + line.height;
+            if entry.divided: Rectangle {
+                x: 0;
+                y: Menu.pad - Menu.gap;
+                width: parent.width;
+                height: 1px;
+                background: Theme.line;
             }
-            clicked => {
-                if entry.opens > 0 {
-                    root.menu-want = entry.opens;
-                    root.menu-want-y = self.y;
-                    root.open-menu-side();
-                } else {
-                    root.pick-menu(entry.action);
+            line := MenuRow {
+                y: parent.above;
+                detail: entry.detail;
+                text: entry.label;
+                icon: entry.icon;
+                chosen: entry.chosen;
+                on: entry.on;
+                enabled: !entry.greyed;
+                heading: entry.heading;
+                parted: entry.heading && i > 0;
+                opens: entry.opens > 0;
+                open: entry.opens > 0 && entry.opens == root.menu-side;
+                changed over => {
+                    if self.over {
+                        root.menu-want = entry.opens;
+                        root.menu-want-y = parent.y + self.y;
+                    }
+                }
+                clicked => {
+                    if entry.opens > 0 {
+                        root.menu-want = entry.opens;
+                        root.menu-want-y = parent.y + self.y;
+                        root.open-menu-side();
+                    } else {
+                        root.pick-menu(entry.action);
+                    }
                 }
             }
         }

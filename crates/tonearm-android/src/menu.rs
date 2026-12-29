@@ -111,6 +111,10 @@ pub enum MenuAction {
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct MenuLine {
     pub label: String,
+    /// Under the label: the album or artist gone to. Empty for none.
+    pub detail: String,
+    /// Lines of the same number stand together, a line between two groups.
+    pub group: u8,
     /// The label where there is little room, as under a button's icon.
     pub short: String,
     pub icon: MenuIcon,
@@ -146,7 +150,7 @@ pub fn menu(item: &Item, context: &core::Context) -> Menu {
 }
 
 fn line(line: core::Line) -> MenuLine {
-    MenuLine { label: line.label, short: line.short, icon: icon(line.icon), action: action(line.action), on: line.on }
+    MenuLine { group: line.group() as u8, detail: line.detail, label: line.label, short: line.short, icon: icon(line.icon), action: action(line.action), on: line.on }
 }
 
 fn icon(icon: core::Icon) -> MenuIcon {

@@ -466,19 +466,24 @@ impl App {
             let entry = self.core_entry(lines, &line, item, context, queued);
             lines.buttons.push(MenuEntry { label: line.short.into(), greyed: line.action == core_menu::Action::Finding, ..entry });
         }
+        let mut group = None;
         for line in menu.lines {
+            let divided = group.replace(line.group()).is_some_and(|before| before != line.group());
             let list = match line.action {
                 core_menu::Action::Artists => &menu.artists,
                 core_menu::Action::More => &menu.more,
                 _ => {
                     let entry = self.core_entry(lines, &line, item, context, queued);
-                    lines.entries.push(entry);
+                    lines.entries.push(MenuEntry { divided, ..entry });
                     continue;
                 }
             };
             let list = list.iter().map(|line| self.core_entry(lines, line, item, context, queued)).collect();
             let icon = lines.icon(line.icon);
             lines.opener(lines.entries.len(), &line.label, icon, list);
+            if let Some(entry) = lines.entries.last_mut() {
+                (entry.detail, entry.divided) = (line.detail.into(), divided);
+            }
         }
     }
 
@@ -527,7 +532,7 @@ impl App {
             A::Artists | A::More | A::Finding | A::SoundSync => Action::Inert,
         };
         let icon = lines.icon(line.icon);
-        MenuEntry { on: line.on, ..lines.entry(line.label.as_str(), icon, action) }
+        MenuEntry { on: line.on, detail: line.detail.as_str().into(), ..lines.entry(line.label.as_str(), icon, action) }
     }
 
     /// Sync's lines for a playlist: "Sync to …" to pair it, or, once it is

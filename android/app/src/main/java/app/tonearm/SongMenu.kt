@@ -198,7 +198,10 @@ fun ItemMenu(request: MenuRequest, core: Core, host: MenuHost, onClose: () -> Un
                             VoteEntries(item, core, host, onClose)
                             // Opening the item itself is what tapping it does.
                             val lines = menu.lines.filterNot { item.browseId != null && (it.action as? MenuAction.Browse)?.id == item.browseId }
-                            lines.forEach { MenuLineEntry(it, pick) }
+                            lines.forEachIndexed { i, line ->
+                                if (i > 0 && lines[i - 1].group != line.group) SheetLine(Modifier.padding(horizontal = MENU_EDGE, vertical = 6.dp))
+                                MenuLineEntry(line, pick)
+                            }
                         }
                     }
                     MenuList.Artists -> MenuSub("Go to artist", sameHeight, { list = MenuList.Main }) {
@@ -318,6 +321,7 @@ private fun MenuLineEntry(line: MenuLine, pick: (MenuLine) -> Unit) {
     MenuEntry(
         line.label,
         { pick(line) },
+        subtitle = line.detail,
         trailing = if (!opens) null else ({ Icon(Icons.right, role = IconRole.Small, tone = IconTone.Idle) }),
     ) {
         Icon(glyph(line.icon), role = IconRole.Control, tone = IconTone.Idle, filled = line.icon == MenuIcon.MORE)
