@@ -417,7 +417,7 @@ fun MixSheet(
                             .background(if (lit) Color(0xFFF0F0F3) else if (usable) Color(0x14FFFFFF) else Color(0x0AFFFFFF))
                             .clickable(enabled = usable) {
                                 val offered = menu.choices.filter { it.enabled }
-                                Choices.open = ChoiceRequest("Save", offered.map { it.title }, -1) { picked -> save(offered[picked].act) }
+                                Choices.open = ChoiceRequest("Save", offered.map { it.title }, null) { picked -> save(offered[picked].act) }
                             },
                         contentAlignment = Alignment.Center,
                     ) {

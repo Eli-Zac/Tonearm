@@ -196,7 +196,7 @@ private fun MemberRow(member: uniffi.tonearm_android.CollabMember, onOpen: () ->
                 Box(Modifier.matchParentSize().clip(Tonearm.iconShape).clickable { menu = true }, contentAlignment = Alignment.Center) { // round: the dots menu
                     Icon(Icons.dots, role = IconRole.Control, tone = IconTone.Idle, filled = true, modifier = Modifier.rotate(90f))
                 }
-                DropdownMenu(menu, onDismissRequest = { menu = false }, containerColor = Tonearm.island) {
+                DropdownMenu(menu, onDismissRequest = { menu = false }, containerColor = Tonearm.raised) {
                     member.actions.forEachIndexed { index, title ->
                         DropdownMenuItem(
                             text = { Text(title, color = Tonearm.text, fontFamily = Tonearm.font, fontSize = 15.sp) },

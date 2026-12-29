@@ -110,7 +110,7 @@ fun androidx.compose.foundation.layout.BoxScope.Sheet(open: Boolean, onClose: ()
  *  the top down, kept clear of the status bar, the keyboard and the navigation
  *  bar. What may be too tall for that goes in a [SheetScroll]. */
 @Composable
-fun SheetFrame(color: Color = Tonearm.raised, bottom: Dp = 16.dp, content: @Composable ColumnScope.() -> Unit) {
+fun SheetFrame(bottom: Dp = 16.dp, content: @Composable ColumnScope.() -> Unit) {
     Column(
         Modifier
             .statusBarsPadding()
@@ -118,7 +118,7 @@ fun SheetFrame(color: Color = Tonearm.raised, bottom: Dp = 16.dp, content: @Comp
             .padding(top = 24.dp)
             .fillMaxWidth()
             .clip(Tonearm.sheetShape)
-            .background(color)
+            .background(Tonearm.raised)
             .navigationBarsPadding()
             .imePadding()
             .padding(top = 10.dp, bottom = bottom),
@@ -129,14 +129,14 @@ fun SheetFrame(color: Color = Tonearm.raised, bottom: Dp = 16.dp, content: @Comp
 }
 
 /** The part of a [SheetFrame] that scrolls when the sheet has no room for all
- *  of it. `color` is the sheet's, for the fade; `inside` is for what scrolls. */
+ *  of it. `inside` is for what scrolls. */
 @Composable
-fun ColumnScope.SheetScroll(color: Color = Tonearm.raised, inside: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) =
-    FadingScroll(Modifier.weight(1f, fill = false).fillMaxWidth(), color, inside, content)
+fun ColumnScope.SheetScroll(inside: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) =
+    FadingScroll(Modifier.weight(1f, fill = false).fillMaxWidth(), inside = inside, content = content)
 
 /** Scrolls its content, with a fade at the bottom while more is below. */
 @Composable
-fun FadingScroll(modifier: Modifier, color: Color = Tonearm.raised, inside: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+fun FadingScroll(modifier: Modifier, inside: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     val scroll = rememberScrollState()
     Box(modifier) {
         // Content that fits doesn't stretch when pulled.
@@ -147,7 +147,7 @@ fun FadingScroll(modifier: Modifier, color: Color = Tonearm.raised, inside: Modi
         if (scroll.canScrollForward) {
             Box(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(36.dp)
-                    .background(Brush.verticalGradient(listOf(Color.Transparent, color))),
+                    .background(Brush.verticalGradient(listOf(Color.Transparent, Tonearm.raised))),
             )
         }
     }

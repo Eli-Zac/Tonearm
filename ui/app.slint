@@ -1776,8 +1776,10 @@ global Menu {
     out property <length> pad: 6px;
     out property <length> gap: 2px;
     out property <length> row: 32px;
-    // The buttons over the rows, with the line under them.
-    out property <length> buttons: 67px;
+    // The buttons over the rows, and with the line under them, as far from
+    // them as from the first row.
+    out property <length> button: 54px;
+    out property <length> buttons: self.button + 2 * self.pad + 1px - self.gap;
     // The height of a menu of `rows`.
     public pure function height(rows: int) -> length {
         return rows * (self.row + self.gap) - self.gap + 2 * self.pad;
@@ -3295,7 +3297,7 @@ component PillButton inherits Rectangle {
     property <bool> hot: ((touch.has-hover || chevron-touch.has-hover) && !Scroll.active) || (root.split && Opener.lights(root.absolute-position.x + root.width - root.chevron, root.absolute-position.y));
     property <length> start: root.bars ? 36px : root.icon != "" || root.glyph != "" ? (root.small ? 38px : 42px) : root.end;
     property <length> end: root.quiet ? Edge.row : root.small ? 14px : 18px;
-    height: stacked ? 54px : quiet ? 28px : small ? 32px : 36px;
+    height: stacked ? Menu.button : quiet ? 28px : small ? 32px : 36px;
     // As wide as its words need; given another width, they stay in its middle.
     out property <length> natural: label.preferred-width + root.start + root.end + root.chevron;
     width: root.natural;
@@ -27112,7 +27114,7 @@ export component AppWindow inherits Window {
         side-picked(action) => { root.pick-menu(action); }
         closed => { root.context-open = false; }
         if root.menu-buttons.length > 0: Rectangle {
-            height: Menu.buttons;
+            height: root.menu-entries.length > 0 ? Menu.buttons : Menu.button;
             property <length> each: (self.width - (root.menu-buttons.length - 1) * 4px) / root.menu-buttons.length;
             for button[i] in root.menu-buttons: PillButton {
                 x: i * (parent.each + 4px);
@@ -27130,7 +27132,7 @@ export component AppWindow inherits Window {
             }
             if root.menu-entries.length > 0: Rectangle {
                 x: 0;
-                y: 62px;
+                y: Menu.button + Menu.pad;
                 width: parent.width;
                 height: 1px;
                 background: Theme.line;

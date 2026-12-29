@@ -55,12 +55,13 @@ fun SleepLengthSheet(onCancel: () -> Unit, onStart: (Int) -> Unit) {
     }
 }
 
-/** A pick-one list in a sheet, asked for from anywhere (Library's Sort by)
+/** A list in a sheet, asked for from anywhere (Library's Sort by)
  *  and shown by App over everything, as the sleep timer is. */
 class ChoiceRequest(
     val title: String,
     val options: List<String>,
-    val picked: Int,
+    /** The one in use, or -1; null for a list of things to do, not to pick from. */
+    val picked: Int?,
     /** An icon glyph for each option that has one, by place; the rest keep
      *  its room so every option's words start in line. */
     val marks: Map<Int, String> = emptyMap(),
@@ -73,17 +74,22 @@ object Choices {
 
 /** A sheet of choices: a title (and a line under it), then the options,
  *  the one in use in the accent with a dot. The sleep timer's and Library's
- *  Sort by. */
+ *  Sort by. With [picked] null it is a menu, with a menu's rows: an artist's
+ *  links. */
 @Composable
-fun ChoiceSheet(title: String, line: String, options: List<String>, picked: Int, marks: Map<Int, String> = emptyMap(), onPick: (Int) -> Unit) {
+fun ChoiceSheet(title: String, line: String, options: List<String>, picked: Int?, marks: Map<Int, String> = emptyMap(), onPick: (Int) -> Unit) {
     val running = picked
     SheetFrame(bottom = 12.dp) {
-        Column(Modifier.padding(horizontal = 20.dp, vertical = 14.dp)) {
+        Column(Modifier.padding(horizontal = if (picked == null) MENU_EDGE else 20.dp, vertical = 14.dp)) {
             Title(title, size = 20.sp, weight = FontWeight.Bold)
             if (line.isNotEmpty()) Dim(line, 13.sp, modifier = Modifier.padding(top = 2.dp))
         }
         SheetScroll {
             options.forEachIndexed { i, option ->
+                if (picked == null) {
+                    MenuEntry(option, { onPick(i) }, icon = marks[i]?.let { mark -> { Icon(mark, role = IconRole.Control, tone = IconTone.Idle) } })
+                    return@forEachIndexed
+                }
                 val on = i == running
                 Row(
                     Modifier

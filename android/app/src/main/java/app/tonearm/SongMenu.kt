@@ -185,11 +185,11 @@ fun ItemMenu(request: MenuRequest, core: Core, host: MenuHost, onClose: () -> Un
     // stays where it is.
     var tall by remember(request) { mutableIntStateOf(0) }
     val sameHeight = Modifier.heightIn(min = with(LocalDensity.current) { tall.toDp() })
-    SheetFrame(Tonearm.island, bottom = 8.dp) {
+    SheetFrame(bottom = 8.dp) {
         MenuHeader(item, menu.like, core, host)
         SheetLine()
         key(list) {
-            SheetScroll(Tonearm.island) {
+            SheetScroll {
                 when (list) {
                     MenuList.Main -> Column(Modifier.onSizeChanged { tall = it.height }) {
                         MenuButtons(menu.buttons, looked, pick)
@@ -538,7 +538,8 @@ private fun PinPlaces(item: Item, core: Core, host: MenuHost, onClose: () -> Uni
     }
 }
 
-/** A menu's row, the song menu's and the sidebar's: an icon, its label
+/** A menu's row, the song menu's, the sidebar's and [ChoiceSheet]'s: an
+ *  icon, where its menu has them, its label
  *  (with a line under it when given), and [trailing] at the end (the
  *  sidebar's stealth switch). No box: rows sit straight on the sheet. */
 @Composable
@@ -547,14 +548,16 @@ internal fun MenuEntry(
     onClick: () -> Unit,
     subtitle: String = "",
     trailing: (@Composable () -> Unit)? = null,
-    icon: @Composable () -> Unit,
+    icon: (@Composable () -> Unit)?,
 ) {
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 22.dp, vertical = 13.dp),
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = MENU_EDGE, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(IconRole.Control.size), contentAlignment = Alignment.Center) { icon() }
-        Spacer(Modifier.width(18.dp))
+        if (icon != null) {
+            Box(Modifier.size(IconRole.Control.size), contentAlignment = Alignment.Center) { icon() }
+            Spacer(Modifier.width(18.dp))
+        }
         Column(Modifier.weight(1f)) {
             Title(label, size = 16.sp, weight = FontWeight.Medium)
             if (subtitle.isNotEmpty()) Dim(subtitle, 13.sp)
@@ -562,6 +565,9 @@ internal fun MenuEntry(
         trailing?.invoke()
     }
 }
+
+/** Where a menu's rows and its name start. */
+internal val MENU_EDGE = 22.dp
 
 /** A menu's row with an icon from the icon font. */
 @Composable
