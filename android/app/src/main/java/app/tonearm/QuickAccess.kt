@@ -573,7 +573,7 @@ private fun FolderPanel(
 @Composable
 private fun TileBox(
     title: String, line: String, modifier: Modifier, onClick: () -> Unit, onHold: (() -> Unit)?,
-    current: Boolean = false, pinned: Boolean = false, art: @Composable () -> Unit,
+    current: Boolean = false, pinned: Boolean = false, mixed: Boolean = false, art: @Composable () -> Unit,
 ) {
     val press = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
     val pressed by press.collectIsPressedAsState()
@@ -585,6 +585,7 @@ private fun TileBox(
             .padding(start = artGap, end = 8.dp),
         current = current,
         compact = true,
+        lineStart = { if (mixed) MixedMark() },
         end = { if (pinned) Icon(Icons.pin, Modifier.padding(start = 4.dp), role = IconRole.Mark, tone = IconTone.Idle, filled = true) },
     )
 }
@@ -648,11 +649,12 @@ private fun ShortcutTile(
     val item = tile.item
     val current = item.videoId != null && item.videoId == actions.playing
     TileBox(
-        item.title, item.line(), modifier,
+        item.title, item.cardLine, modifier,
         onClick = { if (!quiet()) actions.tap(item) },
         onHold = if (held) null else ({ actions.menu(item) }),
         current = current,
         pinned = tile.pinned,
+        mixed = item.mixed,
     ) {
         PlayingArt(item.thumb, artSize, if (item.round()) CircleShape else Tonearm.artShape(artSize), playing = current)
     }

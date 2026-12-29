@@ -1944,6 +1944,15 @@ impl App {
         data
     }
 
+    /// A row of a list of every kind: its line says what it is and whose, as
+    /// a card's does.
+    pub(crate) fn mixed_kinds_data(self: &Rc<Self>, item: &Item, id: usize, target: Target) -> ItemData {
+        let mut data = self.item_data(item, id, 64, target);
+        data.subtitle = data.card_line.clone();
+        data.runs = data.card_runs.clone();
+        data
+    }
+
     fn item_data(self: &Rc<Self>, item: &Item, id: usize, px: u32, target: Target) -> ItemData {
         let tile = match item.browse_id.as_deref() {
             _ if !item.thumb.is_empty() => 0,
@@ -4401,7 +4410,7 @@ impl App {
         };
         let mut built = PinsBuilt::default();
         let takes = |i: usize| self.takes_songs(&items[i]);
-        let pin = |i: usize, index: usize| self.item_data(&items[i], i, 64, Target::Pinned { generation, index });
+        let pin = |i: usize, index: usize| self.mixed_kinds_data(&items[i], i, Target::Pinned { generation, index });
         for row in rows {
             match row {
                 quick_access::Row::Pin(i) => {
@@ -4763,9 +4772,7 @@ impl App {
         self.tailor_results(typed, &mut page, true);
         for item in suggest::items(&page, typed) {
             let row = rows.len();
-            let mut data = self.item_data(&item, row, 64, Target::Suggest { generation, row });
-            data.subtitle = data.card_line.clone();
-            data.runs = data.card_runs.clone();
+            let data = self.mixed_kinds_data(&item, row, Target::Suggest { generation, row });
             rows.push(SuggestData {
                 kind: 1,
                 item: data,

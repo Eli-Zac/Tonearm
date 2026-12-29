@@ -285,7 +285,7 @@ impl App {
             top.tiles = picks.clone();
             (top.generation, top.model.clone())
         };
-        let tile = |(index, item)| self.item_data(item, index, 48, Target::HomeTile { generation, index });
+        let tile = |(index, item)| self.mixed_kinds_data(item, index, Target::HomeTile { generation, index });
         let tiles: Vec<ItemData> = picks.iter().enumerate().map(tile).collect();
         model.set_vec(tiles);
     }

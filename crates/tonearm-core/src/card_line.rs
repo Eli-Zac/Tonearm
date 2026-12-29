@@ -1,5 +1,6 @@
 //! The line under a card's title: the same rules for every card in both
-//! apps, whichever page it came from. YouTube Music words the same album
+//! apps, whichever page it came from, and for the rows of a list of every
+//! kind (Home's shortcuts, pins, what the search box suggests). YouTube Music words the same album
 //! as "Album • Eminem", "Single • 2026" or just "2025".
 //!
 //! | Card | Anywhere | On the artist's own page |
@@ -60,6 +61,11 @@ pub fn of(item: &Item) -> String {
         _ => (label, by.as_deref().or(year)),
     };
     second.map_or(first.to_string(), |second| format!("{first}{DOT}{second}"))
+}
+
+/// `item` as it is kept away from the page it was on: its line says whose it is.
+pub(crate) fn kept(item: &Item) -> Item {
+    Item { on_artist: false, ..item.clone() }
 }
 
 /// An artist's page leaves their name off their albums, as the page says it.
@@ -171,6 +177,7 @@ mod tests {
                 "Artist",
             ],
         );
+        assert_eq!(of(&super::kept(&items[3])), "Video • Eminem");
         // Kept from there, as Jump back in and Quick access do.
         let kept = Item::from_json(&items[0].to_json());
         assert_eq!(kept.subtitle, "Album • Eminem • 2025");
