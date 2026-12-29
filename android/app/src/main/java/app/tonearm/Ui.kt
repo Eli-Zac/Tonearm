@@ -1620,14 +1620,14 @@ enum class Corner(val glyph: String, val says: String?) {
     SORT(Icons.viewList, "Sort by"),
     /** Edit playlist, on the user's own. */
     EDIT(Icons.edit, "Edit playlist"),
-    /** An artist's links to other sites, gone if they have none. */
+    /** An artist's links to other sites, once they are found. */
     LINKS(Icons.globe, "Links"),
     MENU(Icons.dots, null),
 }
 
 /** The ones a page has, the same while it loads as once it is here. A
  *  Spotify page has no menu. */
-private fun cornersOf(pageId: String?, banner: Boolean, own: Boolean, links: Boolean = banner): Set<Corner> = buildSet {
+private fun cornersOf(pageId: String?, banner: Boolean, own: Boolean, links: Boolean = false): Set<Corner> = buildSet {
     if (!banner) { add(Corner.SEARCH); add(Corner.SORT) }
     if (own && !banner) add(Corner.EDIT)
     if (links) add(Corner.LINKS)
@@ -1637,8 +1637,8 @@ private fun cornersOf(pageId: String?, banner: Boolean, own: Boolean, links: Boo
 /** The page's buttons at the top right, grouped in one pill of the back
  *  button's look: the list's search and Sort by, Edit playlist's pen on the
  *  user's own playlist, an artist's links, then the page's menu at the end.
- *  An artist without any links loses that one to the menu's left, so the
- *  menu stays where it is. They make way for
+ *  The links come after the page: the pill grows to its left for them, so
+ *  the menu stays where it is. They make way for
  *  the play button (`PinnedHeader.cornersShown`), and come back the same way. */
 @Composable
 private fun BoxScope.CornerButtons(pin: PinnedHeader, fade: Float) {
@@ -1932,40 +1932,25 @@ fun PageHeader(
     }
 }
 
-/** An artist's links to other sites: whether they are still being found, and
- *  what opens the list of them, null until then and for an artist with none. */
-private class ArtistLinks(val coming: Boolean, val open: (() -> Unit)?)
-
+/** Opens the list of an artist's links to other sites; null until they are
+ *  found, and for an artist with none. */
 @Composable
-private fun artistLinksOf(channel: String?, onFailed: (String) -> Unit): ArtistLinks {
-    var found by remember(channel) {
-        mutableStateOf(if (channel == null) emptyList() else uniffi.tonearm_android.artistLinksKnown(channel))
-    }
+private fun artistLinksOpener(channel: String?, onFailed: (String) -> Unit): (() -> Unit)? {
+    var links by remember(channel) { mutableStateOf(emptyList<uniffi.tonearm_android.ArtistLink>()) }
     LaunchedEffect(channel) {
-        if (channel != null && found == null) found = withContext(Dispatchers.IO) { runCatching { uniffi.tonearm_android.artistLinks(channel) }.getOrDefault(emptyList()) }
+        if (channel != null) links = withContext(Dispatchers.IO) { runCatching { uniffi.tonearm_android.artistLinks(channel) }.getOrDefault(emptyList()) }
     }
     val context = LocalContext.current
-    return remember(found) {
-        val links = found.orEmpty()
-        ArtistLinks(coming = found == null, open = if (links.isEmpty()) null else ({
+    return remember(links) {
+        if (links.isEmpty()) null
+        else ({
             val marks = links.withIndex().associate { (i, link) -> i to siteIcon(link.site) }
             Choices.open = ChoiceRequest("Links", links.map { it.name }, null, marks) { i ->
                 val link = links[i]
                 runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(link.url))) }
                     .onFailure { onFailed("Couldn't open ${link.name}") }
             }
-        }))
-    }
-}
-
-/** Spins the button tapped before what it opens was here, unless that comes
- *  within a moment. */
-@Composable
-private fun WaitsFor(early: Corner?, pin: PinnedHeader) {
-    LaunchedEffect(early) {
-        pin.waiting = null
-        delay(300)
-        pin.waiting = early
+        })
     }
 }
 
@@ -3306,7 +3291,11 @@ private fun PageViewBody(
                     onCorner = { early = it }
                 }
             }
-            WaitsFor(early, pin)
+            LaunchedEffect(early) {
+                pin.waiting = null
+                delay(300)
+                pin.waiting = early
+            }
             PageRows(over = {
                 if (slim) Bones { PinnedBar(pin) }
                 else if (pin.corners.isNotEmpty()) CornerButtons(pin, 1f)
@@ -3648,7 +3637,7 @@ private fun PageViewBody(
             // What the bar shows comes from the page, whether or not its
             // header is drawn.
             shown.header?.let { h ->
-                val links = artistLinksOf(h.channelId.takeIf { h.banner }, actions::notify)
+                val openLinks = artistLinksOpener(h.channelId.takeIf { h.banner }, actions::notify)
                 val fill = {
                     pin.title = h.title
                     pin.play = play
@@ -3656,7 +3645,7 @@ private fun PageViewBody(
                     pin.mixed = mixing == true
                     pin.ids = listOf(pageId, h.playlistId)
                     if (play == null) pin.playTop = Float.NEGATIVE_INFINITY
-                    pin.corners = cornersOf(pageId, h.banner, own = h.editable && h.playlistId != null, links = links.coming || links.open != null)
+                    pin.corners = cornersOf(pageId, h.banner, own = h.editable && h.playlistId != null, links = openLinks != null)
                     pin.onCorner = { corner -> when (corner) {
                         Corner.SEARCH -> find.open = true
                         Corner.SORT -> {
@@ -3678,25 +3667,22 @@ private fun PageViewBody(
                             }
                         }
                         Corner.EDIT -> actions.editPlaylist(h)
-                        Corner.LINKS -> if (links.coming) early = corner else links.open?.invoke()
+                        Corner.LINKS -> openLinks?.invoke()
                         Corner.MENU -> {
                             val item = h.asItem(pin.saved, pageId, pageParams)
                             if (h.banner) actions.pageMenu(item, pin.followed == true) else actions.menu(item)
                         }
                     } }
                 }
-                WaitsFor(early, pin)
                 // Before the first frame too, which a side effect comes after.
                 remember(pin) { fill() }
                 SideEffect {
                     fill()
                     if (Corner.EDIT in pin.corners) h.playlistId?.let { OwnPlaylists.add(it) }
                 }
-                LaunchedEffect(pin, links.coming) {
-                    if (early != Corner.LINKS || !links.coming) {
-                        early?.takeIf { it in pin.corners }?.let { pin.onCorner(it) }
-                        early = null
-                    }
+                LaunchedEffect(pin) {
+                    early?.takeIf { it in pin.corners }?.let { pin.onCorner(it) }
+                    early = null
                 }
             }
             ArrivesAfter(loadingMore)

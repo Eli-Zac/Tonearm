@@ -451,17 +451,7 @@ pub enum ArtistSite {
 /// (`Header.channel_id`). Empty when none are known. Blocks.
 #[uniffi::export]
 pub fn artist_links(channel: String) -> Vec<ArtistLink> {
-    site_links(tonearm_core::artist_links::fetch(&channel))
-}
-
-/// The same when they were found lately, else None. Asks nobody.
-#[uniffi::export]
-pub fn artist_links_known(channel: String) -> Option<Vec<ArtistLink>> {
-    tonearm_core::artist_links::known(&channel).map(site_links)
-}
-
-fn site_links(found: Vec<tonearm_core::artist_links::Link>) -> Vec<ArtistLink> {
-    use tonearm_core::artist_links::Site;
+    use tonearm_core::artist_links::{fetch, Site};
     let site = |site| match site {
         Site::Website => ArtistSite::Website,
         Site::Instagram => ArtistSite::Instagram,
@@ -473,7 +463,7 @@ fn site_links(found: Vec<tonearm_core::artist_links::Link>) -> Vec<ArtistLink> {
         Site::Spotify => ArtistSite::Spotify,
         Site::AppleMusic => ArtistSite::AppleMusic,
     };
-    found.into_iter().map(|l| ArtistLink { site: site(l.site), name: l.site.name().into(), url: l.url }).collect()
+    fetch(&channel).into_iter().map(|l| ArtistLink { site: site(l.site), name: l.site.name().into(), url: l.url }).collect()
 }
 
 /// The kinds of page there is something to stand in for (the core's `bones`).
