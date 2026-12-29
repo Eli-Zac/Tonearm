@@ -20067,7 +20067,7 @@ export component AppWindow inherits Window {
                             if root.has-track: SaveButton {
                                 saved: root.liked || root.in-playlist;
                                 role: IconRole.nav;
-                                tone: self.saved ? IconTone.on : IconTone.strong;
+                                tone: self.saved ? IconTone.on : IconTone.soft;
                                 clicked => {
                                     root.save-anchored = true;
                                     root.save-open-playing();
@@ -20421,6 +20421,7 @@ export component AppWindow inherits Window {
             y: 12px;
             shape: Shapes.fold-right;
             cut-out: true;
+            tone: IconTone.soft;
             tip: "Hide Now playing view";
             opacity: root.expand-t > 0 ? 0 : max(0, root.np-head-t * 2 - 1);
             clicked => { root.show-panel(3); }
@@ -22796,7 +22797,7 @@ export component AppWindow inherits Window {
             SaveMark {
                 saved: parent.saved;
                 role: IconRole.nav;
-                tone: parent.saved ? IconTone.on : IconTone.strong;
+                tone: parent.saved ? IconTone.on : IconTone.soft;
             }
         }
         fly-title := Text {
@@ -22914,6 +22915,7 @@ export component AppWindow inherits Window {
             icon: Icons.dots;
             // Only the fill weight has the dots.
             fill: true;
+            tone: IconTone.soft;
             tip: "More";
             follow-pointer: true;
             clicked => { root.show-menu(2, 0); }
@@ -22922,6 +22924,7 @@ export component AppWindow inherits Window {
             x: 40px;
             y: 0;
             icon: root.np-expanded ? Icons.collapse : Icons.expand;
+            tone: IconTone.soft;
             tip: root.np-expanded ? "Collapse" : "Expand";
             follow-pointer: true;
             clicked => { root.np-expanded = !root.np-expanded; }
