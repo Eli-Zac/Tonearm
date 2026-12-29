@@ -4915,7 +4915,7 @@ impl App {
         if self.party_showing() {
             return String::new();
         }
-        self.connect_from().unwrap_or_else(|| self.playing_from.borrow().key.clone())
+        self.connect_from().map_or_else(|| self.playing_from.borrow().key.clone(), |from| from.key)
     }
 
     /// The song shown is heard, here or on the device this one controls: a
@@ -5113,9 +5113,12 @@ impl App {
             player.queue.current().and_then(|i| i.video_id.clone()).unwrap_or_default()
         };
         let from = self.shown_from();
-        // Named only for a queue started here; a Party's or another
-        // device's shows "Now playing".
-        let name = if self.queue_is_own() { self.playing_from.borrow().name.clone() } else { String::new() };
+        // A Party's queue has no name: it shows "Now playing".
+        let name = if self.party_showing() {
+            String::new()
+        } else {
+            self.connect_from().map_or_else(|| self.playing_from.borrow().name.clone(), |from| from.name)
+        };
         now.set_from_page(page_of_key(&from).filter(|_| !name.is_empty()).unwrap_or_default().into());
         now.set_from_name(name.into());
         now.set_song(song.into());
@@ -6247,7 +6250,7 @@ impl App {
     }
 
     /// Puts a session in the player, paused at its place: the one saved, or
-    /// one handed over by another device, which comes with no `from`.
+    /// one handed over by another device.
     fn apply_session(self: &Rc<Self>, saved: session::Session, from: PlayingFrom) {
         self.ui.set_volume(saved.volume);
         self.audio.volume(saved.volume * saved.volume);

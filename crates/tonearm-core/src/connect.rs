@@ -10,6 +10,7 @@
 use crate::account;
 use crate::innertube::model::Item;
 use crate::live::{Incoming, Options, Socket};
+use crate::playing_from::PlayingFrom;
 use crate::session::Session;
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
@@ -48,6 +49,8 @@ pub struct HandOff {
     pub at_srv: Option<u64>,
     /// How loud its vocals were. None from a device too old to say.
     pub vocals: Option<f32>,
+    /// Where its queue came from, as its Now playing says.
+    pub line: PlayingFrom,
 }
 
 impl HandOff {
@@ -241,6 +244,7 @@ fn event(v: &Value) -> Option<Event> {
             position_ms: v["position_ms"].as_u64().unwrap_or(0),
             at_srv: v["at_srv"].as_u64(),
             vocals: v["session"]["vocals"].as_f64().map(|level| level as f32).or_else(|| crate::connect_link::own_vocals(&v["state"])),
+            line: PlayingFrom::from_json(v["session"].get("line").unwrap_or(&v["state"]["from"])),
         }),
         "take_over_cancelled" => Event::TakeOverCancelled,
         "released" => Event::Released { to: text(v, "to") },
@@ -403,12 +407,13 @@ impl Connect {
 
     /// The answer to [`Event::GiveUp`]: what was playing, handed to the new
     /// device. `position_ms` is the place in the song as the device paused.
-    pub fn hand_off(&self, session: &Session, playing: bool, position_ms: u64) {
+    pub fn hand_off(&self, session: &Session, line: &PlayingFrom, playing: bool, position_ms: u64) {
         let mut session: Value = serde_json::from_str(&session.serialize()).unwrap_or(Value::Null);
         // Beside what the session saves: the level is only kept until
         // Tonearm closes, but goes with a move.
         if session.is_object() {
             session["vocals"] = json!(crate::karaoke::own_level());
+            session["line"] = line.to_json();
         }
         let mut message =
             json!({ "type": "hand_off", "session": session, "playing": playing, "position_ms": position_ms });
@@ -528,6 +533,8 @@ mod tests {
         let session = Session { queue: vec![item("a"), item("b")], index: 1, position: 61.0, volume: 0.5, ..Default::default() };
         let mut sent: Value = serde_json::from_str(&session.serialize()).unwrap();
         sent["vocals"] = json!(0.25);
+        let line = PlayingFrom::page("VLPL1", "Chill mix");
+        sent["line"] = line.to_json();
         let message = json!({
             "type": "take_over", "from": "d1", "from_name": "Laptop",
             "session": sent, "playing": true, "position_ms": 61_000, "at_srv": 100_000
@@ -537,6 +544,7 @@ mod tests {
         assert_eq!(hand.session.index, 1);
         assert_eq!(hand.session.queue[1].video_id.as_deref(), Some("b"));
         assert_eq!(hand.vocals, Some(0.25));
+        assert_eq!(hand.line, line);
         // The move took 400 ms while it played.
         assert_eq!(hand.start_ms(Some(100_400)), 61_400);
         // Without the clock, the place as handed over.

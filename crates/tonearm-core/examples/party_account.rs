@@ -154,7 +154,7 @@ fn main() {
                     Todo::GiveUp { to_name } => {
                         say(format!("moving to {to_name}"));
                         let session = Session { queue: song.iter().cloned().collect(), ..Default::default() };
-                        l.give_up(&session, playing, 0);
+                        l.give_up(&session, &Default::default(), playing, 0);
                         playing = false;
                     }
                     Todo::TakeOver(hand) => {

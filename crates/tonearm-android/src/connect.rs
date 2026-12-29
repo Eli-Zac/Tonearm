@@ -326,6 +326,9 @@ impl Tonearm {
         if !state.is_null() && !status.is_empty() {
             state["status"] = status.into();
         }
+        if let Some(from) = self.own_playing_from().filter(|_| !state.is_null()) {
+            state["from"] = crate::playing_from::line(from).to_json();
+        }
         // A Cast device plays the song as it is.
         if !state.is_null() && crate::cast::is_casting() {
             state["vocals"] = Value::Null;
@@ -407,10 +410,11 @@ impl Tonearm {
             Todo::GiveUp { to_name } => {
                 let state = self.audio.status.state.load(Ordering::SeqCst);
                 let playing = matches!(self.playback().state, PlayState::Playing | PlayState::Loading);
+                let line = self.own_playing_from().map(crate::playing_from::line).unwrap_or_default();
                 self.stand_down();
                 let session = self.session_now(state).unwrap_or_default();
                 if let Some(link) = LINK.lock().unwrap().as_mut() {
-                    link.give_up(&session, playing, (session.position * 1000.0) as u64);
+                    link.give_up(&session, &line, playing, (session.position * 1000.0) as u64);
                 }
                 if !to_name.is_empty() {
                     note(format!("Moving to {to_name}…"));
@@ -457,6 +461,7 @@ impl Tonearm {
         session.position = start_ms as f32 / 1000.0;
         self.put_back.lock().unwrap().forget();
         self.apply_session(session);
+        self.keep_playing_from(crate::playing_from::shown(hand.line));
         if let Some(link) = LINK.lock().unwrap().as_mut() {
             link.took_over(hand.playing);
         }
@@ -649,6 +654,12 @@ impl Tonearm {
             connect: true,
             reach: tonearm_core::party::Reach::ALL,
         })
+    }
+
+    /// Where the queue of the device this phone controls came from. None
+    /// when it controls none.
+    pub(crate) fn connect_remote_from(&self) -> Option<tonearm_core::playing_from::PlayingFrom> {
+        Some(LINK.lock().unwrap().as_ref()?.remote()?.from())
     }
 
     /// Remove from queue while a remote: `index` is the song's place in the

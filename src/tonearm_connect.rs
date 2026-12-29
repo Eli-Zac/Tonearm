@@ -164,6 +164,9 @@ impl App {
             if let Some(plays) = song.and_then(|s| tonearm_core::services::lastfm_plays(&s.title)) {
                 state["lastfm_plays"] = plays.into();
             }
+            if self.queue_is_own() {
+                state["from"] = self.said_from().to_json();
+            }
             if let Some((from, to)) = mix {
                 state["mix_ms"] = ((from * 1000.0) as u64).into();
                 state["mix_end_ms"] = ((to * 1000.0) as u64).into();
@@ -266,11 +269,12 @@ impl App {
                     self.stop_opening();
                 }
                 let session = self.current_session().unwrap_or_default();
+                let line = self.said_from();
                 if playing && !opening {
                     self.toggle_play();
                 }
                 if let Some(linked) = self.connect.borrow_mut().as_mut() {
-                    linked.link.give_up(&session, playing, (session.position * 1000.0) as u64);
+                    linked.link.give_up(&session, &line, playing, (session.position * 1000.0) as u64);
                 }
                 if !to_name.is_empty() {
                     self.toast(format!("Moving to {to_name}…"));
@@ -543,6 +547,7 @@ impl App {
             ([player.queue.items(), &items].map(|list| list.first().and_then(id)), player.queue.items().iter().map(id).eq(items.iter().map(id)))
         };
         if same_list {
+            self.show_now();
             return;
         }
         {
@@ -634,7 +639,8 @@ impl App {
         session.volume = volume;
         let index = session.index;
         self.put_back.borrow_mut().forget();
-        self.apply_session(session, crate::PlayingFrom::default());
+        let line = hand.line.with_key(&session.from);
+        self.apply_session(session, line);
         if let Some(linked) = self.connect.borrow_mut().as_mut() {
             linked.link.took_over(hand.playing);
         }
@@ -706,12 +712,24 @@ impl App {
         songs.first().cloned().zip(songs.get(1).cloned())
     }
 
-    /// While a remote, the card or page the active device's queue came from:
-    /// empty unless it was sent from here.
-    pub(crate) fn connect_from(&self) -> Option<String> {
+    /// While a remote, where the active device's queue came from: as it says,
+    /// under the key of what was sent from here, which is known sooner.
+    pub(crate) fn connect_from(&self) -> Option<PlayingFrom> {
         let connect = self.connect.borrow();
         let linked = connect.as_ref().filter(|l| l.own.is_some())?;
-        Some(linked.asked.as_ref().and_then(Asked::key).unwrap_or_default().to_string())
+        let from = linked.link.remote().map(|r| r.from()).unwrap_or_default();
+        // The phone leaves out a playlist page's "VL", which the cards here have.
+        let key = match linked.asked.as_ref().and_then(Asked::key) {
+            Some(asked) => asked.to_string(),
+            None => crate::page_of_key(&from.key).unwrap_or_default(),
+        };
+        Some(from.with_key(&key))
+    }
+
+    /// Where this computer's own queue came from, as another device shows it.
+    fn said_from(&self) -> PlayingFrom {
+        let from = self.playing_from.borrow().clone();
+        if self.player.borrow().queue.past_list() { from.based_on() } else { from }
     }
 
     /// Whether the player shows another device's songs.

@@ -3,9 +3,9 @@
 //!
 //! The app knows where a play starts (the page, the search, the card), so
 //! it says so just before it plays (`playing_from_next`); the queue taking
-//! the songs takes that with it. Anything else that fills the queue (a
-//! Tonearm Connect take-over, a session moved here, a song played
-//! elsewhere) leaves no line, and Now playing says "Now playing". Kept
+//! the songs takes that with it. One moved here, or playing on the device
+//! this phone controls, brings the line that device had. Anything else that
+//! fills the queue leaves no line, and Now playing says "Now playing". Kept
 //! across restarts with the queue.
 
 use crate::pages::{core_item, Item};
@@ -31,7 +31,7 @@ pub(crate) fn shown(line: Line) -> Option<PlayingFrom> {
     (!line.name.is_empty()).then_some(PlayingFrom { label: line.label, name: line.name, key })
 }
 
-fn line(from: PlayingFrom) -> Line {
+pub(crate) fn line(from: PlayingFrom) -> Line {
     Line { label: from.label, name: from.name, key: from.key }
 }
 
@@ -78,21 +78,29 @@ impl Tonearm {
         *self.from_next.lock().unwrap() = from;
     }
 
-    /// The line for the queue playing here. None while this phone shows
-    /// another device's queue (a Party's, a remote's), and for a queue that
-    /// came without one.
+    /// The line for the queue playing here, or on the device this phone
+    /// controls, as that one says it. None for a Party's queue, and for one
+    /// that came without a line.
     pub fn playing_from(&self) -> Option<PlayingFrom> {
-        if self.remote_view().is_some() {
+        if self.party_remote_view().is_some() {
             return None;
         }
+        if let Some(from) = self.connect_remote_from() {
+            return shown(from);
+        }
+        self.own_playing_from()
+    }
+}
+
+impl Tonearm {
+    /// The line for this phone's own queue, whatever it shows.
+    pub(crate) fn own_playing_from(&self) -> Option<PlayingFrom> {
         let from = line(self.from.lock().unwrap().clone()?);
         let current = self.queue.lock().unwrap().current().map(|s| s.video_id.clone());
         let past = current.is_some_and(|id| self.topped.lock().unwrap().contains(&id));
         shown(if past { from.based_on() } else { from })
     }
-}
 
-impl Tonearm {
     /// The queue was just replaced by a play from the app: it takes the
     /// line said for it, if any.
     pub(crate) fn take_playing_from(&self) {

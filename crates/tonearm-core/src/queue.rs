@@ -786,6 +786,11 @@ impl<T> Queue<T> {
         self.autoplay.unwrap_or(self.items.len()).clamp(self.queued_end(), self.items.len())
     }
 
+    /// Whether it plays autoplay's songs, the list it was given being over.
+    pub fn past_list(&self) -> bool {
+        self.autoplay.is_some() && self.index() >= self.autoplay_start()
+    }
+
     /// Whether the user chose the song at `at`: queued it, or played the
     /// list it is from. Not one autoplay added or Tonearm DJ picked.
     pub fn chosen(&self, at: usize) -> bool {

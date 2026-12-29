@@ -217,7 +217,7 @@ fn main() {
                         volume: 1.0,
                         ..Default::default()
                     };
-                    connect.hand_off(&session, playing_before_give_up, position_ms);
+                    connect.hand_off(&session, &Default::default(), playing_before_give_up, position_ms);
                 }
                 Event::Enhance(_) | Event::Enhanced { .. } => {}
                 Event::TakeOver(hand) => {

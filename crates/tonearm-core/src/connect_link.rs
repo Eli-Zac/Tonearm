@@ -470,7 +470,7 @@ impl Remote {
 
 /// The list a remote last sent to the active device, so the play button it
 /// came from knows when it is heard there and pauses it after. Works from the
-/// songs alone, as the device doesn't say where its queue came from.
+/// songs alone, as an older device doesn't say where its queue came from.
 pub struct Asked {
     key: String,
     songs: HashSet<String>,
@@ -586,6 +586,12 @@ impl Remote {
         self.clock.as_ref().map(|c| c.position_ms().saturating_sub(delay))
     }
 
+    /// Where its queue came from, as its own Now playing says. Empty from a
+    /// device too old to say.
+    pub fn from(&self) -> PlayingFrom {
+        PlayingFrom::from_json(&self.state["from"])
+    }
+
     /// None while the active device's volume can't be set from here.
     pub fn volume(&self) -> Option<f32> {
         self.state["volume"].as_f64().map(|v| v as f32)
@@ -696,7 +702,7 @@ pub struct Link {
     giving_up: Option<bool>,
     /// What was handed over, to send again with fewer songs if the server
     /// finds it too long.
-    handed: Option<(Session, bool, u64)>,
+    handed: Option<(Session, PlayingFrom, bool, u64)>,
     /// The Party the account is in, as far as this device knows.
     party: Option<Seat>,
     /// The seat's device while it is offline, and since when.
@@ -1138,8 +1144,8 @@ impl Link {
                 }
                 // The server's own limits say nothing the user can act on.
                 Event::Refused(message) if message == "message too large" && self.handed.is_some() => {
-                    if let Some((session, playing, position_ms)) = self.handed.take() {
-                        self.live.hand_off(&session.fitted(MAX_LIST_BYTES), playing, position_ms);
+                    if let Some((session, line, playing, position_ms)) = self.handed.take() {
+                        self.live.hand_off(&session.fitted(MAX_LIST_BYTES), &line, playing, position_ms);
                     }
                 }
                 Event::Refused(message) if message == "slow down" || message == "message too large" => {
@@ -1653,11 +1659,12 @@ impl Link {
         }
     }
 
-    /// The answer to [`Todo::GiveUp`]: what this device played, for the new one.
-    pub fn give_up(&mut self, session: &Session, playing: bool, position_ms: u64) {
+    /// The answer to [`Todo::GiveUp`]: what this device played and where it
+    /// came from, for the new one.
+    pub fn give_up(&mut self, session: &Session, line: &PlayingFrom, playing: bool, position_ms: u64) {
         self.giving_up = Some(playing);
-        self.handed = Some((session.clone(), playing, position_ms));
-        self.live.hand_off(session, playing, position_ms);
+        self.handed = Some((session.clone(), line.clone(), playing, position_ms));
+        self.live.hand_off(session, line, playing, position_ms);
     }
 
     /// After carrying out [`Todo::TakeOver`]: this device is active now.
@@ -1900,6 +1907,9 @@ mod tests {
         assert_eq!(remote.vocals(), Some(shown));
         remote.state["vocals"] = Value::Null;
         assert_eq!(remote.vocals(), None);
+        assert_eq!(remote.from(), PlayingFrom::default());
+        remote.state["from"] = PlayingFrom::page("VLPL1", "Chill mix").to_json();
+        assert_eq!(remote.from().name, "Chill mix");
         // Next: c plays from the top, with b before it.
         assert_eq!(remote.show_next().as_deref(), Some("c"));
         assert_eq!(remote.songs.len(), 1);
