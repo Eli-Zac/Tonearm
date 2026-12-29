@@ -76,6 +76,8 @@ private const val PER_PAGE = ACROSS * ROWS
 /** Between the tiles, both ways. */
 private val gap = 8.dp
 private val artSize = 42.dp
+/** Rounder than the art by the gap around it, so the gap is even round the corner. */
+private val tileShape = Tonearm.iconShape
 
 /** A tile's height: taller with a larger text size, its two lines on it. */
 private val tileHeight: Dp
@@ -304,7 +306,7 @@ fun QuickAccessShelf(core: Core, actions: Actions) {
                     scaleX = 1.06f
                     scaleY = 1.06f
                     shadowElevation = 18.dp.toPx()
-                    shape = Tonearm.rowShape
+                    shape = tileShape
                     clip = true
                 }
             val held = heldTile.folder
@@ -576,7 +578,7 @@ private fun TileBox(
     val pressed by press.collectIsPressedAsState()
     ArtRow(
         title, line, art,
-        modifier.height(tileHeight).clip(Tonearm.rowShape)
+        modifier.height(tileHeight).clip(tileShape)
             .background(if (pressed) Color(0x24FFFFFF) else Color(0x14FFFFFF))
             .combinedClickable(press, indication = null, onClick = onClick, onLongClick = onHold)
             .padding(start = 6.dp, end = 8.dp),

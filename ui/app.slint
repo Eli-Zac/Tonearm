@@ -908,7 +908,8 @@ export global Theme {
     out property <color> soft: Palette.soft;
     out property <color> faint: Palette.faint;
     out property <color> accent: Palette.accent;
-    out property <length> radius: 14px;
+    // A panel's corners, the big covers' own size, as the phone's Tonearm.panel.
+    out property <length> radius: 12px;
     // A cover's corners, by its size: small covers small corners.
     public pure function cover-corner(size: length) -> length {
         return size < 40px ? 4px : size < 100px ? 8px : 12px;
@@ -8676,7 +8677,7 @@ component SyncRowView inherits Rectangle {
     callback open(int);
     // 0 sync now, 1 undo, 2 review removals, 3 songs not synced, 4 stop.
     callback act(int);
-    border-radius: 14px;
+    border-radius: Theme.radius;
     background: #ffffff08;
     height: 96px;
     // One band: source, line, destination, then the actions at the right.
@@ -10129,7 +10130,7 @@ component Card inherits Rectangle {
             y: 6px;
             width: parent.width - 12px;
             height: parent.height - 12px;
-            border-radius: 14px;
+            border-radius: Theme.radius;
             clip: true;
             // The brand colours the Connections page uses.
             background: item.tile == 4 ? #1db954 : #ff0000;
@@ -12957,6 +12958,8 @@ component HomeTile inherits ArtRow {
     playable: true;
     play-button: true;
     height: HomeTop.tile-h;
+    // The art's corner and the gap around it, so the gap is even round the corner.
+    border-radius: self.height / 4;
     hovered: (touch.has-hover || root.art-hovered || root.link-hovered) && !Scroll.active;
     background: root.hovered ? #ffffff24 : #ffffff14;
     animate background { duration: Fade.hover; }
@@ -20891,7 +20894,7 @@ export component AppWindow inherits Window {
                             }
                             if root.party-invite-open: Rectangle {
                                 height: 236px;
-                                border-radius: 14px;
+                                border-radius: Theme.radius;
                                 background: #ffffff0d;
                                 Text {
                                     x: 16px;
@@ -21281,7 +21284,7 @@ export component AppWindow inherits Window {
                         }
                         Rectangle {
                             height: 160px;
-                            border-radius: 14px;
+                            border-radius: Theme.radius;
                             background: #ffffff0d;
                             Text {
                                 x: 16px;
