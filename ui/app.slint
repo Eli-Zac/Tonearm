@@ -13,6 +13,14 @@ import "Figtree-SemiBold.ttf";
 import "Figtree-Bold.ttf";
 import "Figtree-Lyrics.ttf";
 import "Figtree-ExtraBold.ttf";
+// The same with no space before a letter that starts a text, so words of
+// every size start on their edge (assets/make_edge_font.py): what everything
+// is written in but words drawn a piece at a time, as lyrics are.
+import "FigtreeEdge-Regular.ttf";
+import "FigtreeEdge-Medium.ttf";
+import "FigtreeEdge-SemiBold.ttf";
+import "FigtreeEdge-Bold.ttf";
+import "FigtreeEdge-ExtraBold.ttf";
 
 // A line of a release's notes in the new-version dialog: kind 0 the
 // opening before any heading, 1 a heading, 2 a bullet point, 3 another
@@ -899,7 +907,7 @@ export global Arriving {
 }
 
 export global Theme {
-    in property <string> font: "Figtree";
+    in property <string> font: "Figtree Edge";
     out property <color> bg: Palette.bg;
     out property <color> island: #131316;
     out property <color> raised: #1c1c21;
@@ -6592,7 +6600,7 @@ component RunLine inherits Rectangle {
         // start of the line would sit (and underline) past its words.
         x: run.before == "" ? 0px : lead.preferred-width;
         y: 0;
-        width: max(0px, min(piece.preferred-width, root.width - self.x));
+        width: max(0px, min(piece.preferred-width, root.width) - self.x);
         height: root.height;
         visible: run.browse != "" && self.x < root.width - 12px;
         lead := Text {
@@ -6602,7 +6610,7 @@ component RunLine inherits Rectangle {
             visible: false;
         }
         piece := Text {
-            text: run.text;
+            text: run.before + run.text;
             font-size: root.font-size;
         font-weight: root.font-weight;
             visible: false;
@@ -27215,7 +27223,7 @@ export component MiniWindow inherits Window {
     width: root.full-width;
     height: root.full-height;
     background: Theme.island;
-    default-font-family: "Figtree";
+    default-font-family: Theme.font;
     Wash {
         x: 0;
         y: 0;
@@ -27397,7 +27405,7 @@ export component SignInWindow inherits Window {
     min-width: 360px;
     min-height: 480px;
     background: Theme.bg;
-    default-font-family: "Figtree";
+    default-font-family: Theme.font;
     Text {
         text: service == "Spotify" ? "Opening Spotify's sign in" : "Opening Google's sign in";
         color: Theme.dim;

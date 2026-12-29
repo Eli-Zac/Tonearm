@@ -1388,9 +1388,11 @@ fun TabHeading(title: String, trailing: (@Composable RowScope.() -> Unit)? = nul
         verticalAlignment = Alignment.CenterVertically,
     ) {
         // Smaller where a button beside it, or a large text size, leaves less room.
+        val laid = remember { Laid() }
         BasicText(
             title,
-            Modifier.weight(1f).padding(end = if (trailing != null) 8.dp else 0.dp),
+            Modifier.weight(1f).padding(end = if (trailing != null) 8.dp else 0.dp).onEdge(laid),
+            onTextLayout = { laid.text = it },
             style = TextStyle(color = Tonearm.text, fontFamily = Tonearm.font, fontWeight = FontWeight.ExtraBold),
             maxLines = 1, overflow = TextOverflow.Ellipsis,
             autoSize = TextAutoSize.StepBased(minFontSize = 14.sp, maxFontSize = 28.sp, stepSize = 1.sp),

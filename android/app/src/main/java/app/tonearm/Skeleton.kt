@@ -1,5 +1,6 @@
 package app.tonearm
 
+import android.graphics.Typeface
 import android.os.SystemClock
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
@@ -22,9 +23,11 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.style.ResolvedTextDirection
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.graphics.graphicsLayer
 import kotlinx.coroutines.delay
+import kotlin.math.roundToInt
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -45,6 +48,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.Dp
@@ -183,7 +187,38 @@ fun ArrivesAfter(waiting: Boolean) {
 
 /** The words a `Text` laid out, which its bone runs along. [across]: the bone's
  *  length where the words' own won't do, as for numbers down a column. */
-class Laid(val across: Dp? = null) { var text: TextLayoutResult? = null }
+class Laid(val across: Dp? = null) {
+    var text: TextLayoutResult? = null
+    /** How far `onEdge` moved the words left. */
+    var lead = 0
+}
+
+/** Starts the words exactly where they are put: a font leaves a space before
+ *  a letter, wider the larger it is, which set a big title in from the small
+ *  print under it. Digits keep theirs, so a number counting doesn't shake.
+ *  Goes just before `coming`. */
+fun Modifier.onEdge(laid: Laid): Modifier = layout { measurable, constraints ->
+    val words = measurable.measure(constraints)
+    val lead = laid.text?.let { (spaceBefore(it) * it.layoutInput.style.fontSize.toPx()).roundToInt() } ?: 0
+    laid.lead = lead
+    layout((words.width - lead).coerceAtLeast(constraints.minWidth), words.height) { words.place(-lead, 0) }
+}
+
+private val spaces = HashMap<Pair<Typeface, Char>, Float>()
+
+/** The space before the first letter, as a part of the font's size. */
+private fun spaceBefore(words: TextLayoutResult): Float {
+    val input = words.layoutInput
+    val first = input.text.firstOrNull()?.takeIf { it.isLetter() } ?: return 0f
+    // Centred, at the right, or read from there.
+    if (words.getLineLeft(0) > 0f || words.getParagraphDirection(0) == ResolvedTextDirection.Rtl) return 0f
+    val face = input.fontFamilyResolver.resolve(input.style.fontFamily, input.style.fontWeight ?: FontWeight.Normal).value as? Typeface ?: return 0f
+    return spaces.getOrPut(face to first) {
+        val ink = android.graphics.Rect()
+        android.graphics.Paint().apply { typeface = face; textSize = 1000f }.getTextBounds(first.toString(), 0, 1, ink)
+        ink.left.coerceAtLeast(0) / 1000f
+    }
+}
 
 private const val ARRIVE_MS = 260f
 /** Sooner than this it was there already, as a picture kept in memory. */
@@ -249,7 +284,7 @@ fun Modifier.coming(laid: Laid? = null, corner: Dp = 0.dp, here: (() -> Boolean)
             else -> List(words.lineCount) { line ->
                 val tall = words.layoutInput.style.fontSize.toPx() * 0.72f
                 val middle = (words.getLineTop(line) + words.getLineBottom(line)) / 2
-                val left = words.getLineLeft(line)
+                val left = words.getLineLeft(line) + laid.lead
                 val right = words.getLineRight(line)
                 val spare = laid.across?.let { (it.toPx() - (right - left)) / 2 } ?: 0f
                 Rect(left - spare, middle - tall / 2, right + spare, middle + tall / 2)
