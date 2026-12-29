@@ -19,6 +19,13 @@ android {
         // -PversionName=0.15.0 -PversionCode=150000.
         versionCode = (project.findProperty("versionCode") as String?)?.toInt() ?: 1
         versionName = (project.findProperty("versionName") as String?) ?: "0.15.0"
+        // A code at or past the next release's would keep a phone from ever
+        // updating to it: a test build has the 99 above its release's own.
+        if (project.hasProperty("versionCode")) {
+            val (major, minor, patch) = versionName!!.split('-', '+')[0].split('.').map { it.toInt() }
+            val own = ((major * 10000 + minor * 100 + patch) * 100).let { if ('-' in versionName!!) it..it + 99 else it..it }
+            require(versionCode!! in own) { "versionCode $versionCode is not one of $versionName's, ${own.first} to ${own.last}" }
+        }
         // The core is built for these two. Discord's SDK also carries 32-bit
         // libraries, which would otherwise ship without a core beside them.
         ndk {
