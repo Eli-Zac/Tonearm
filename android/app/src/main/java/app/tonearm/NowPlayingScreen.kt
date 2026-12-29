@@ -47,7 +47,6 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withLink
 import androidx.compose.material3.Text
 import uniffi.tonearm_android.Link
 import androidx.compose.ui.unit.Dp
@@ -125,14 +124,16 @@ fun NowPlayingScreen(
     // Looked up again when Settings change the translation. The lyrics'
     // own translation comes with them; Google Translate's for the rest of
     // the lines follows when it has come, as on the desktop.
-    val lyrics by produceState<LyricsState>(LyricsState.Loading, now.id, Prefs.version, Connection.online) {
+    // Those the core has already are there from the first frame.
+    fun known(id: String?) = id?.let { core.lyricsKnown(it) }?.let { LyricsState.Found(it) } ?: LyricsState.Loading
+    val lyrics by produceState(remember { known(now.id) }, now.id, Prefs.version, Connection.online) {
         val id = now.id
         val shown = value
         // Only the connection changed: what is up stays, unless it was missing.
         if (shownLyricsFor == id && lyricsPrefs == Prefs.version && shown is LyricsState.Found) return@produceState
         lyricsPrefs = Prefs.version
         // Same song, a new translation: the lines stay up meanwhile.
-        if (shown !is LyricsState.Found || shownLyricsFor != id) value = LyricsState.Loading
+        if (shown !is LyricsState.Found || shownLyricsFor != id) value = known(id)
         suspend fun search() = if (id == null) null else withContext(Dispatchers.IO) {
             runCatching { core.lyrics(id, title, artist, 0f) }.getOrNull()
         }
@@ -201,7 +202,7 @@ fun NowPlayingScreen(
                 // FROM PLAYLIST" over its name. Read now and then, so a new
                 // play shows its own while this is open. The row's height is
                 // fixed, so the line changing moves nothing else.
-                val from by produceState<uniffi.tonearm_android.PlayingFrom?>(null, core) {
+                val from by produceState(remember { core.playingFrom() }, core, now.id, now.queueVersion) {
                     while (true) {
                         value = withContext(Dispatchers.IO) { runCatching { core.playingFrom() }.getOrNull() }
                         delay(1000)
@@ -417,8 +418,8 @@ fun NowPlayingScreen(
             // here, so nothing moves on joining or leaving. Otherwise how
             // often the user has played the song, from Last.fm, faded in once
             // it has said.
-            var plays by remember { mutableStateOf(-1L) }
-            LaunchedEffect(core) {
+            var plays by remember { mutableStateOf(core.lastfmPlays()) }
+            LaunchedEffect(core, now.id, now.queueVersion) {
                 while (true) {
                     plays = withContext(Dispatchers.IO) { runCatching { core.lastfmPlays() }.getOrDefault(-1L) }
                     delay(1000)
@@ -451,7 +452,7 @@ fun NowPlayingScreen(
                         }
                     }
                 }
-                TempoKey(rememberTempo(core, now.id))
+                TempoKey(rememberTempo(core, now.id, atOnce = true))
             }
             SeekBar(now, controller)
             Spacer(Modifier.height(10.dp))
@@ -639,26 +640,23 @@ internal fun TextSkeleton(width: Float, height: androidx.compose.ui.unit.Dp, app
     Bone(Modifier.fillMaxWidth(width).height(height), appearAfterMs = appearAfterMs)
 }
 
-/** The song's artists, each name opening their page where YouTube Music
- *  links one, as the desktop's artist line does. */
+/** The song's artists as [words] has them, each name opening their page where
+ *  YouTube Music links one, as the desktop's artist line does. The links come
+ *  a moment after the words on a skip, and change nothing about their look. */
 @Composable
-private fun ArtistLine(artists: List<Link>, fallback: String, onOpen: (String, String) -> Unit) {
+private fun ArtistLine(artists: List<Link>, words: String, onOpen: (String, String) -> Unit) {
     val style = TextStyle(fontFamily = Tonearm.font, fontWeight = FontWeight.Medium, fontSize = 17.sp, color = Tonearm.dim)
-    if (artists.none { it.id != null }) {
-        Title(fallback, size = 17.sp, weight = FontWeight.Medium, color = Tonearm.dim)
-        return
-    }
     val text = buildAnnotatedString {
-        artists.forEachIndexed { i, artist ->
-            if (i > 0) append(", ")
-            val id = artist.id
-            if (id == null) {
-                append(artist.name)
-            } else {
-                // Looks just like the rest of the line: no colour, no underline.
-                val plain = TextLinkStyles(SpanStyle(color = Tonearm.dim, textDecoration = TextDecoration.None))
-                withLink(LinkAnnotation.Clickable(id, plain) { onOpen(id, artist.name) }) { append(artist.name) }
-            }
+        append(words)
+        var from = 0
+        for (artist in artists) {
+            val at = words.indexOf(artist.name, from)
+            if (at < 0) continue
+            from = at + artist.name.length
+            val id = artist.id ?: continue
+            // Looks just like the rest of the line: no colour, no underline.
+            val plain = TextLinkStyles(SpanStyle(color = Tonearm.dim, textDecoration = TextDecoration.None))
+            addLink(LinkAnnotation.Clickable(id, plain) { onOpen(id, artist.name) }, at, from)
         }
     }
     Text(text, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -739,7 +737,7 @@ fun SeekBar(now: NowPlaying, controller: MediaController) {
     val core = androidx.compose.ui.platform.LocalContext.current.tonearmCore
     // Read again at once when the song changes, and kept with the song it
     // was read for, so the last song's times never land on the new one.
-    var spanOf by remember { mutableStateOf<Pair<String?, List<Long>>>(null to emptyList()) }
+    var spanOf by remember { mutableStateOf<Pair<String?, List<Long>>>(now.id to core.mixSpanMs()) }
     LaunchedEffect(core, now.id) {
         val id = now.id
         while (true) {
@@ -879,9 +877,14 @@ private data class StatusLines(
 @Composable
 private fun playStatusLines(): StatusLines {
     val core = androidx.compose.ui.platform.LocalContext.current.tonearmCore
-    var lines by remember { mutableStateOf(StatusLines()) }
+    // Read at once, so the second line's room is there from the first frame
+    // and nothing above moves; what is under way waits to show, as below.
+    var lines by remember {
+        fun settled(line: String) = line.takeUnless(::playStatusBusy).orEmpty()
+        mutableStateOf(StatusLines(settled(core.playStatus()), core.playStatusDetails()?.let(::settled)))
+    }
     LaunchedEffect(core) {
-        var last = StatusLines()
+        var last = lines
         var since = 0L
         while (true) {
             val now = withContext(Dispatchers.IO) {
@@ -944,7 +947,7 @@ private fun statusPlaces(line: String, heard: uniffi.tonearm_android.SongTempo?)
 private fun StatusWords(line: String, modifier: Modifier = Modifier, heard: uniffi.tonearm_android.SongTempo? = null) {
     val wanted by rememberUpdatedState(statusPlaces(line, heard))
     // Each place, and how many times what stands there has been replaced.
-    var shown by remember { mutableStateOf(wanted.map { null as StatusPlace? to 0 }) }
+    var shown by remember { mutableStateOf(wanted.map { it to 0 }) }
     var leaving by remember { mutableStateOf(emptySet<Int>()) }
     LaunchedEffect(Unit) {
         snapshotFlow { wanted }.collect { next ->
@@ -1015,15 +1018,16 @@ private fun Modifier.shone(shine: StatusShine?, row: Int) = if (shine == null) t
         )
     }
 
-/** Room for one place on a status line. Each new [turn] it goes from the
+/** Room for one place on a status line. What the line began with is just
+ *  there; each new [turn] after, it goes from the
  *  room the last one had to its own, its words cut at its edge, so none
  *  are ever drawn over their neighbour's. */
 @Composable
 private fun StatusSlot(turn: Int, leaving: Boolean, content: @Composable RowScope.() -> Unit) {
     val width = remember { intArrayOf(0) }
     val from = remember(turn) { width[0] }
-    val room = remember(turn) { Animatable(0f) }
-    val alpha = remember(turn) { Animatable(0f) }
+    val room = remember(turn) { Animatable(if (turn == 0) 1f else 0f) }
+    val alpha = remember(turn) { Animatable(if (turn == 0) 1f else 0f) }
     LaunchedEffect(room) { room.animateTo(1f, tween(320, easing = panelEasing)) }
     LaunchedEffect(alpha, leaving) { alpha.animateTo(if (leaving) 0f else 1f, tween(STATUS_OUT_MS)) }
     Row(

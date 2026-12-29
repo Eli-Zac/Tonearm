@@ -735,6 +735,18 @@ impl Tonearm {
         Some(Lyrics::from(&found))
     }
 
+    /// The song's lyrics if they were found already, as `lyrics` and
+    /// `translated_lyrics` give them. Asks nobody, so it answers at once.
+    pub fn lyrics_known(&self, video_id: String) -> Option<Lyrics> {
+        let target = translate_target();
+        let mut found = tonearm_core::lyrics::cached(&video_id)?;
+        let missing = tonearm_core::lyrics::official_translations(&mut found.lines, target);
+        if !target.is_empty() {
+            tonearm_core::lyrics::translate_known(&mut found.lines, &missing, target);
+        }
+        Some(Lyrics::from(&found))
+    }
+
     /// The song's lyrics with every line translated into the language
     /// picked in Settings: their own translation where they have one, Google
     /// Translate's for the rest, as the desktop does. None when translation

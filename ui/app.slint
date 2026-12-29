@@ -1724,9 +1724,14 @@ global Edge {
     // How far in a side panel's rows start (the sidebar, the queue, the
     // devices).
     out property <length> panel: 12px;
+    // The room a `ScrollThumb` takes at its panel's right side: its gap to
+    // the edge, and the bar.
+    out property <length> thumb-gap: 2px;
+    out property <length> thumb-bar: 6px;
+    out property <length> thumb-room: self.thumb-gap + self.thumb-bar;
     // How far in from its right side a scrolling list's rows end: 8 px clear
     // of its `ScrollThumb`, as a page's rows are (`page` - `row`).
-    out property <length> thumb: 16px;
+    out property <length> thumb: self.thumb-room + 8px;
     // An overlay's two edges, the same on every one: its filled boxes
     // (fields, rows' hovers, buttons) start and end on `overlay`, and its
     // words and pictures (title, text, a row's art) a box's room further
@@ -3488,9 +3493,9 @@ component ScrollThumb inherits Rectangle {
     // while the mouse is on it, to grab.
     property <bool> hot: touch.pressed || (touch.has-hover && !Scroll.active);
     Rectangle {
-        x: parent.width - self.width - 2px;
+        x: parent.width - self.width - Edge.thumb-gap;
         y: root.inset + (touch.pressed ? root.drag-at : root.at);
-        width: root.hot ? 8px : 6px;
+        width: root.hot ? Edge.thumb-bar + 2px : Edge.thumb-bar;
         animate width { duration: Fade.hover; }
         height: root.thumb;
         border-radius: self.width / 2;
@@ -12231,11 +12236,15 @@ component DetailHeader inherits Rectangle {
         animate opacity { duration: Fade.arrive; easing: ease-out; }
         background: @linear-gradient(180deg, #000000a0 0%, #00000000 100%);
     }
+    // The room between the logos and the picture's foot (or its top): they
+    // keep the same beside the scroll bar, which would crowd them if they
+    // stood on the page's edge.
+    property <length> links-clear: Edge.page + 13px - IconSize.of(IconRole.nav) * 0.81 / 2;
     if root.data.links.length > 0: ArtistLinks {
         most: root.words-w;
-        x: root.width - self.width - Edge.page;
+        x: root.width - self.width - root.links-clear - Edge.thumb-room;
         // Centred on that line, 26px high at the foot of the words.
-        y: root.links-up ? Edge.page : root.top - Edge.page - 13px - self.height / 2;
+        y: root.links-up ? Edge.page + 13px - self.height / 2 : root.top - Edge.page - 13px - self.height / 2;
         links: root.data.links;
         open(url) => { root.open-link(url); }
     }

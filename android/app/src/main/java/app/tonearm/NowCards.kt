@@ -209,11 +209,13 @@ private fun TextLine(line: CreditLine) {
     }
 }
 
-/** A song's tempo and key once it is analysed. */
+/** A song's tempo and key once it is analysed. [atOnce]: those known already
+ *  are there from the first frame, for one song rather than a list's rows. */
 @Composable
-internal fun rememberTempo(core: Core, videoId: String?): SongTempo? {
-    val tempo by produceState<SongTempo?>(null, videoId) {
-        value = null
+internal fun rememberTempo(core: Core, videoId: String?, atOnce: Boolean = false): SongTempo? {
+    fun known() = videoId?.takeIf { atOnce }?.let { core.songTempos(listOf(it))[it] }
+    val tempo by produceState(remember { known() }, videoId) {
+        value = known()
         val id = videoId ?: return@produceState
         var seen: ULong? = null
         while (value == null) {

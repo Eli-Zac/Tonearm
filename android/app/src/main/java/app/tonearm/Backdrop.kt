@@ -17,6 +17,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -35,6 +36,9 @@ import uniffi.tonearm_android.backdropWave
 /** The flow's frames, a side: `tonearm_core::backdrop::FRAME`. */
 private const val FRAME = 64
 
+/** The last cover's backdrop, so opening Now playing again has it at once. */
+private var lastBase: Pair<String, ByteArray>? = null
+
 /**
  * The desktop's expanded Now playing background: the cover worked down to
  * a soft wash of its colours, kept dark enough for white words, flowing
@@ -50,8 +54,8 @@ fun FlowingBackdrop(cover: String?, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     // The still backdrop, from a small copy of the cover. The last one
     // stays up until the next is ready.
-    val base by produceState<ByteArray?>(null, cover) {
-        if (cover == null) return@produceState
+    val base by produceState(remember { lastBase?.takeIf { it.first == cover }?.second }, cover) {
+        if (cover == null || lastBase?.first == cover && value != null) return@produceState
         val made = withContext(Dispatchers.IO) {
             runCatching {
                 val request = ImageRequest.Builder(context).data(cover).size(96).allowHardware(false).build()
@@ -71,7 +75,10 @@ fun FlowingBackdrop(cover: String?, modifier: Modifier = Modifier) {
                 backdrop(rgba, w.toUInt(), h.toUInt())
             }.onFailure { android.util.Log.w("Tonearm", "No backdrop for the cover", it) }.getOrNull()
         }
-        if (made != null) value = made
+        if (made != null) {
+            lastBase = cover to made
+            value = made
+        }
     }
 
     val frame = remember { Bitmap.createBitmap(FRAME, FRAME, Bitmap.Config.ARGB_8888) }
@@ -83,12 +90,18 @@ fun FlowingBackdrop(cover: String?, modifier: Modifier = Modifier) {
     val fade = remember { Animatable(1f) }
     // Bumped as each frame lands, so the canvas redraws.
     var drawn by remember { mutableIntStateOf(0) }
+    val late = remember { base == null }
     LaunchedEffect(base) {
         val still = base ?: return@LaunchedEffect
         if (drawn > 0) {
             // Mid fade, from the mix on show, or the colours would jump.
             val shown = android.graphics.Paint().apply { alpha = (fade.value * 255).toInt() }
             android.graphics.Canvas(from).drawBitmap(frame, 0f, 0f, shown)
+            fade.snapTo(0f)
+            launch { fade.animateTo(1f, tween(700, easing = FastOutSlowInEasing)) }
+        } else if (late) {
+            // The first one fades in too, over the plain ground.
+            from.eraseColor(Tonearm.island.toArgb())
             fade.snapTo(0f)
             launch { fade.animateTo(1f, tween(700, easing = FastOutSlowInEasing)) }
         }
