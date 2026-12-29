@@ -16,10 +16,10 @@
 use crate::innertube::model::{Header, Item, Kind, Page, PageKind, Shelf};
 use crate::innertube::Client;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{mpsc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const PATHFINDER: &str = "https://api-partner.spotify.com/pathfinder/v2/query";
@@ -1049,7 +1049,10 @@ pub fn find_on_spotify(http: &ureq::Agent, token: &str, item: &Item) -> Result<O
             .into_iter()
             .enumerate()
             .filter_map(|(n, t)| Some((score(&want, &as_result(&t))? - 0.01 * n as f32, t)))
-            .max_by(|a, b| a.0.total_cmp(&b.0));
+            .max_by(|a, b| {
+                let fit = |(s, t): &(f32, Track)| s - other_cut(crate::explicit::is_explicit(item), t.explicit);
+                fit(a).total_cmp(&fit(b))
+            });
         if found.as_ref().map(|f| f.0) > best.as_ref().map(|b| b.0) {
             best = found;
         }
@@ -1660,6 +1663,9 @@ pub fn known(track: &Track) -> Option<Option<Item>> {
             if stale && (video || score(track, &item).is_none_or(|s| s < ENOUGH)) {
                 return None;
             }
+            if item.explicit != track.explicit && entry.get("cut").is_none() {
+                look_for_cut(track);
+            }
             return Some(Some(item));
         }
         // A miss from an older way of looking is looked for again: the
@@ -1685,7 +1691,7 @@ const MATCHING_VERSION: u64 = 8;
 
 fn remember(track: &Track, found: Option<&Item>) {
     let entry = match found {
-        Some(item) => json!({ "item": item.to_json(), "v": MATCHING_VERSION }),
+        Some(item) => json!({ "item": item.to_json(), "v": MATCHING_VERSION, "cut": true }),
         None => json!({ "none": unix_now(), "v": MATCHING_VERSION }),
     };
     with_matches(|map| {
@@ -1701,6 +1707,41 @@ fn remember(track: &Track, found: Option<&Item>) {
     });
     if UNSAVED.fetch_add(1, Ordering::SeqCst) + 1 >= 25 {
         save_matches();
+    }
+}
+
+/// Looks for a song's explicit upload, or its clean one, behind the page: its
+/// match was made before the two were told apart, and is the wrong one of
+/// them. That match plays until the right one is found, and stays if there
+/// is none. Each song is looked for once a run, and never again once a
+/// search has gone through.
+fn look_for_cut(track: &Track) {
+    static WANTED: OnceLock<Mutex<(mpsc::Sender<Track>, HashSet<String>)>> = OnceLock::new();
+    /// Between songs: YouTube Music refuses many searches at once.
+    const PACE: Duration = Duration::from_secs(1);
+    let wanted = WANTED.get_or_init(|| {
+        let (send, songs) = mpsc::channel::<Track>();
+        let _ = std::thread::Builder::new().name("spotify cuts".into()).spawn(move || {
+            for track in songs {
+                let (found, sure) = search_for(Client::public(), &track);
+                if let Some(item) = found.filter(|item| item.explicit == track.explicit) {
+                    remember(&track, Some(&item));
+                } else if sure {
+                    with_matches(|map| {
+                        if let Some(entry) = map.get_mut(&track.id) {
+                            entry["cut"] = json!(true);
+                        }
+                    });
+                }
+                save_matches();
+                std::thread::sleep(PACE);
+            }
+        });
+        Mutex::new((send, HashSet::new()))
+    });
+    let mut wanted = wanted.lock().unwrap_or_else(|e| e.into_inner());
+    if wanted.1.insert(track.id.clone()) {
+        let _ = wanted.0.send(track.clone());
     }
 }
 
@@ -1841,6 +1882,19 @@ fn score(track: &Track, candidate: &Item) -> Option<f32> {
     Some(score)
 }
 
+/// What the explicit upload of a song costs when the clean one is meant, or
+/// the other way round, between results that both are the song: more than
+/// the album or the plays can make up, as they often share both.
+fn other_cut(wanted: bool, has: bool) -> f32 {
+    if wanted == has { 0.0 } else { 1.5 }
+}
+
+/// How a result ranks among those that are the song: by its score, then the
+/// one played most, the original over a re-upload.
+fn rank(track: &Track, score: f32, item: &Item) -> f64 {
+    (score - other_cut(track.explicit, item.explicit)) as f64 + 0.1 * (1.0 + plays_in(&item.subtitle)).log10()
+}
+
 /// The song of yours that is surely this one: the same title, artist and
 /// length, and no other version. A song before a video of it.
 fn yours(track: &Track, songs: &crate::your_songs::Songs) -> Option<Item> {
@@ -1936,9 +1990,8 @@ fn searched<E: std::fmt::Display>(
     Err(())
 }
 
-/// The best result for the song with its score. Between results that fit
-/// as well, the one played most wins: the original over a re-upload. An
-/// error when the search itself did not go through.
+/// The best result for the song with its score, by `rank`. An error when the
+/// search itself did not go through.
 fn best_of(
     client: &Client,
     track: &Track,
@@ -1970,7 +2023,6 @@ fn best_of(
             query, i.title, i.subtitle, seconds_of(i), score(track, i)
         ));
     }
-    let rank = |(s, i): &(f32, Item)| *s as f64 + 0.1 * (1.0 + plays_in(&i.subtitle)).log10();
     Ok(items
         .into_iter()
         .filter(|i| i.video_id.is_some())
@@ -1998,7 +2050,7 @@ fn best_of(
             };
             Some((judged, i))
         })
-        .max_by(|a, b| rank(a).total_cmp(&rank(b))))
+        .max_by(|a, b| rank(track, a.0, &a.1).total_cmp(&rank(track, b.0, &b.1))))
 }
 
 /// The YouTube Music song that is this Spotify song: the one in your library
@@ -2013,6 +2065,15 @@ pub fn find(client: &Client, track: &Track) -> Option<Item> {
         remember(track, Some(&item));
         return Some(item);
     }
+    let (found, sure) = search_for(client, track);
+    if sure {
+        remember(track, found.as_ref());
+    }
+    found
+}
+
+/// `find`'s searches: what they found, and whether that is worth keeping.
+fn search_for(client: &Client, track: &Track) -> (Option<Item>, bool) {
     let artist = track.artists.first().map(String::as_str).unwrap_or("");
     let bare = track.title.split(" - ").next().unwrap_or(&track.title);
     let tries = [
@@ -2057,10 +2118,8 @@ pub fn find(client: &Client, track: &Track) -> Option<Item> {
     let found = best.filter(|(s, _)| *s >= ENOUGH).map(|(_, item)| item);
     // After a failed search, a video found in its place plays now but is not
     // kept: the song itself, and its likes, are looked for again next time.
-    if !failed || (found.is_some() && best_is_song) {
-        remember(track, found.as_ref());
-    }
-    found
+    let sure = !failed || (found.is_some() && best_is_song);
+    (found, sure)
 }
 
 /// Every song's YouTube Music song, or None where there is none, in the
@@ -2602,6 +2661,34 @@ mod tests {
         let mut compilation = result("Uprising", &["Muse"], "5:05");
         compilation.subtitle = "Muse • Rock Hits 2010 • 5:05 • 500M plays".into();
         assert!(score(&t, &on_album).unwrap() > score(&t, &compilation).unwrap());
+    }
+
+    #[test]
+    fn the_explicit_upload_wins_for_an_explicit_song_and_the_clean_one_for_a_clean() {
+        let mut t = track("DONNY DARKO (FEAT. LIL UZI VERT)", &["Don Toliver", "Lil Uzi Vert"], 116);
+        let clean = result("DONNY DARKO (feat. Lil Uzi Vert)", &["Don Toliver"], "1:57");
+        let mut explicit = Item { explicit: true, ..clean.clone() };
+        explicit.subtitle = "Don Toliver • HARDSTONE PSYCHO • 1:57 • 2K plays".into();
+        let ranked = |t: &Track, item: &Item| rank(t, score(t, item).unwrap(), item);
+        assert!(ranked(&t, &clean) > ranked(&t, &explicit));
+        t.explicit = true;
+        assert!(ranked(&t, &explicit) > ranked(&t, &clean));
+        // Only between uploads of the song: a cover's badge makes it no better.
+        let cover = Item { explicit: true, ..result("DONNY DARKO", &["Mia Love"], "1:57") };
+        assert!(ranked(&t, &clean) > ranked(&t, &cover));
+    }
+
+    /// Searches YouTube Music, so only by hand.
+    #[test]
+    #[ignore]
+    fn live_explicit_songs_find_their_explicit_upload() {
+        for (title, artist, ms) in [("DONNY DARKO (FEAT. LIL UZI VERT)", "Don Toliver", 116_733), ("GEEKED UP (FEAT. YEAT)", "Don Toliver", 157_613)] {
+            let t = Track { duration_ms: ms, explicit: true, album: "HARDSTONE PSYCHO".into(), ..track(title, &[artist], 0) };
+            let (found, sure) = search_for(Client::public(), &t);
+            let found = found.expect("found");
+            println!("{title}: {:?} {}", found.video_id, found.subtitle);
+            assert!(sure && found.explicit);
+        }
     }
 
     #[test]
