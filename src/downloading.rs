@@ -171,7 +171,7 @@ impl crate::App {
         let Some(resolver) = self.resolver.clone() else {
             return;
         };
-        self.api.run(move || offline::fetch_ahead(resolver.as_ref(), &video_id));
+        self.for_song(move || offline::fetch_ahead(resolver.as_ref(), &video_id));
     }
 
     /// Refreshes whatever shows what is downloaded: the Downloads page if

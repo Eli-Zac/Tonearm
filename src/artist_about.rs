@@ -29,7 +29,7 @@ impl App {
         }
         self.ui.set_artist_about(ArtistAbout { shown: true, pending: true, ..ArtistAbout::default() });
         let (client, item) = (self.client.clone(), item.clone());
-        self.api.run(move || {
+        self.for_song(move || {
             let artist = now_panel::artist(&client, &item);
             on_ui(move |app| {
                 if app.player.borrow().generation != generation {

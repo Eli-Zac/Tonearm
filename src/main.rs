@@ -976,6 +976,12 @@ struct App {
     ui: AppWindow,
     client: Arc<Client>,
     api: pool::Pool,
+    /// What a song waits for to sound. Its own threads, so nothing else the
+    /// app is fetching holds up play.
+    play: pool::Pool,
+    /// What is shown of the song playing and got ready of the next one
+    /// (`for_song`).
+    songs: pool::Pool,
     art: pool::Pool,
     /// Covers read from disk (a download's), which never wait behind the web
     /// ones in `art`.
@@ -5801,7 +5807,7 @@ impl App {
         };
         self.show_loading(true);
         let latest = self.latest_pick.clone();
-        self.api.run(move || {
+        self.play.run(move || {
             // Skipping on quickly queues a lookup for each song passed, and
             // the pool is small: one the player has moved past is not asked.
             if latest.load(Ordering::SeqCst) != generation {
@@ -5877,7 +5883,7 @@ impl App {
         }
         let client = self.client.clone();
         let item = item.clone();
-        self.api.run(move || {
+        self.for_song(move || {
             let Some(album) = tonearm_core::song_version::album_of(&client, &item) else { return };
             on_ui(move |app| {
                 if app.player.borrow().generation != generation {
@@ -5925,6 +5931,18 @@ impl App {
             seen.clear();
         }
         coming.and_then(|id| seen.get(id)).copied().unwrap_or_default()
+    }
+
+    /// Runs `job` for the song playing now: before what is left of the songs
+    /// before it, and not at all once another has been picked, so skipping
+    /// through a list leaves nothing behind to wait for.
+    pub(crate) fn for_song(&self, job: impl FnOnce() + Send + 'static) {
+        let (latest, pick) = (self.latest_pick.clone(), self.latest_pick.load(Ordering::SeqCst));
+        self.songs.run_in(pick, move || {
+            if latest.load(Ordering::SeqCst) == pick {
+                job();
+            }
+        });
     }
 
     fn show_track(self: &Rc<Self>, index: usize) -> Option<(Item, u64)> {
@@ -5993,7 +6011,7 @@ impl App {
         // isn't undone.
         if let Some(video_id) = item.video_id.clone().filter(|_| self.client.signed_in()) {
             let client = self.client.clone();
-            self.api.run(move || {
+            self.for_song(move || {
                 let answer = client.liked(&video_id).ok().flatten();
                 let liked = answer == Some(true);
                 let listed = client.in_a_playlist(&video_id).unwrap_or(false);
@@ -6099,7 +6117,7 @@ impl App {
         let waiting = CreditData { role: " ".into(), names: " ".into(), pending: true, person: !cookie.is_empty(), ..Default::default() };
         self.ui.set_track_credits(ModelRc::new(VecModel::from(vec![waiting; 3])));
         let (client, http, item) = (self.client.clone(), self.http.clone(), item.clone());
-        self.api.run(move || {
+        self.for_song(move || {
             let found = now_panel::credits(&client, &http, &cookie, &item);
             on_ui(move |app| {
                 if app.player.borrow().generation == generation {
@@ -6133,7 +6151,7 @@ impl App {
 
     fn load_credit_pictures(self: &Rc<Self>, generation: u64, lines: Vec<now_panel::CreditLine>) {
         let (client, latest) = (self.client.clone(), self.latest_pick.clone());
-        self.api.run(move || {
+        self.for_song(move || {
             for (index, line) in lines.iter().enumerate() {
                 // Another song's card is up: the rest are not wanted.
                 if latest.load(Ordering::SeqCst) != generation {
@@ -6160,7 +6178,7 @@ impl App {
             return;
         };
         let client = self.client.clone();
-        self.api.run(move || {
+        self.for_song(move || {
             let chapters = tonearm_core::chapters::fetch(&client, &video_id).unwrap_or_default();
             on_ui(move |app| {
                 if app.player.borrow().generation != generation {
@@ -6309,7 +6327,7 @@ impl App {
     fn look_up_length(self: &Rc<Self>, id: String, position: f32) {
         let Some(resolver) = self.resolver.clone() else { return };
         let generation = self.player.borrow().generation;
-        self.api.run(move || {
+        self.for_song(move || {
             let Ok(stream) = resolver.resolve(&id) else { return };
             on_ui(move |app| {
                 let still = {
@@ -7198,7 +7216,7 @@ impl App {
         let Some(resolver) = self.resolver.clone() else {
             return;
         };
-        self.api.run(move || {
+        self.play.run(move || {
             // Usually at once: `prefetch_next` got the link when the
             // playing song started.
             let result = resolver.resolve(&video_id);
@@ -7398,7 +7416,7 @@ impl App {
         if offline::cache_limit_mb() > 0 {
             self.cache_ahead(video_id);
         } else if let Some(resolver) = self.resolver.clone() {
-            self.api.run(move || resolver.prefetch(&video_id));
+            self.for_song(move || resolver.prefetch(&video_id));
         }
     }
 
@@ -7410,13 +7428,13 @@ impl App {
         // song whole.
         if !innertube::wide_art(&song) {
             let (client, song) = (self.client.clone(), song.clone());
-            self.api.run(move || {
+            self.for_song(move || {
                 let (artist, seconds) = credits(&song);
                 lyrics::prepare(&client, &lyrics_query(&song, &artist, seconds));
             });
         }
         let (client, http, cookie) = (self.client.clone(), self.http.clone(), self.settings.borrow().spotify_cookie.clone());
-        self.api.run(move || {
+        self.for_song(move || {
             let pictures = now_panel::prepare(&client, &http, &cookie, &song);
             on_ui(move |app| {
                 if let Some(url) = pictures.artist {
@@ -7472,7 +7490,7 @@ impl App {
                 // A song reached in full screen starts as tall as the view,
                 // as `set_video_full` makes it when full screen is entered.
                 let full = self.ui.get_video_full();
-                self.api.run(move || {
+                self.for_song(move || {
                     let allowed = tonearm_core::settings::videos_now(videos, music_video::metered());
                     let stream = if !allowed {
                         None
@@ -7507,7 +7525,7 @@ impl App {
             return;
         }
         let (http, title, artist) = (self.http.clone(), title.to_string(), artist.to_string());
-        self.api.run(move || {
+        self.for_song(move || {
             let apple = if want_apple {
                 animated_art::fetch(&http, &album, &title, &artist).unwrap_or_else(|message| {
                     eprintln!("animated cover: {message}");
@@ -7779,7 +7797,7 @@ impl App {
         }
         self.ui.set_track_other(false);
         let client = self.client.clone();
-        self.api.run(move || {
+        self.for_song(move || {
             let found = tonearm_core::song_version::counterpart(&client, &item).is_some();
             on_ui(move |app| {
                 if app.player.borrow().generation == generation {
@@ -8283,7 +8301,7 @@ impl App {
         if video || downloaded {
             let _ = std::thread::Builder::new().name("lyrics".into()).spawn(job);
         } else {
-            self.api.run(job);
+            self.for_song(job);
         }
     }
 
@@ -11403,6 +11421,8 @@ fn main() -> Result<(), slint::PlatformError> {
         ui,
         client,
         api: pool::Pool::new("api", 3),
+        play: pool::Pool::new("play", 3),
+        songs: pool::Pool::new("songs", 4),
         art: pool::Pool::new("art", 4),
         local_art: pool::Pool::new("local-art", 2),
         http: innertube::agent(Duration::from_secs(15)),

@@ -1887,7 +1887,7 @@ impl App {
             return;
         };
         let id = id.to_string();
-        self.api.run(move || {
+        self.play.run(move || {
             // A link that failed once is not asked for again as it was.
             if retry {
                 resolver.forget(&id);
@@ -1919,7 +1919,7 @@ impl App {
         }
         let Some(resolver) = self.resolver.clone() else { return };
         let id = id.to_string();
-        self.api.run(move || {
+        self.play.run(move || {
             let result = resolver.resolve(&id);
             on_ui(move |app| {
                 // Still the song to open, with this computer listening.
