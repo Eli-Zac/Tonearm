@@ -927,6 +927,11 @@ export global Theme {
     public pure function cover-corner(size: length) -> length {
         return size < 40px ? 4px : size < 48px ? 6px : size < 100px ? 8px : self.radius;
     }
+    // The same for a picture that may be a person's, on a circle, and for
+    // whatever lies over or under it.
+    public pure function art-corner(size: length, round: bool) -> length {
+        return round ? size / 2 : self.cover-corner(size);
+    }
     // Every button, chip, icon button and search box has corners a
     // quarter of its height (`self.height / 4`), on both apps (the phone's
     // Tonearm.iconShape): 8 on a 32 tall chip, 12 on a 48 tall button, so
@@ -6381,7 +6386,7 @@ component Art inherits Rectangle {
     in property <image> source;
     in property <bool> has;
     in property <bool> round;
-    in property <length> corner: Theme.cover-corner(root.height);
+    in property <length> corner: Theme.art-corner(root.height, root.round);
     // One of Explore's pages without art (ItemData.tile): colour and an
     // icon in place of the cover.
     in property <int> tile;
@@ -6409,7 +6414,7 @@ component Art inherits Rectangle {
         // Its Bone alone, the same shade as every other.
         : root.coming ? transparent
         : #232329;
-    border-radius: round ? self.width / 2 : corner;
+    border-radius: corner;
     clip: true;
     if root.coming && !root.still && root.motion-t <= 0 && root.tile == 0: Bone {
         corner: 0;
@@ -6463,6 +6468,19 @@ component Art inherits Rectangle {
     CoverLine {
         z: 1;
         border-radius: root.border-radius;
+    }
+}
+
+// The dark over a row's cover, in its shape, with the play sign or the bars.
+component ArtShade inherits Rectangle {
+    in property <bool> round;
+    in property <int> face;
+    border-radius: Theme.art-corner(self.height, root.round);
+    background: #00000080;
+    PlayFace {
+        face: root.face;
+        tone: IconTone.art;
+        role: IconRole.small;
     }
 }
 
@@ -7375,18 +7393,13 @@ component ArtRow inherits Rectangle {
             border-radius: Theme.cover-corner(self.height);
             background: root.plain-color;
         }
-        if root.playable && (root.hovered || root.is-now || root.face == 1): Rectangle {
+        if root.playable && (root.hovered || root.is-now || root.face == 1): ArtShade {
             x: root.art-x;
             y: (root.height - self.height) / 2;
             width: root.art-w;
             height: root.art-size;
-            border-radius: Theme.cover-corner(self.height);
-            background: #00000080;
-            PlayFace {
-                face: root.face;
-                tone: IconTone.art;
-                role: IconRole.small;
-            }
+            round: root.item.round || root.letter != "";
+            face: root.face;
         }
         @children
         // Over the list's own touch area, so the art plays while the row opens.
@@ -8093,14 +8106,9 @@ component SongRow inherits SongSource {
                     round: item.round;
                 }
                 // With no number column, the play button sits on the art.
-                if root.number == 0 && (root.hovered || root.is-now || root.face == 1): Rectangle {
-                    border-radius: item.round ? 20px : Theme.cover-corner(self.height);
-                    background: #000000a0;
-                    PlayFace {
-                        face: Now.face(item.key, root.is-now, art-touch.has-hover && !Scroll.active);
-                        tone: IconTone.art;
-                        role: IconRole.small;
-                    }
+                if root.number == 0 && (root.hovered || root.is-now || root.face == 1): ArtShade {
+                    round: item.round;
+                    face: Now.face(item.key, root.is-now, art-touch.has-hover && !Scroll.active);
                 }
                 art-touch := TouchArea {
                     enabled: root.number == 0;
@@ -11940,7 +11948,7 @@ component DetailHeader inherits Rectangle {
         y: Edge.page;
         width: root.art-size;
         height: root.art-size;
-        border-radius: root.data.round ? root.art-size / 2 : Theme.cover-corner(self.height);
+        border-radius: Theme.art-corner(self.height, root.data.round);
         background: #000000.with-alpha(0.25 * self.solid);
         drop-shadow-blur: 24px;
         drop-shadow-color: #000000.with-alpha(0.44 * self.solid);
