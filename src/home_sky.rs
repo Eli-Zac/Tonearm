@@ -31,6 +31,7 @@ struct State {
     sky: Option<(Sky, Pixels)>,
     /// What is drawn now, part way through a change too.
     drawn: Option<Pixels>,
+    strip: Strip,
     changing: bool,
 }
 
@@ -209,82 +210,140 @@ fn grain(x: usize, y: usize) -> f32 {
     (v.fract() - 0.5) * 1.6
 }
 
-/// A picture laid out on the page, to read its colour at a place there.
-struct Laid<'a> {
-    pixels: &'a Pixels,
-    x: f32,
-    y: f32,
-    /// Its pixels to one of the page's.
-    scale: f32,
+/// A picture laid out on the page, for the top fade: read a row of the
+/// window's pixels at a time, each of the picture's rows stretched to the
+/// window's once and kept, as a scroll reads the same ones over and over.
+#[derive(Default)]
+struct Laid {
+    pixels: Option<Pixels>,
+    /// Where its left edge is, its pixels to one of the page's, and the
+    /// window's pixels across and to one of the page's.
+    across: (f32, f32, usize, f32),
+    rows: Vec<Option<Stretched>>,
 }
 
-impl Laid<'_> {
-    /// Red, green, blue and how solid (0 to 1), smoothed between pixels.
-    fn at(&self, x: f32, y: f32) -> [f32; 4] {
-        let (w, h) = (self.pixels.width() as f32, self.pixels.height() as f32);
-        let (x, y) = ((x - self.x) * self.scale - 0.5, (y - self.y) * self.scale - 0.5);
-        if x < -0.5 || y < -0.5 || x > w - 0.5 || y > h - 0.5 {
-            return [0.0; 4];
+/// One row of a picture, a byte for each of a pixel's four: the colour times
+/// how solid it is, and how much of what is behind shows, the same in all four.
+struct Stretched {
+    colour: Vec<u8>,
+    clear: Vec<u8>,
+}
+
+/// `a` part way (`t`, 0 to 256) to `b`.
+fn between(a: u8, b: u8, t: u16) -> u16 {
+    (a as u16 * (256 - t) + b as u16 * t + 128) >> 8
+}
+
+/// `v` divided by 255, rounded.
+fn by_255(v: u16) -> u16 {
+    let v = v + 128;
+    (v + (v >> 8)) >> 8
+}
+
+impl Laid {
+    fn lay(&mut self, pixels: &Pixels, x: f32, scale: f32, wide: usize, window: f32) {
+        let same = self.pixels.as_ref().is_some_and(|p| p.as_slice().as_ptr() == pixels.as_slice().as_ptr());
+        if same && self.across == (x, scale, wide, window) {
+            return;
         }
-        let (x, y) = (x.clamp(0.0, w - 1.0), y.clamp(0.0, h - 1.0));
-        let (x0, y0) = (x as usize, y as usize);
-        let (fx, fy) = (x - x0 as f32, y - y0 as f32);
-        let data = self.pixels.as_slice();
-        let mut out = [0.0; 4];
-        for (dx, dy, k) in [(0, 0, (1.0 - fx) * (1.0 - fy)), (1, 0, fx * (1.0 - fy)), (0, 1, (1.0 - fx) * fy), (1, 1, fx * fy)] {
-            let (px, py) = ((x0 + dx).min(w as usize - 1), (y0 + dy).min(h as usize - 1));
-            let p = data[py * w as usize + px];
-            for (o, v) in out.iter_mut().zip([p.r as f32, p.g as f32, p.b as f32, p.a as f32 / 255.0]) {
-                *o += v * k;
+        *self = Laid { rows: (0..pixels.height()).map(|_| None).collect(), pixels: Some(pixels.clone()), across: (x, scale, wide, window) };
+    }
+
+    fn stretch(&mut self, row: usize) {
+        let Some(pixels) = self.pixels.as_ref().filter(|_| self.rows[row].is_none()) else { return };
+        let (left, scale, wide, window) = self.across;
+        let w = pixels.width() as usize;
+        let line = &pixels.as_slice()[row * w..(row + 1) * w];
+        let mut out = Stretched { colour: vec![0; wide * 4], clear: vec![255; wide * 4] };
+        for (i, (colour, clear)) in out.colour.chunks_exact_mut(4).zip(out.clear.chunks_exact_mut(4)).enumerate() {
+            let x = ((i as f32 + 0.5) / window - left) * scale - 0.5;
+            if x < -0.5 || x > w as f32 - 0.5 {
+                continue;
             }
+            let x = x.clamp(0.0, w as f32 - 1.0);
+            let t = x.fract();
+            let (a, b) = (line[x as usize], line[(x as usize + 1).min(w - 1)]);
+            let (ka, kb) = ((1.0 - t) * a.a as f32 / 255.0, t * b.a as f32 / 255.0);
+            for (o, (a, b)) in colour.iter_mut().zip([(a.r, b.r), (a.g, b.g), (a.b, b.b)]) {
+                *o = (a as f32 * ka + b as f32 * kb + 0.5) as u8;
+            }
+            clear.fill((255.0 * (1.0 - ka - kb) + 0.5) as u8);
         }
-        out
+        self.rows[row] = Some(out);
+    }
+
+    /// Draws it over `line`, the window's row `down` from its top, `shown`
+    /// of it (0 to 1).
+    fn over(&mut self, line: &mut [u8], down: f32, shown: f32) {
+        let y = down * self.across.1 - 0.5;
+        let last = self.rows.len() as f32 - 1.0;
+        let shown = (shown * 256.0 + 0.5) as u16;
+        if shown == 0 || y < -0.5 || y > last + 0.5 {
+            return;
+        }
+        let y = y.clamp(0.0, last);
+        let (top, t) = (y as usize, (y.fract() * 256.0 + 0.5) as u16);
+        let below = (top + 1).min(self.rows.len() - 1);
+        self.stretch(top);
+        self.stretch(below);
+        let (Some(a), Some(b)) = (&self.rows[top], &self.rows[below]) else { return };
+        let colours = a.colour.iter().zip(&b.colour);
+        let clears = a.clear.iter().zip(&b.clear);
+        for (o, ((ca, cb), (ka, kb))) in line.iter_mut().zip(colours.zip(clears)) {
+            let behind = 255 - ((255 - between(*ka, *kb, t)) * shown >> 8);
+            *o = ((between(*ca, *cb, t) * shown >> 8) + by_255(*o as u16 * behind)).min(255) as u8;
+        }
     }
 }
 
+/// The top fade's layers, from the back.
+#[derive(Default)]
+struct Strip {
+    sky: Laid,
+    moon: Laid,
+    trees: Laid,
+}
+
 /// Draws the top fade: the sky as it is `row` down from its top, on a page
-/// `scrolled` that far.
+/// `scrolled` that far. Every step of a scroll asks for it, on the window's
+/// thread, so it is made in whole rows of whole numbers.
 fn draw_fade(ui: &AppWindow, row: f32, width: f32, scrolled: f32) {
     let global = ui.global::<HomeSky>();
     let island = ui.global::<crate::Theme>().get_island();
-    let page = [island.red() as f32, island.green() as f32, island.blue() as f32];
     let scale = ui.window().scale_factor();
-    let (w, h) = ((width * scale).round().max(1.0) as u32, (FADE * scale).round() as u32);
+    let (w, h) = ((width * scale).round().max(1.0) as usize, (FADE * scale).round() as usize);
     // Laid out as the UI's HomeSkyView has them.
     let zoom = global.invoke_zoom(width);
     let foot = global.get_foot();
     let (behind, light) = (global.invoke_behind(scrolled), global.invoke_light(scrolled));
+    let across = global.get_units() * zoom;
     let (trees, moon) = over();
-    let size = global.get_moon_size();
-    let mut out = Pixels::new(w, h);
-    STATE.with_borrow(|state| {
-        let sky = state.drawn.as_ref().map(|pixels| {
-            let scale = pixels.width() as f32 / (global.get_units() * zoom);
-            Laid { pixels, x: 0.0, y: foot - pixels.height() as f32 / scale + behind, scale }
-        });
-        let trees = Laid {
-            pixels: trees,
-            x: 0.0,
-            y: foot - global.get_trees_up() * zoom,
-            scale: trees.width() as f32 / (global.get_units() * zoom),
-        };
-        let moon = Laid { pixels: moon, x: global.invoke_moon_x(width), y: global.invoke_moon_y() + behind, scale: moon.width() as f32 / size };
-        let moonlight = global.get_moonlight() * light;
-        let layers = [(sky.as_ref(), light), (Some(&moon).filter(|_| moonlight > 0.0), moonlight), (Some(&trees), 1.0)];
-        for (j, line) in out.make_mut_slice().chunks_mut(w as usize).enumerate() {
+    let moon_scale = moon.width() as f32 / global.get_moon_size();
+    let moonlight = global.get_moonlight() * light;
+    let mut out = Pixels::new(w as u32, h as u32);
+    STATE.with_borrow_mut(|state| {
+        let State { drawn, strip, .. } = state;
+        let sky_scale = drawn.as_ref().map_or(1.0, |sky| sky.width() as f32 / across);
+        if let Some(sky) = drawn {
+            strip.sky.lay(sky, 0.0, sky_scale, w, scale);
+        }
+        strip.moon.lay(moon, global.invoke_moon_x(width), moon_scale, w, scale);
+        strip.trees.lay(trees, 0.0, trees.width() as f32 / across, w, scale);
+        let sky_top = foot - strip.sky.rows.len() as f32 / sky_scale + behind;
+        let moon_top = global.invoke_moon_y() + behind;
+        let trees_top = foot - global.get_trees_up() * zoom;
+        let mut line = vec![0u8; w * 4];
+        for (j, out) in out.make_mut_slice().chunks_mut(w).enumerate() {
             let y = row + (j as f32 + 0.5) / scale;
-            let alpha = ((1.0 - j as f32 / h as f32) * 255.0) as u8;
-            for (i, out) in line.iter_mut().enumerate() {
-                let mut c = page;
-                if y < foot {
-                    for (layer, shown) in layers.iter().filter_map(|(l, s)| Some((l.as_ref()?, s))) {
-                        let p = layer.at((i as f32 + 0.5) / scale, y);
-                        for (c, p3) in c.iter_mut().zip(p) {
-                            *c += (p3 - *c) * p[3] * shown;
-                        }
-                    }
-                }
-                *out = Rgba8Pixel { r: c[0].round() as u8, g: c[1].round() as u8, b: c[2].round() as u8, a: alpha };
+            line.chunks_exact_mut(4).for_each(|c| c.copy_from_slice(&[island.red(), island.green(), island.blue(), 255]));
+            if y < foot {
+                strip.sky.over(&mut line, y - sky_top, light);
+                strip.moon.over(&mut line, y - moon_top, moonlight);
+                strip.trees.over(&mut line, y - trees_top, 1.0);
+            }
+            let a = ((1.0 - j as f32 / h as f32) * 255.0) as u8;
+            for (o, c) in out.iter_mut().zip(line.chunks_exact(4)) {
+                *o = Rgba8Pixel { r: c[0], g: c[1], b: c[2], a };
             }
         }
     });
@@ -299,6 +358,48 @@ mod tests {
         let mut p = Pixels::new(8, 100);
         p.make_mut_slice().fill(Rgba8Pixel { r: v, g: v, b: v, a: 255 });
         p
+    }
+
+    /// Its colour and how solid it is at a place, worked out by itself.
+    fn plainly(p: &Pixels, x: f32, y: f32) -> [f32; 4] {
+        let (w, h) = (p.width() as f32, p.height() as f32);
+        if x < -0.5 || y < -0.5 || x > w - 0.5 || y > h - 0.5 {
+            return [0.0; 4];
+        }
+        let (x, y) = (x.clamp(0.0, w - 1.0), y.clamp(0.0, h - 1.0));
+        let mut out = [0.0; 4];
+        for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            let k = (if dx == 0 { 1.0 - x.fract() } else { x.fract() }) * if dy == 0 { 1.0 - y.fract() } else { y.fract() };
+            let q = p.as_slice()[(y as usize + dy).min(h as usize - 1) * w as usize + (x as usize + dx).min(w as usize - 1)];
+            let a = k * q.a as f32 / 255.0;
+            for (o, v) in out.iter_mut().zip([q.r as f32 * a, q.g as f32 * a, q.b as f32 * a, a]) {
+                *o += v;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_row_of_the_fade_is_the_picture_there() {
+        for (picture, left, scale, wide, window) in [
+            (decode(file(Sky::Golden)), 0.0, 1.11, 1945, 1.0),
+            (over().0.clone(), 0.0, 1.85, 1945, 1.0),
+            (over().1.clone(), 1300.0, 320.0 / 120.0, 2400, 1.25),
+        ] {
+            let mut laid = Laid::default();
+            laid.lay(&picture, left, scale, wide, window);
+            for (down, shown) in [(3.0, 1.0), (60.3, 0.7), (100.5, 0.31)] {
+                let mut line = [19u8, 19, 22, 255].repeat(wide);
+                laid.over(&mut line, down, shown);
+                for (i, got) in line.chunks_exact(4).enumerate() {
+                    let p = plainly(&picture, ((i as f32 + 0.5) / window - left) * scale - 0.5, down * scale - 0.5);
+                    for (c, page) in [19.0, 19.0, 22.0].into_iter().enumerate() {
+                        let want = p[c] * shown + page * (1.0 - p[3] * shown);
+                        assert!((got[c] as f32 - want).abs() <= 3.0, "pixel {i} colour {c} at {down}: {} for {want}", got[c]);
+                    }
+                }
+            }
+        }
     }
 
     #[test]
