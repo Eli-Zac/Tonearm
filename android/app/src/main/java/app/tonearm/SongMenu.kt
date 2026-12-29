@@ -67,6 +67,8 @@ data class MenuRequest(
     val item: Item,
     val inLibrary: Boolean = false,
     val onPage: Boolean = false,
+    /** The page it was opened over. */
+    val page: String? = null,
     /** Opened from a card, which has a play button of its own. */
     val onCard: Boolean = false,
     /** Its place in the queue, when opened on a song up next there. */
@@ -136,7 +138,7 @@ fun ItemMenu(request: MenuRequest, core: Core, host: MenuHost, onClose: () -> Un
     // Only locks inside the core, so cheap enough to read as it opens.
     val menu = remember(request, item, own, followed) {
         val soundSync = request.nowPlaying && !CarLag.elsewhere
-        core.menu(item, MenuPlace(followed, request.onPage, request.onCard, own, queued = request.queueIndex != null, soundSync))
+        core.menu(item, MenuPlace(request.page, followed, request.onPage, request.onCard, own, queued = request.queueIndex != null, soundSync))
     }
     val looks = item.videoId == null && core.signedIn() &&
         (listId != null || (item.kind == ItemKind.ARTIST && !request.inLibrary) || menu.buttons.any { it.action is MenuAction.Finding })

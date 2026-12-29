@@ -616,7 +616,7 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
             val onPage = top != null && item.videoId == null &&
                 // An artist's page opened by its library id is the same page.
                 (item.browseId == top.id || "MPLA${item.browseId}" == top.id)
-            menuItem = MenuRequest(item, inLibrary, onPage)
+            menuItem = MenuRequest(item, inLibrary, onPage, top?.id)
         }
         override fun cardMenu(item: Item) {
             menu(item)

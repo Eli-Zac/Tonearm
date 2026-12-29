@@ -5,14 +5,16 @@
 //! playlist's songs, and an artist's shuffle or radio.
 
 use crate::dj::live;
-use crate::innertube::model::{Item, Kind, Page, PageKind, Shelf};
+use crate::innertube::model::{artist_page, Item, Kind, Page, PageKind, Shelf};
 use crate::innertube::{self, Client};
 use crate::party_list::Pick;
 use crate::{karaoke, offline, quick_access, spotify};
 
 /// What the app knows that the menu depends on.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct Context {
+pub struct Context<'a> {
+    /// The id of the page the menu is over, which it doesn't offer to go to.
+    pub page: Option<&'a str>,
     pub signed_in: bool,
     /// The item is the song playing.
     pub playing: bool,
@@ -49,6 +51,13 @@ pub struct Context {
     pub download_beside: bool,
     /// This device plays the song, so its sound can be lined up.
     pub sound_sync: bool,
+}
+
+impl Context<'_> {
+    /// Whether the page `id` is the one the menu is over.
+    fn is_here(&self, id: &str) -> bool {
+        self.page.is_some_and(|page| artist_page(page) == artist_page(id))
+    }
 }
 
 /// A line's icon, which each app draws from its own set.
@@ -307,12 +316,14 @@ fn song_menu(item: &Item, video_id: &str, context: &Context) -> Menu {
         }
     }
     if let Some((name, id)) = &item.album {
-        lines.push(Line::new("Go to album", Icon::Album, Action::Browse(id.clone())).detail(name));
+        if !context.is_here(id) {
+            lines.push(Line::new("Go to album", Icon::Album, Action::Browse(id.clone())).detail(name));
+        }
     } else if crate::innertube::kind_label(item) != "Episode" {
         // An episode has a show, not an album.
         lines.push(Line::new("Go to album", Icon::Album, Action::FindAlbum));
     }
-    add_artists(&mut menu, item);
+    add_artists(&mut menu, item, context);
     if context.downloads {
         if offline::is_downloaded(video_id) {
             menu.lines.push(Line::new("Remove download", Icon::Trash, Action::RemoveDownload));
@@ -384,7 +395,7 @@ fn list_menu(item: &Item, context: &Context) -> Menu {
     // A playlist's "artist" is only whoever made it.
     let playlist = item.kind == Kind::Playlist || item.browse_id.as_deref().is_some_and(|id| id.starts_with("VL"));
     if !playlist {
-        add_artists(&mut menu, item);
+        add_artists(&mut menu, item, context);
     }
     if context.downloads {
         let kept = offline::lists::id_of(item).filter(|id| offline::lists::is_kept(id));
@@ -402,8 +413,8 @@ fn list_menu(item: &Item, context: &Context) -> Menu {
 
 /// Go to artist: their page, or the list of them where several have one, in
 /// the order they are credited.
-fn add_artists(menu: &mut Menu, item: &Item) {
-    let linked = item.artists.iter().filter_map(|(name, id)| Some((name, id.as_ref()?)));
+fn add_artists(menu: &mut Menu, item: &Item, context: &Context) {
+    let linked = item.artists.iter().filter_map(|(name, id)| Some((name, id.as_ref().filter(|id| !context.is_here(id))?)));
     let mut artists: Vec<Line> = linked.map(|(name, id)| Line::new(name, Icon::Artist, Action::Browse(id.clone()))).collect();
     if artists.len() > 1 {
         let names: Vec<&str> = artists.iter().map(|line| line.label.as_str()).collect();
@@ -740,7 +751,7 @@ mod tests {
         }
     }
 
-    fn signed_in() -> Context {
+    fn signed_in() -> Context<'static> {
         Context { signed_in: true, ..Context::default() }
     }
 
@@ -783,6 +794,21 @@ mod tests {
         assert!(menu.lines.iter().any(|l| l.action == Action::Artists));
         assert!(menu.lines.iter().any(|l| l.detail == "B, A"));
         assert_eq!(labels(&menu.artists), ["B", "A"]);
+    }
+
+    #[test]
+    fn a_page_is_not_offered_on_itself() {
+        let go = |page, artists: &[(&str, &str)]| {
+            let artists = artists.iter().map(|(name, id)| (name.to_string(), Some(id.to_string()))).collect();
+            let menu = menu(&Item { artists, ..song() }, &Context { page: Some(page), ..signed_in() });
+            let lines = menu.lines.into_iter().filter(|l| l.label.starts_with("Go to"));
+            lines.map(|l| l.detail).collect::<Vec<_>>()
+        };
+        assert_eq!(go("UCa", &[("A", "UCa")]), ["Album"]);
+        assert_eq!(go("MPLAUCa", &[("A", "UCa")]), ["Album"]);
+        assert_eq!(go("UCa", &[("A", "UCa"), ("B", "UCb")]), ["Album", "B"]);
+        assert_eq!(go("MPREb_1", &[("A", "UCa")]), ["A"]);
+        assert_eq!(go("VLPL1", &[("A", "UCa")]), ["Album", "A"]);
     }
 
     #[test]

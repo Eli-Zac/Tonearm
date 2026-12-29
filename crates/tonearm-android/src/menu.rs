@@ -5,8 +5,10 @@ use crate::pages::{self, Item};
 use tonearm_core::menu as core;
 
 /// Where the menu was opened, and what the app knows of the item there.
-#[derive(uniffi::Record, Clone, Copy, Debug, Default)]
+#[derive(uniffi::Record, Clone, Debug, Default)]
 pub struct MenuPlace {
+    /// The id of the page it is over; None over Now playing or the queue.
+    pub page: Option<String>,
     /// The artist is followed.
     pub followed: bool,
     /// On the item's own page.

@@ -426,7 +426,9 @@ impl App {
             }
         });
         let item = &item;
+        let page = self.page_in_sight();
         let context = core_menu::Context {
+            page: page.as_deref(),
             signed_in: self.client.signed_in(),
             playing,
             liked: playing && self.player.borrow().liked,
@@ -803,6 +805,17 @@ impl App {
         }
         let name = self.ui.get_account_name();
         !name.is_empty() && tonearm_core::item_line::said(item).any(|part| part == name.as_str())
+    }
+
+    /// The id of the page shown, unless something lies over it.
+    fn page_in_sight(&self) -> Option<String> {
+        if self.ui.get_np_expanded() || crate::covers_page(self.ui.get_nav()) {
+            return None;
+        }
+        match self.history.borrow().last() {
+            Some(crate::Route::Browse { id, .. }) => Some(id.clone()),
+            _ => None,
+        }
     }
 
     pub(crate) fn on_library_page(&self) -> bool {
