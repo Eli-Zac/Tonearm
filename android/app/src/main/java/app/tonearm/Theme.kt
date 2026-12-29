@@ -25,9 +25,15 @@ import androidx.compose.ui.unit.em
 object Tonearm {
     /** Every button's shape, with words or an icon, and every chip: corners
      *  a quarter of its height, as the desktop's, so short and tall ones
-     *  look the same. Circles only for what is round itself (a profile
+     *  look the same, but never rounder than a panel's: a menu's big
+     *  buttons are as tall as a card. Circles only for what is round itself (a profile
      *  picture, a filled round button). */
-    val iconShape = androidx.compose.foundation.shape.RoundedCornerShape(percent = 25)
+    val iconShape = androidx.compose.foundation.shape.RoundedCornerShape(
+        object : androidx.compose.foundation.shape.CornerSize {
+            override fun toPx(shapeSize: androidx.compose.ui.geometry.Size, density: androidx.compose.ui.unit.Density) =
+                minOf(shapeSize.minDimension / 4, with(density) { panel.toPx() })
+        },
+    )
     val bg = Palette.bg
     val island = Color(0xFF131316)
     val raised = Color(0xFF1C1C21)
