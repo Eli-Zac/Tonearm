@@ -54,11 +54,11 @@ object SaveTo {
  * leaves the empty circle plain).
  */
 @Composable
-fun SaveCircle(on: Boolean, role: IconRole = IconRole.Control, plus: Boolean = true, tone: IconTone = IconTone.Strong, bone: Dp? = null) {
+fun SaveCircle(on: Boolean, role: IconRole = IconRole.Control, plus: Boolean = true, tone: IconTone = IconTone.Strong) {
     when {
-        on -> Icon(Icons.checkCircle, role = role, tone = IconTone.On, filled = true, bone = bone)
-        plus -> Icon(Icons.addCircle, role = role, tone = tone, bone = bone)
-        else -> Icon(Icons.circle, role = role, tone = tone, bone = bone)
+        on -> Icon(Icons.checkCircle, role = role, tone = IconTone.On, filled = true)
+        plus -> Icon(Icons.addCircle, role = role, tone = tone)
+        else -> Icon(Icons.circle, role = role, tone = tone)
     }
 }
 

@@ -1,9 +1,6 @@
 package app.tonearm
 
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.Box
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
@@ -115,15 +112,10 @@ fun Icon(
     tone: IconTone = IconTone.Strong,
     filled: Boolean = false,
     shadow: Shadow? = null,
-    /** How big its bone is, where it stands for a button as tall as those
-     *  beside it; the icon's own size otherwise. */
-    bone: Dp? = null,
-) {
-    if (bone == null) return Glyph(glyph, role.size, modifier.coming(corner = 6.dp), tone.color, filled, shadow)
-    Box(modifier.size(bone).clip(Tonearm.iconShape).coming(), contentAlignment = Alignment.Center) {
-        Glyph(glyph, role.size, Modifier, tone.color, filled, shadow)
-    }
-}
+) = Glyph(glyph, role.size, modifier.coming(corner = ICON_BONE), tone.color, filled, shadow)
+
+/** The corners of an icon's bone, which is just where the icon will be. */
+internal val ICON_BONE = 6.dp
 
 /** A glyph drawn as part of a picture, as a placeholder's: sized from the
  *  picture, `box` across, rather than by a role. */

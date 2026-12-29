@@ -144,7 +144,7 @@ fun ItemMenu(request: MenuRequest, core: Core, host: MenuHost, onClose: () -> Un
         LaunchedEffect(request) {
             page = item.browseId?.let { id ->
                 runCatching { withContext(Dispatchers.IO) { core.browse(id, item.params) } }.getOrNull()?.header
-            }?.also { h -> if (h.editable && !h.banner) h.playlistId?.let { OwnPlaylists.add(it) } }
+            }?.also { h -> if (h.editable && !h.banner) h.playlistId?.let { OwnPlaylists.says(it, true) } }
             looked = true
         }
     }
