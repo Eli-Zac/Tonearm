@@ -3486,7 +3486,7 @@ impl App {
                 0 => 56.0,
                 1 if dense_song => 32.0,
                 1 if row.style == 1 => 48.0,
-                1 => 56.0,
+                1 => self.ui.global::<CoverRows>().get_song(),
                 2 | 11 => 236.0,
                 5 => 84.0,
                 6 => 32.0,

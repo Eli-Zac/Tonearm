@@ -1716,15 +1716,27 @@ global Edge {
     out property <length> overlay-text: 28px;
 }
 
+// A row with a cover: its height is the cover and the same room above and
+// under it as there is before it, so its box is even all round. ArtRow does
+// this from its `gap`; lists that space such rows out take the heights here.
+export global CoverRows {
+    out property <length> art: 48px;
+    out property <length> small-art: 40px;
+    out property <length> height: self.art + 2 * Edge.row;
+    // A song on a list page, with the small cover.
+    out property <length> song: self.small-art + 2 * Edge.row;
+    // An overlay's, its cover in line with the words in the boxes above it.
+    out property <length> overlay: self.small-art + 2 * Edge.box;
+}
+
 // The side menu. Folding it keeps every cover and icon where it was: it
 // folds to the width of a Quick access cover, a row's room either side.
 global SideMenu {
-    out property <length> art: 48px;
+    out property <length> art: CoverRows.art;
     out property <length> folded: (Edge.panel + Edge.row) * 2 + self.art;
-    out property <length> pin: 60px;
-    // How far a folded pin's box sits in at the sides, to be square and even
-    // round its cover.
-    out property <length> snug: Edge.row - (self.pin - self.art) / 2;
+    out property <length> pin: CoverRows.height;
+    // A pin and the gap under it.
+    out property <length> step: self.pin + 4px;
 }
 
 // Every menu's measures: the right click menu's, a dropdown's, and an
@@ -6723,6 +6735,11 @@ component PanelTitle inherits LinkText {
         : root.rest-color;
 }
 
+// How far apart an artist's links stand.
+global LinkRow {
+    out property <length> step: IconSize.of(IconRole.nav) + 12px;
+}
+
 // An artist's links elsewhere, a logo each, the last one's ink on the
 // right edge of its box. They come after the page, so they fade in.
 component ArtistLinks inherits Rectangle {
@@ -6730,7 +6747,7 @@ component ArtistLinks inherits Rectangle {
     callback open(string);
     // The room there is for them: past it they stand closer.
     in property <length> most;
-    property <length> step: min(44px, root.most / max(1, root.links.length));
+    property <length> step: min(LinkRow.step, root.most / max(1, root.links.length));
     property <bool> made;
     init => { root.made = true; }
     width: root.links.length * root.step;
@@ -6738,11 +6755,12 @@ component ArtistLinks inherits Rectangle {
     opacity: root.made ? 1 : 0;
     animate opacity { duration: Fade.arrive; easing: ease-out; }
     for link[i] in root.links: IconButton {
-        x: root.width - (root.links.length - 1 - i) * root.step - self.width + (self.width - IconSize.of(IconRole.control) * 0.81) / 2;
+        x: root.width - (root.links.length - 1 - i) * root.step - self.width + (self.width - IconSize.of(IconRole.nav) * 0.81) / 2;
         y: 0;
         width: min(36px, root.step);
         icon: link.icon;
-        tone: IconTone.art;
+        role: IconRole.nav;
+        tone: IconTone.soft;
         tip: link.name;
         clicked => { root.open(link.url); }
     }
@@ -7254,8 +7272,12 @@ component ArtRow inherits Rectangle {
     in property <float> words: 1;
     // Room kept free at the right for the row's own extras.
     in property <length> end: Edge.row;
-    in property <length> art-size: root.small ? 40px : 48px;
-    in property <length> art-x: Edge.row;
+    in property <length> art-size: root.small ? CoverRows.small-art : CoverRows.art;
+    // The room round the art, the same before, above and under it. A row that
+    // needs another height or place for its art says why (`// uneven: `), or
+    // the UI crate's build refuses it.
+    in property <length> gap: Edge.row;
+    in property <length> art-x: root.gap;
     callback open(string);
     callback menu();
     callback play();
@@ -7280,7 +7302,7 @@ component ArtRow inherits Rectangle {
     property <bool> has-line: root.line != "" || root.item.explicit || root.item.version != "" || root.pinned || root.item.mixed || root.badge.width > 0;
     // The title and line as one block, centred on the art.
     property <length> top: (root.height - root.title-h - (root.has-line ? root.line-h : 0px)) / 2;
-    height: root.art-size + 12px;
+    height: root.art-size + 2 * root.gap;
     border-radius: Theme.radius;
     background: root.hovered ? Theme.hover : transparent;
     animate background { duration: Fade.hover; }
@@ -7430,7 +7452,7 @@ component CreditRow inherits ArtRow {
 component StatRow inherits ArtRow {
     in property <int> rank;
     callback clicked;
-    art-x: Edge.row + 32px;
+    art-x: Edge.row + 32px; // uneven: after its rank
     end: Edge.row + 96px;
     hovered: touch.has-hover && !Scroll.active;
     touch := TouchArea {
@@ -7481,10 +7503,10 @@ component StatList inherits VerticalLayout {
     spacing: 8px;
     Heading { title: root.title; }
     Rectangle {
-        height: root.rows.length * 60px;
+        height: root.rows.length * CoverRows.height;
         for row[i] in root.rows: StatRow {
             x: -Edge.row;
-            y: i * 60px;
+            y: i * CoverRows.height;
             width: parent.width + 2 * Edge.row;
             rank: i + 1;
             item: row;
@@ -7530,7 +7552,7 @@ component LabRow inherits ArtRow {
     property <length> column: 108px;
     item: root.song.item;
     song-source: 11;
-    art-x: Edge.row + 36px;
+    art-x: Edge.row + 36px; // uneven: after its tick
     end: Edge.row + root.column + 12px;
     links: false;
     line: root.song.problem != "" ? root.song.problem : root.song.item.subtitle;
@@ -7580,12 +7602,11 @@ component StudioSlot inherits ArtRow {
     callback clicked;
     // A song was dropped on it.
     callback put();
-    height: 72px;
     border-width: drop.over ? 2px : 0px;
     border-color: Theme.accent;
     background: self.hovered ? #ffffff12 : #ffffff0a;
     animate background { duration: Fade.hover; }
-    art-x: 12px;
+    gap: Edge.box;
     end: 12px;
     links: false;
     plain: !root.filled;
@@ -7609,7 +7630,8 @@ component StudioSlot inherits ArtRow {
 // A song offered in an overlay, lined up with the overlay's search.
 component SongPickRow inherits ArtRow {
     callback clicked;
-    art-x: 12px;
+    gap: Edge.box;
+    art-size: CoverRows.small-art;
     end: 12px;
     links: false;
     hovered: touch.has-hover && !root.item.bones && !Scroll.active;
@@ -7691,7 +7713,7 @@ component LabList inherits VerticalLayout {
     // The songs' places held while they come in.
     if root.loading && root.songs.length == 0: VerticalLayout {
         for i in 3: Rectangle {
-            height: 60px;
+            height: CoverRows.height;
             LabRow {
                 x: -Edge.row;
                 width: parent.width + 2 * Edge.row;
@@ -7706,11 +7728,11 @@ component LabList inherits VerticalLayout {
         wrap: word-wrap;
     }
     Rectangle {
-        height: root.shown * 60px;
+        height: root.shown * CoverRows.height;
         for entry[i] in root.songs: LabRow {
             visible: i < root.shown;
             x: -Edge.row;
-            y: i * 60px;
+            y: i * CoverRows.height;
             width: parent.width + 2 * Edge.row;
             song: entry;
             working: root.working;
@@ -7743,7 +7765,8 @@ component PlaylistPickRow inherits ArtRow {
     badge: root.bones ? @image-url("") : root.spotify ? @image-url("spotify.svg") : @image-url("youtubemusic.svg");
     badge-color: root.spotify ? #1db954 : #ff0000;
     // Its own place in the picker, lined up with the overlay's search.
-    art-x: 12px;
+    gap: Edge.box;
+    art-size: CoverRows.small-art;
     end: 48px;
     links: false;
     hovered: touch.has-hover && !root.bones && !Scroll.active;
@@ -7769,7 +7792,7 @@ component CollabMemberRow inherits ArtRow {
     callback action(int);
     small: true;
     // Its own place on the panel, lined up with the panel's other rows.
-    art-x: 12px;
+    gap: Edge.box;
     item: {
         title: root.member.name,
         subtitle: root.member.role,
@@ -7924,7 +7947,7 @@ component SongRow inherits SongSource {
         root.people-hot = false;
         root.actions-hot = false;
     }
-    property <length> base: root.dense ? 32px : number > 0 && !show-art ? 48px : 56px;
+    property <length> base: root.dense ? 32px : number > 0 && !show-art ? 48px : CoverRows.song;
     // Keep the gap in step with the row heights the page list reserves.
     height: root.base + (root.mix-label != "" ? 34px * root.mix-level : 0px);
     // Faded while there is nothing to play, and brightening once there is.
@@ -7962,7 +7985,7 @@ component SongRow inherits SongSource {
     HorizontalLayout {
         y: 0;
         height: root.base;
-        padding-left: 8px;
+        padding-left: Edge.row;
         padding-right: 14px;
         spacing: ListColumns.gap;
         if root.number > 0: Rectangle {
@@ -8025,8 +8048,8 @@ component SongRow inherits SongSource {
             alignment: center;
             Rectangle {
                 // A video's frame keeps its 16:9.
-                width: item.wide ? 71px : 40px;
-                height: 40px;
+                width: item.wide ? 71px : CoverRows.small-art;
+                height: CoverRows.small-art;
                 Art {
                     width: 100%;
                     height: 100%;
@@ -8548,7 +8571,6 @@ component SyncSide inherits ArtRow {
     in property <image> art;
     in property <bool> has-art;
     callback clicked;
-    height: 80px;
     art-size: 64px;
     links: false;
     item: { title: root.title, subtitle: root.label, art: root.art, has-art: root.has-art };
@@ -9215,7 +9237,8 @@ component MixPair inherits HorizontalLayout {
     ArtRow {
         horizontal-stretch: 1;
         small: true;
-        art-x: 0px;
+        height: 52px; // uneven: no box
+        art-x: 0px; // uneven: no box
         links: false;
         background: transparent;
         item: { title: root.from, subtitle: root.from-artist, art: root.from-art, has-art: root.from-art.width > 0 };
@@ -9230,7 +9253,8 @@ component MixPair inherits HorizontalLayout {
     ArtRow {
         horizontal-stretch: 1;
         small: true;
-        art-x: 0px;
+        height: 52px; // uneven: no box
+        art-x: 0px; // uneven: no box
         links: false;
         background: transparent;
         item: { title: root.to, subtitle: root.to-artist, art: root.to-art, has-art: root.to-art.width > 0 };
@@ -9487,7 +9511,7 @@ component SuggestRow inherits Rectangle {
     callback open(string);
     // Right clicked, at this place in the window.
     callback menu();
-    height: data.kind != 1 ? 48px : 60px;
+    height: data.kind != 1 ? 48px : CoverRows.height;
     border-radius: Theme.radius;
     background: highlighted || (touch.has-hover && !Scroll.active) ? #ffffff14 : transparent;
     animate background { duration: Fade.hover; }
@@ -9538,8 +9562,8 @@ component SuggestRow inherits Rectangle {
         // An item: the shared row, over the touch area so its links stay
         // clickable. The row lights itself, so this one draws no fill.
         if root.data.kind == 1: ArtRow {
+            y: 0;
             width: 100%;
-            height: 100%;
             item: root.data.item;
             background: transparent;
             name-live: touch.has-hover && !Scroll.active && root.data.item.song;
@@ -10409,7 +10433,7 @@ component EdgeFades inherits Rectangle {
 
 // A song grid's sizes, for the grid and the room a page gives it.
 export global SongGrids {
-    out property <length> row-h: 64px;
+    out property <length> row-h: CoverRows.height;
     out property <length> height: 4 * self.row-h + 8px;
 }
 
@@ -12153,7 +12177,7 @@ component DetailHeader inherits Rectangle {
         text: root.data.meta;
         font-size: 14px;
     }
-    property <bool> links-up: meta-measure.preferred-width + 24px + root.data.links.length * 44px > root.words-w;
+    property <bool> links-up: meta-measure.preferred-width + 24px + root.data.links.length * LinkRow.step > root.words-w;
     // Darkens the picture behind them there.
     if root.banner: Rectangle {
         y: 0;
@@ -12710,14 +12734,13 @@ component PinnedItem inherits ArtRow {
     line: root.kind.folder
         ? root.kind.count + (root.kind.count == 1 ? " playlist" : " playlists")
         : root.item.subtitle;
-    height: SideMenu.pin;
     words: root.collapsed ? 0 : 1;
     animate words { duration: 160ms; }
     end: root.kind.folder ? 32px : Edge.row;
     art-size: SideMenu.art;
     // Pins in an open folder sit in from it, by the width of the line that
     // runs down beside them; folded, the menu only has room for the covers.
-    art-x: Edge.row + (root.collapsed ? -SideMenu.snug : root.kind.depth * 20px);
+    art-x: root.gap + (root.collapsed ? 0px : root.kind.depth * 20px); // uneven: in from its folder
     animate art-x { duration: 240ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
     hovered: (touch.has-hover || root.art-hovered) && !Scroll.active && !touch.dragging;
     clip: !root.raised;
@@ -12957,11 +12980,10 @@ component HomeTile inherits ArtRow {
     callback clicked();
     playable: true;
     play-button: true;
-    height: HomeTop.tile-h;
     // Between a list row's room round its art and the 4 (12 less 8) that would
     // be exactly even round the corner.
-    art-x: 6px;
-    art-size: HomeTop.tile-h - 2 * self.art-x;
+    gap: 6px;
+    art-size: HomeTop.tile-h - 2 * self.gap;
     hovered: (touch.has-hover || root.art-hovered || root.link-hovered) && !Scroll.active;
     background: root.hovered ? #ffffff24 : #ffffff14;
     animate background { duration: Fade.hover; }
@@ -13403,12 +13425,12 @@ component CastLine inherits ArtRow {
     in property <bool> active;
     in property <bool> pickable: true;
     callback clicked;
-    height: 46px;
+    height: 46px; // uneven: an icon, not a cover
     small: true;
     plain: true;
     plain-color: transparent;
     art-size: 22px;
-    art-x: 12px;
+    art-x: 12px; // uneven: an icon, not a cover
     end: 26px;
     links: false;
     is-now: root.active;
@@ -13448,9 +13470,9 @@ component FriendUserLine inherits ArtRow {
     in property <FriendUser> user;
     callback add();
     callback remove();
-    height: 56px;
+    height: 56px; // uneven: no box
     small: true;
-    art-x: 0px;
+    art-x: 0px; // uneven: no box
     item: {
         title: root.user.name,
         subtitle: "@" + root.user.username,
@@ -13540,9 +13562,9 @@ component FriendActivityLine inherits Rectangle {
         ArtRow {
             y: 0;
             width: parent.width;
-            height: 70px;
+            height: 70px; // uneven: the box is the friend's, with a Party's line under this
             small: true;
-            art-x: 10px;
+            art-x: 10px; // uneven: as its height
             end: 96px;
             links: false;
             background: transparent;
@@ -15566,7 +15588,7 @@ export component AppWindow inherits Window {
         }
         return (root.rows.length > 0 ? root.page-end-room : 0px)
             + root.row-tally.headings * 56px
-            + root.row-tally.songs * 56px + root.row-tally.short-songs * 48px + root.row-tally.dense-songs * 32px
+            + root.row-tally.songs * CoverRows.song + root.row-tally.short-songs * 48px + root.row-tally.dense-songs * 32px
             + root.row-tally.mixed * 34px * mix-level
             + root.row-tally.asides * root.aside-room
             + root.row-tally.cards * 236px
@@ -15598,7 +15620,7 @@ export component AppWindow inherits Window {
     pure function row-height(kind: int, style: int, mix: string) -> length {
         return kind == 0 ? 56px
             // The list's own songs are a line each in the Compact view.
-            : kind == 1 ? (root.list-dense && (style == 1 || style == 2) ? 32px : style == 1 ? 48px : 56px)
+            : kind == 1 ? (root.list-dense && (style == 1 || style == 2) ? 32px : style == 1 ? 48px : CoverRows.song)
                 + (style == 2 && mix != "" ? 34px * mix-level : 0px)
             : kind == 2 ? 236px
             // More to load: a line of cards' bones under a grid of cards.
@@ -16017,7 +16039,7 @@ export component AppWindow inherits Window {
                         collapsed: root.menu-folded;
                     }
                     pinned-view := Scroller {
-                        content-height: root.pinned-at.length * 64px - 4px;
+                        content-height: root.pinned-at.length * SideMenu.step - (SideMenu.step - SideMenu.pin);
                         content-y <=> pin-drag.scroll;
                         init => {
                             pin-drag.view = self.height;
@@ -16032,12 +16054,12 @@ export component AppWindow inherits Window {
                             visible: kind.depth > 0 && self.opacity > 0;
                             // Folded, past the covers' left edge.
                             x: root.menu-folded ? 0px : Edge.row + 4px;
-                            y: kind.slot * 64px - 4px;
+                            y: kind.slot * SideMenu.step - (SideMenu.step - SideMenu.pin);
                             animate y { duration: root.pins-folding ? 260ms : 0ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
                             opacity: kind.shown ? 1 : 0;
                             animate opacity { duration: root.pins-folding ? 180ms : 0ms; }
                             width: 2px;
-                            height: 64px;
+                            height: SideMenu.step;
                             background: Theme.line;
                         }
                         // Under the pins, the one whose page is open is lit. In
@@ -16047,15 +16069,15 @@ export component AppWindow inherits Window {
                             property <int> slot: root.pinned-kinds[i].slot;
                             lit: root.nav < 0 && entry.key != "" && entry.key == Now.page && self.slot != pin-drag.from;
                             visible: self.lit;
-                            x: root.menu-folded ? SideMenu.snug : 0;
-                            y: self.slot * 64px;
+                            x: 0;
+                            y: self.slot * SideMenu.step;
                             animate y { duration: root.pins-folding ? 260ms : 0ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
-                            width: pinned-view.width - 2 * self.x;
+                            width: pinned-view.width;
                             height: SideMenu.pin;
                         }
                         for entry[i] in root.pinned: PinnedItem {
                             kind: root.pinned-kinds[i];
-                            y: self.kind.slot * 64px;
+                            y: self.kind.slot * SideMenu.step;
                             animate y { duration: root.pins-folding ? 260ms : 0ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
                             // A pin in a closed folder fades as it tucks
                             // under it, and takes no clicks there.
@@ -16063,9 +16085,8 @@ export component AppWindow inherits Window {
                             opacity: !self.kind.shown ? 0 : SongDrag.on && SongDrag.pins-known && !self.kind.takes && !self.kind.folder ? 0.35 : 1;
                             animate opacity { duration: root.pins-folding || self.kind.shown ? 180ms : 0ms; }
                             visible: self.opacity > 0;
-                            x: root.menu-folded ? SideMenu.snug : 0;
-                            animate x { duration: 240ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
-                            width: pinned-view.width - 2 * self.x;
+                            x: 0;
+                            width: pinned-view.width;
                             item: entry;
                             collapsed: root.menu-folded;
                             lifted: self.kind.shown && self.kind.slot == pin-drag.from;
@@ -16073,7 +16094,7 @@ export component AppWindow inherits Window {
                             begin => { pin-drag.begin(); }
                             drag(offset, pressed-at) => {
                                 if self.kind.shown {
-                                    pin-drag.grab(self.kind.slot, self.kind.slot * 64px, offset, pressed-at);
+                                    pin-drag.grab(self.kind.slot, self.kind.slot * SideMenu.step, offset, pressed-at);
                                 }
                             }
                             drop => { pin-drag.drop(); }
@@ -19160,7 +19181,8 @@ export component AppWindow inherits Window {
                     if root.tonearm-email != "": Section {
                         title: "Devices";
                         for device[i] in root.tonearm-devices: device-row := ArtRow {
-                            art-x: 0px;
+                            height: 60px; // uneven: no box
+                            art-x: 0px; // uneven: no box
                             plain: true;
                             links: false;
                             background: transparent;
@@ -20102,7 +20124,7 @@ export component AppWindow inherits Window {
                 VerticalLayout {
                 spacing: 16px;
                 if root.has-track && (root.up-next.length > 1 || root.up-next-loading): Rectangle {
-                    height: 112px;
+                    height: 52px + CoverRows.height;
                     border-radius: Theme.radius;
                     background: #ffffff0d;
                     CardHeader {
@@ -20159,7 +20181,7 @@ export component AppWindow inherits Window {
                             property <bool> shown: !credit.person || i < 3 || root.credits-open;
                             property <bool> text-row: !credit.person && !credit.foot;
                             height: !self.shown ? 0px
-                                : credit.person ? 60px
+                                : credit.person ? CoverRows.height
                                 : credit.foot ? 28px
                                 : max(22px, credit-names.y + credit-names.height) + 6px;
                             visible: self.shown;
@@ -20541,22 +20563,22 @@ export component AppWindow inherits Window {
             }
             ScrollThumb {
                 x: parent.width - self.width;
-                y: 100px;
-                height: parent.height - 108px;
+                y: next-list.y;
+                height: next-list.height;
                 content-y <=> next-list.content-y;
                 content-height: next-list.content-height;
                 view-height: next-list.visible-height;
             }
             next-list := ListView {
                 x: Edge.panel;
-                y: 100px;
+                y: 40px + CoverRows.height;
                 width: parent.width - Edge.panel - Edge.thumb;
-                height: parent.height - 108px;
+                height: parent.height - self.y - 8px;
                 vertical-scrollbar-policy: always-off;
                 // A heading takes a row's room, so a held song steps past it
                 // as it steps past a song.
                 for entry[index] in root.up-next: Rectangle {
-                    height: 60px;
+                    height: CoverRows.height;
                     if root.up-next-at[index] == -1: Heading {
                         x: Edge.row;
                         y: parent.height - self.height - 4px;
@@ -20966,9 +20988,9 @@ export component AppWindow inherits Window {
                                 spacing: 0px;
                                 PartyViewLabel { text: "Invite friends"; }
                                 for friend in root.friends-rows: ArtRow {
-                                    height: 52px;
+                                    height: 52px; // uneven: no box
                                     small: true;
-                                    art-x: 0px;
+                                    art-x: 0px; // uneven: no box
                                     end: friend.beside ? 0px : view-invite.width + 8px;
                                     links: false;
                                     background: transparent;
@@ -21012,9 +21034,9 @@ export component AppWindow inherits Window {
                                     vertical-alignment: center;
                                 }
                                 for member[index] in root.party-members: member-row := ArtRow {
-                                    height: 56px;
+                                    height: 56px; // uneven: no box
                                     small: true;
-                                    art-x: 0px;
+                                    art-x: 0px; // uneven: no box
                                     end: 90px;
                                     links: false;
                                     background: member-drag.from == index ? Lift.held : transparent;
@@ -21533,7 +21555,7 @@ export component AppWindow inherits Window {
                     }
                     // The one playing is in the card, so it takes no room here.
                     for device[i] in root.cast-devices: CastLine {
-                        height: i == root.cast-active ? 0px : 46px;
+                        height: i == root.cast-active ? 0px : 46px; // uneven: an icon, not a cover
                         visible: i != root.cast-active;
                         title: device.name;
                         subtitle: device.kind == 2 ? "Speaker group" : device.model;
@@ -25677,8 +25699,8 @@ export component AppWindow inherits Window {
             }
             for person in root.people-list: ArtRow {
                 art-size: 52px;
-                art-x: Edge.box;
-                height: 70px;
+                art-x: Edge.box; // uneven: no box
+                height: 70px; // uneven: no box
                 links: false;
                 background: transparent;
                 item: { title: person.name, subtitle: person.note, art: person.face, has-art: true, round: true };
@@ -25742,8 +25764,8 @@ export component AppWindow inherits Window {
             }
         }
         if !root.collab-loading: Scroller {
-            height: min(root.collab-members.length * 60px, 300px);
-            content-height: root.collab-members.length * 60px;
+            height: min(root.collab-members.length, 5) * CoverRows.overlay;
+            content-height: root.collab-members.length * CoverRows.overlay;
             VerticalLayout {
                 for member[i] in root.collab-members: CollabMemberRow {
                     member: member;
@@ -26520,7 +26542,7 @@ export component AppWindow inherits Window {
     // Quick access: a pin can also go into a folder; a folder never goes
     // into another.
     pin-drag := DragList {
-        step: 64px;
+        step: SideMenu.step;
         label: self.from >= 0 && self.from < root.pinned-at.length ? root.pinned[root.pinned-at[self.from]].title : "";
         count: root.pinned-at.length;
         takes(i) => {

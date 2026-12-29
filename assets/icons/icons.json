@@ -43,7 +43,7 @@
     "nav": {
       "windows": 26,
       "android": 26,
-      "use": "navigation: the phone's tab bar and a page's actions there, the top bar's and the side menu on Windows, search, like beside Now playing's title on Windows; ink 21"
+      "use": "navigation: the phone's tab bar and a page's actions there, the top bar's and the side menu on Windows, search, like beside Now playing's title and an artist's links on Windows; ink 21"
     },
     "page": {
       "windows": 35,

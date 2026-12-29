@@ -10,6 +10,7 @@ fn main() {
     check_scrollers("../../ui/app.slint");
     check_song_columns("../../ui/app.slint");
     check_bones("../../ui/app.slint");
+    check_cover_rows("../../ui/app.slint");
     let config = slint_build::CompilerConfiguration::new().with_style("fluent-dark".into());
     slint_build::compile_with_config("../../ui/app.slint", config).expect("slint build failed");
 }
@@ -112,6 +113,48 @@ fn check_bones(path: &str) {
         .collect();
     if !wrong.is_empty() {
         panic!("what is loading is drawn by its own component, given `bones` (Words, Blank, src/bones.rs):\n{}", wrong.join("\n"));
+    }
+}
+
+/// Stops the build when a row with a cover sets its own height or place for
+/// the cover: the shared row takes both from one `gap`, so the room round
+/// the cover is the same before, above and under it. A row whose box isn't
+/// round its cover says why on the line (`// uneven: no box`). A list page's
+/// song, which isn't an ArtRow, must take both from the same globals.
+fn check_cover_rows(path: &str) {
+    let text = std::fs::read_to_string(path).expect("ui/app.slint");
+    let lines: Vec<&str> = text.lines().collect();
+    let kinds: Vec<&str> = lines
+        .iter()
+        .filter_map(|l| l.strip_prefix("export ").unwrap_or(l).strip_prefix("component ")?.strip_suffix(" inherits ArtRow {"))
+        .chain(["ArtRow"])
+        .collect();
+    assert!(kinds.len() > 1, "the cover row check found no ArtRow: was it renamed?");
+    let mut wrong = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        let Some(opens) = line.trim_end().strip_suffix(" {") else { continue };
+        if line.starts_with("component ArtRow ") || !kinds.contains(&opens.rsplit(' ').next().unwrap_or("")) {
+            continue;
+        }
+        let mut depth = 1i32;
+        for (j, l) in lines.iter().enumerate().skip(i + 1) {
+            let t = l.trim_start();
+            if depth == 1 && (t.starts_with("height:") || t.starts_with("art-x:")) && !t.contains("// uneven: ") {
+                wrong.push(format!("  ui/app.slint:{}: {t}", j + 1));
+            }
+            depth += l.matches('{').count() as i32 - l.matches('}').count() as i32;
+            if depth <= 0 {
+                break;
+            }
+        }
+    }
+    let song: Vec<&str> = lines.iter().skip_while(|l| !l.starts_with("component SongRow ")).skip(1).take_while(|l| **l != "}").copied().collect();
+    let has = |start: &str, holds: &str| song.iter().any(|l| l.trim_start().starts_with(start) && l.contains(holds));
+    if !has("property <length> base:", "CoverRows.song") || !has("padding-left:", "Edge.row") {
+        wrong.push("  SongRow: its height is CoverRows.song and its padding-left Edge.row".into());
+    }
+    if !wrong.is_empty() {
+        panic!("uneven room round a row's cover; set the row's `gap`, or say why on the line (`// uneven: `):\n{}", wrong.join("\n"));
     }
 }
 
