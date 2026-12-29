@@ -15,6 +15,7 @@
 
 use crate::innertube::model::{Header, Item, Kind, Layout, Page, PageKind, Shelf};
 use crate::innertube::Client;
+use crate::youtube_songs::{aside, wait, EXTRAS};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -326,9 +327,12 @@ pub fn page(client: &Client, browse_id: &str) -> Result<Page, String> {
     let v = get(LOOKUP, &[("id", id), ("country", COUNTRY)]).ok_or("Apple's catalogue didn't answer")?;
     let first = results(&v).first().ok_or("That release isn't listed any more")?;
     let Some(u) = release(first, now_ms()) else {
-        // Out now. YouTube Music's own album, when it has it, is on the
-        // artist's page; until then, Apple's list with what plays found.
+        // Out now: YouTube Music's own album once it has it; until then,
+        // Apple's list with what plays found.
         let u = collection(first).ok_or("That release isn't listed any more")?;
+        if let Some(own) = named_album(browse_id, &u.title, &u.artist) {
+            return Ok(own);
+        }
         return Ok(built(client, &u, artist_page, false));
     };
     let page = built(client, &u, artist_page, true);
@@ -354,8 +358,11 @@ fn built(client: &Client, u: &Upcoming, artist_page: &str, upcoming: bool) -> Pa
         .zip(matched)
         .map(|(t, found)| match found {
             Some(mut item) => {
-                // Apple's name for it, as the rest of the list.
+                // Apple's name for it, as the rest of the list, and no
+                // album in its line, as on any album's page.
                 item.title = t.title.clone();
+                let album = item.album.as_ref().map(|a| a.0.clone()).unwrap_or_else(|| u.title.clone());
+                item.subtitle = item.subtitle.split(" • ").filter(|p| *p != album).collect::<Vec<_>>().join(" • ");
                 item
             }
             None => Item {
@@ -414,11 +421,95 @@ pub fn note_album(id: &str, name: &str, artist: &str, artist_page: Option<&str>)
     noted.entry(id.to_string()).or_insert_with(|| (name.to_string(), artist.to_string(), artist_page.map(str::to_string)));
 }
 
-/// An album YouTube Music gives an empty page for, built from Apple's list
-/// as an upcoming one's: the cover, the songs, and those found playable.
-/// None when it was never seen in an up-next list or Apple hasn't it.
+/// `ask` again a moment later when it fails: YouTube Music turns some
+/// requests away when many come at once.
+fn patient<T>(ask: impl Fn() -> Result<T, String>) -> Result<T, String> {
+    let mut answer = ask();
+    for wait in [400, 1500] {
+        if answer.is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(wait));
+        answer = ask();
+    }
+    answer
+}
+
+/// Whether a search's album is `artist`'s `name`.
+fn is_album(item: &Item, name: &str, artist: &str) -> bool {
+    let key = fold(artist);
+    item.browse_id.as_deref().is_some_and(|b| b.starts_with("MPREb"))
+        && fold(&item.title) == fold(name)
+        && !key.is_empty()
+        && item.subtitle.split(" • ").any(|part| fold(part).contains(&key))
+}
+
+/// An album's page as everyone gets it, signed out, when it has its songs.
+fn public_album(id: &str) -> Option<Page> {
+    let page = patient(|| Client::public().browse(id, None)).ok()?;
+    (page.header.is_some() && !crate::menu::songs_of(&page).is_empty()).then_some(page)
+}
+
+/// The page of `artist`'s album `name` with its songs on it, other than
+/// `id`: YouTube Music can list an album twice, one of them empty.
+fn named_album(id: &str, name: &str, artist: &str) -> Option<Page> {
+    let found = patient(|| Client::public().search_in(&format!("{name} {artist}"), 3)).ok()?;
+    found
+        .shelves
+        .iter()
+        .flat_map(|s| &s.items)
+        .filter(|i| i.browse_id.as_deref() != Some(id) && is_album(i, name, artist))
+        .take(3)
+        .find_map(|i| public_album(i.browse_id.as_deref()?))
+}
+
+/// Puts the releases on `everyones` copy of a page that `page`, the
+/// account's, leaves out where they are there: YouTube Music hides some
+/// from accounts, on an artist's page and its Show all.
+fn add_hidden(page: &mut Page, everyones: Page) {
+    let release = |i: &Item| i.browse_id.as_deref().is_some_and(|b| b.starts_with("MPREb"));
+    let key = |i: &Item| (fold(&i.title), fold(&i.subtitle));
+    let mut listed: Vec<_> = page.shelves.iter().flat_map(|s| &s.items).filter(|i| release(i)).map(|i| (i.browse_id.clone(), key(i))).collect();
+    for (place, theirs) in everyones.shelves.into_iter().enumerate() {
+        if theirs.items.is_empty() || !theirs.items.iter().all(release) {
+            continue;
+        }
+        let at = page.shelves.iter().position(|s| s.title == theirs.title);
+        let mut hidden = Vec::new();
+        for (n, item) in theirs.items.iter().enumerate() {
+            if !listed.iter().any(|(id, k)| *id == item.browse_id || *k == key(item)) {
+                listed.push((item.browse_id.clone(), key(item)));
+                hidden.push((n, item.clone()));
+            }
+        }
+        match at {
+            Some(at) => {
+                let mine = &mut page.shelves[at].items;
+                for (n, item) in hidden {
+                    mine.insert(n.min(mine.len()), item);
+                }
+            }
+            None if !hidden.is_empty() => {
+                let items = hidden.into_iter().map(|(_, item)| item).collect();
+                page.shelves.insert(place.min(page.shelves.len()), Shelf { items, ..theirs });
+            }
+            None => {}
+        }
+    }
+}
+
+/// An album YouTube Music gives an empty page for: the page everyone else
+/// gets, as it hides some albums from accounts, its other copy of it, or one
+/// built from Apple's list as an upcoming one's: the cover, the songs, and
+/// those found playable. None when nobody has it.
 fn stand_in(client: &Client, id: &str) -> Option<Page> {
+    if let Some(page) = public_album(id) {
+        return Some(page);
+    }
     let (name, artist, artist_page) = noted().lock().unwrap().get(id).cloned()?;
+    if let Some(own) = named_album(id, &name, &artist) {
+        return Some(own);
+    }
     let key = fold(&artist);
     // By the artist's own list, newest first: Apple's search is days
     // behind on new releases.
@@ -426,37 +517,64 @@ fn stand_in(client: &Client, id: &str) -> Option<Page> {
     let found = results(&artists).iter().find(|a| a["artistName"].as_str().is_some_and(|n| fold(n) == key))?;
     let artist_id = found["artistId"].as_u64()?.to_string();
     let found = get(LOOKUP, &[("id", &artist_id), ("entity", "album"), ("sort", "recent"), ("limit", "50"), ("country", COUNTRY)])?;
-    // The edition with the most songs, when there are several (a deluxe).
-    let u = results(&found)
+    // The edition with the most songs, when there are several (a deluxe),
+    // and not the clean one, whose titles are starred out.
+    let (u, _) = results(&found)
         .iter()
-        .filter_map(collection)
-        .filter(|u| fold(&u.title) == fold(&name) && fold(&u.artist).contains(&key))
-        .max_by_key(|u| u.songs)?;
+        .filter_map(|v| Some((collection(v)?, v["collectionExplicitness"] != "cleaned")))
+        .filter(|(u, _)| fold(&u.title) == fold(&name) && fold(&u.artist).contains(&key))
+        .max_by_key(|(u, whole)| (u.songs, *whole))?;
     Some(built(client, &u, artist_page.as_deref().unwrap_or(""), u.release_ms > now_ms()))
 }
 
-/// The YouTube Music song for each song out already, found at once.
+/// Songs found for these pages, by artist and title, so opening one again
+/// looks only for what is still missing.
+fn found_songs() -> &'static Mutex<HashMap<String, Item>> {
+    static FOUND: OnceLock<Mutex<HashMap<String, Item>>> = OnceLock::new();
+    FOUND.get_or_init(Default::default)
+}
+
+/// The YouTube Music song for each song out already, a few at a time: a
+/// whole album asked for at once has some of its searches turned away.
 fn match_out(client: &Client, u: &Upcoming, songs: &[Track]) -> Vec<Option<Item>> {
+    const AT_ONCE: usize = 4;
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let found: Mutex<Vec<Option<Item>>> = Mutex::new(vec![None; songs.len()]);
     std::thread::scope(|scope| {
-        let found: Vec<_> = songs
-            .iter()
-            .map(|t| {
-                t.out.then(|| {
-                    scope.spawn(move || {
-                        client.find_song(&t.title, &u.artist, t.seconds).ok().flatten().or_else(|| {
-                            // Out today: YouTube's own search has it first.
-                            let query = format!("{} {}", t.title, u.artist);
-                            crate::youtube_songs::search(client, &query).ok()?.into_iter().find(|i| {
-                                crate::youtube_songs::names(&t.title, i)
-                                    && (i.duration_secs() - t.seconds).abs() <= 5.0
-                            })
-                        })
-                    })
-                })
-            })
-            .collect();
-        found.into_iter().map(|h| h.and_then(|h| h.join().ok().flatten())).collect()
-    })
+        for _ in 0..AT_ONCE {
+            scope.spawn(|| {
+                while let Some((n, t)) = {
+                    let n = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    songs.get(n).map(|t| (n, t))
+                } {
+                    let song = if t.out { match_one(client, u, t) } else { None };
+                    found.lock().unwrap()[n] = song;
+                }
+            });
+        }
+    });
+    found.into_inner().unwrap()
+}
+
+fn match_one(client: &Client, u: &Upcoming, t: &Track) -> Option<Item> {
+    let key = format!("{}|{}|{}", fold(&u.artist), t.title.to_lowercase(), t.seconds.round());
+    if let Some(song) = found_songs().lock().unwrap().get(&key) {
+        return Some(song.clone());
+    }
+    let song = patient(|| client.find_song(&t.title, &u.artist, t.seconds)).ok().flatten().or_else(|| {
+        // Out today: YouTube's own search has it first.
+        let query = format!("{} {}", t.title, u.artist);
+        patient(|| crate::youtube_songs::search(client, &query))
+            .ok()?
+            .into_iter()
+            .find(|i| crate::youtube_songs::names(&t.title, i) && (i.duration_secs() - t.seconds).abs() <= 5.0)
+    })?;
+    let mut found = found_songs().lock().unwrap();
+    if found.len() > 2000 {
+        found.clear();
+    }
+    found.insert(key, song.clone());
+    Some(song)
 }
 
 /// What `browse` says of a playlist deleted or private.
@@ -469,7 +587,15 @@ pub fn browse(client: &Client, id: &str, params: Option<&str>) -> Result<Page, S
     if id.starts_with(PREFIX) {
         return page(client, id);
     }
+    // An artist's page and all their albums, as everyone gets them too.
+    let everyones = (client.signed_in() && (id.starts_with("UC") || id.starts_with("MPAD"))).then(|| {
+        let (id, params) = (id.to_string(), params.map(str::to_string));
+        aside(move || Client::public().browse(&id, params.as_deref()).ok())
+    });
     let mut page = client.browse(id, params)?;
+    if let Some(everyones) = everyones.and_then(|e| wait(&e, Instant::now() + EXTRAS).flatten()) {
+        add_hidden(&mut page, everyones);
+    }
     // A playlist made a moment ago comes back as nothing at all for a few
     // seconds (issue #11): asked again until it has its header.
     if id.starts_with("VL") {
@@ -511,6 +637,56 @@ mod tests {
             page.shelves.iter().for_each(|s| println!("{} {} {}", s.title, s.carousel, s.items.len()));
         }
         assert_eq!(answer.err().as_deref(), Some(GONE));
+    }
+
+    /// An empty copy of an album opens as the one with the songs, and the
+    /// list built from Apple's finds every song. Run by hand: it goes to
+    /// YouTube Music and Apple.
+    #[test]
+    #[ignore]
+    fn an_empty_album_opens_whole() {
+        let client = Client::new();
+        note_album("MPREb_empty", "Hurry Up Tomorrow", "The Weeknd", None);
+        let page = stand_in(&client, "MPREb_empty").unwrap();
+        assert_eq!(crate::menu::songs_of(&page).iter().filter(|i| i.video_id.is_some()).count(), 22);
+        // Hidden from accounts, and whole for everyone else.
+        assert!(stand_in(&client, "MPREb_YWjvGjCFaW6").is_some());
+        let songs = tracks("1793654348");
+        let v = get(LOOKUP, &[("id", "1793654348"), ("country", COUNTRY)]).unwrap();
+        let page = built(&client, &collection(&results(&v)[0]).unwrap(), "", false);
+        page.shelves[0].items.iter().for_each(|i| println!("{} | {} | {:?}", i.title, i.subtitle, i.video_id));
+        // All but the one Apple stars out: "I Can't F*****g Sing".
+        assert!(page.shelves[0].items.iter().filter(|i| i.video_id.is_some()).count() + 1 >= songs.len());
+    }
+
+    #[test]
+    fn hidden_albums_come_back_in_their_place() {
+        let shelf = |title: &str, names: &[&str]| Shelf {
+            title: title.into(),
+            items: names.iter().map(|n| Item { title: n.to_string(), browse_id: Some(format!("MPREb_{n}")), ..Item::default() }).collect(),
+            ..Shelf::default()
+        };
+        let mut mine = Page { shelves: vec![shelf("Albums", &["b", "c"]), shelf("Videos", &[])], ..Page::default() };
+        add_hidden(&mut mine, Page { shelves: vec![shelf("Albums", &["a", "b", "c", "d"]), shelf("Singles", &["e", "a"])], ..Page::default() });
+        let names: Vec<(String, String)> =
+            mine.shelves.iter().map(|s| (s.title.clone(), s.items.iter().map(|i| i.title.as_str()).collect())).collect();
+        let want = [("Albums", "abcd"), ("Singles", "e"), ("Videos", "")].map(|(a, b)| (a.to_string(), b.to_string()));
+        assert_eq!(names, want);
+    }
+
+    #[test]
+    fn an_album_is_the_artists_own() {
+        let item = |title: &str, subtitle: &str, id: &str| Item {
+            title: title.into(),
+            subtitle: subtitle.into(),
+            browse_id: Some(id.into()),
+            ..Item::default()
+        };
+        let is = |i: Item| is_album(&i, "Hurry Up Tomorrow", "The Weeknd");
+        assert!(is(item("Hurry Up Tomorrow", "Album • The Weeknd • 2025", "MPREb_a")));
+        assert!(!is(item("Hurry Up Tomorrow", "EP • Jinko • 2025", "MPREb_b")));
+        assert!(!is(item("After Hours", "Album • The Weeknd • 2020", "MPREb_c")));
+        assert!(!is(item("Hurry Up Tomorrow", "The Weeknd", "UCa")));
     }
 
     fn album(name: &str, date: &str) -> Value {

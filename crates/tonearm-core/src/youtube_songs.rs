@@ -355,6 +355,18 @@ pub fn songs(client: &Client, query: &str) -> Result<Vec<Item>, String> {
 /// All and Songs. The searches run at once. Once YouTube Music's results are
 /// here the rest has `EXTRAS` to add to them, and is done without when late.
 pub fn search_in(client: &Client, query: &str, tab: usize) -> Result<Page, String> {
+    if tab == 3 && client.signed_in() && !public_refused() {
+        // YouTube Music hides some albums from accounts (`upcoming::browse`).
+        let public = {
+            let query = query.to_string();
+            aside(move || public_search(&query, tab))
+        };
+        let own = client.search_in(query, tab)?;
+        return Ok(match wait(&public, Instant::now() + EXTRAS).flatten() {
+            Some(public) => with_own(public, own),
+            None => own,
+        });
+    }
     if tab > 1 {
         return client.search_in(query, tab);
     }
@@ -434,10 +446,10 @@ pub fn search_in(client: &Client, query: &str, tab: usize) -> Result<Page, Strin
 }
 
 /// How long what only adds to a search's results may keep them waiting.
-const EXTRAS: Duration = Duration::from_millis(1200);
+pub(crate) const EXTRAS: Duration = Duration::from_millis(1200);
 
 /// Does `work` on a thread of its own, which nobody has to wait for.
-fn aside<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Receiver<T> {
+pub(crate) fn aside<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Receiver<T> {
     let (done, answer) = channel();
     std::thread::spawn(move || {
         let _ = done.send(work());
@@ -446,7 +458,7 @@ fn aside<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Receiv
 }
 
 /// Its answer, when it is there by `by`.
-fn wait<T>(answer: &Receiver<T>, by: Instant) -> Option<T> {
+pub(crate) fn wait<T>(answer: &Receiver<T>, by: Instant) -> Option<T> {
     answer.recv_timeout(by.saturating_duration_since(Instant::now())).ok()
 }
 
