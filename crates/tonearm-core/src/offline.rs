@@ -250,8 +250,10 @@ pub fn progress(video_id: &str) -> f32 {
     state().progress.get(video_id).copied().unwrap_or(0.0)
 }
 
+/// Whether a song is downloading or waits to. One only fetched ahead of its
+/// turn in the queue isn't: nobody asked to keep it.
 pub fn is_downloading(video_id: &str) -> bool {
-    waiting::is_queued(video_id) || state().busy.contains(video_id)
+    waiting::is_queued(video_id)
 }
 
 /// Whether a song's audio is on its way here: downloading, fetched ahead,
@@ -1063,6 +1065,13 @@ pub fn choice_mb(choice: i32) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_song_fetched_ahead_is_no_download() {
+        state().busy.insert("fetchedahed".into());
+        assert!(coming_in("fetchedahed") && !is_downloading("fetchedahed"));
+        state().busy.remove("fetchedahed");
+    }
 
     #[test]
     fn only_plain_ids_reach_the_disk() {
