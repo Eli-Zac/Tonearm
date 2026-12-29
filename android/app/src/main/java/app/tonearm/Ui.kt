@@ -1977,10 +1977,11 @@ private fun LikedByRow(header: Header, page: String, actions: Actions) {
         withContext(Dispatchers.IO) { actions.likedCount(page) }?.let { count = it }
     }
     if (count == 0u) return
+    val open = { actions.open(page, null, "Liked songs") }
     Row(
         Modifier.fillMaxWidth()
-            .clickable { actions.open(page, null, "Liked songs") }
-            .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp),
+            .clickable(onClick = open)
+            .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box {
@@ -1995,7 +1996,8 @@ private fun LikedByRow(header: Header, page: String, actions: Actions) {
             Title("Liked songs")
             Dim("${if (count == 1u) "1 song" else "$count songs"} • ${header.title}")
         }
-        Icon(Icons.right, role = IconRole.Small, tone = IconTone.Idle)
+        // The headings' own arrow, in line with the one right under it.
+        ShowAllArrow(open)
     }
 }
 
