@@ -451,6 +451,54 @@ export component CollabMemberRow inherits ArtRow {
     }
 }
 
+// A numbered row's place, after a chart's mark: up green, down red, level a
+// grey dot.
+export component Rank inherits Rectangle {
+    in property <int> number;
+    in property <int> trend;
+    // In a list with marks: room for one.
+    in property <bool> marked;
+    in property <bool> bones;
+    // Something else is in its place, as the play sign.
+    in property <bool> blank;
+    in property <color> tone: Theme.dim;
+    width: root.marked ? 46px : 28px;
+    if root.trend != 0 && !root.blank: Rectangle {
+        opacity: words.shown;
+        x: 2px;
+        width: 12px;
+        if root.trend == 1: Path {
+            width: 12px; // centred
+            height: 8px; // centred
+            commands: "M 6 0 L 12 8 L 0 8 Z";
+            fill: #3ec46d;
+        }
+        if root.trend == 2: Path {
+            width: 12px; // centred
+            height: 8px; // centred
+            commands: "M 0 0 L 12 0 L 6 8 Z";
+            fill: #ff4f5e;
+        }
+        if root.trend == 3: Rectangle {
+            width: 5px; // centred
+            height: 5px; // centred
+            border-radius: 2.5px;
+            background: Theme.faint;
+        }
+    }
+    words := Words {
+        bones: root.bones;
+        across: 16px;
+        x: root.marked ? 14px : 0px;
+        width: parent.width - self.x;
+        text: root.blank ? "" : root.number;
+        tone: root.tone;
+        font-size: 16px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
 // Add to playlist and the menu, at the end of a song's row while the mouse
 // is on it. Always there, only clear: made as the mouse came, a button would
 // take it from the row, vanish and come back.
@@ -622,40 +670,13 @@ export component SongRow inherits SongSource {
         spacing: ListColumns.gap;
         if root.number > 0: Rectangle {
             width: root.num-w;
-            // A chart's mark: up green, down red, level a grey dot.
-            if item.trend != 0 && !(root.hovered || root.is-now || root.face == 1): Rectangle {
-                opacity: number-words.shown;
-                x: 2px;
-                width: 12px;
-                if item.trend == 1: Path {
-                    width: 12px; // centred
-                    height: 8px; // centred
-                    commands: "M 6 0 L 12 8 L 0 8 Z";
-                    fill: #3ec46d;
-                }
-                if item.trend == 2: Path {
-                    width: 12px; // centred
-                    height: 8px; // centred
-                    commands: "M 0 0 L 12 0 L 6 8 Z";
-                    fill: #ff4f5e;
-                }
-                if item.trend == 3: Rectangle {
-                    width: 5px; // centred
-                    height: 5px; // centred
-                    border-radius: 2.5px;
-                    background: Theme.faint;
-                }
-            }
-            number-words := Words {
+            rank := Rank {
+                number: root.number;
+                trend: item.trend;
+                marked: root.wide-number;
                 bones: root.item.bones;
-                across: 16px;
-                x: root.wide-number ? 14px : 0px;
-                width: parent.width - self.x;
-                text: root.hovered || root.is-now || root.face == 1 ? "" : root.number;
+                blank: root.hovered || root.is-now || root.face == 1;
                 tone: root.current ? Theme.accent : Theme.dim;
-                font-size: 16px;
-                horizontal-alignment: center;
-                vertical-alignment: center;
             }
             if root.hovered || root.is-now || root.face == 1: PlayFace {
                 x: (parent.width - self.width) / 2;

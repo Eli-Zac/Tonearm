@@ -104,11 +104,13 @@ export component Pulse {
 // sight: animation-tick() would redraw the window as fast as it can.
 export component DriftClock {
     in property <bool> running;
+    // How fast it goes, 1 a second a second.
+    in property <float> pace: 1;
     out property <float> secs;
     Timer {
         interval: 33ms;
         running: root.running && Now.seen;
-        triggered => { root.secs += 0.033; }
+        triggered => { root.secs += 0.033 * root.pace; }
     }
 }
 

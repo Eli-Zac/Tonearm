@@ -598,12 +598,10 @@ impl Tonearm {
         Ok(pages::page(&composed))
     }
 
-    /// Home's Tonearm Mixes row on its own, with today's mixes once made: Home
-    /// swaps it in where the card for the mixes being made was. Blocks on
-    /// the network the first time.
-    pub fn dj_shelf(&self) -> Option<pages::Shelf> {
-        let mixes = tonearm_core::dj::mixes(&self.client);
-        tonearm_core::dj::shelf(&mixes).map(|s| pages::shelf(&s))
+    /// Home's Tonearm Mixes on their own, once the ones being made are there.
+    /// Blocks.
+    pub fn dj_shelf(&self) -> pages::Shelf {
+        pages::shelf(&tonearm_core::dj::shelf(&tonearm_core::dj::made(&self.client)))
     }
 
     /// Explore: new releases, the region's top songs as a numbered list,
@@ -2538,68 +2536,38 @@ pub fn bass_hits(video_id: String) -> Vec<f32> {
     tonearm_core::library::analysis(&video_id).map_or_else(Vec::new, |a| a.bass_hits().into_iter().flat_map(|(t, s)| [t, s]).collect())
 }
 
-/// What Tonearm Mixes is up to while it makes today's mixes ("Beatmatching…"),
-/// changing every few seconds; None when it isn't making them. Home's
-/// Tonearm Mixes card reads it each second while it shows.
+/// How the making of today's Tonearm Mixes is going, under Tonearm DJ's name
+/// on Home; None when they aren't being made.
 #[uniffi::export]
-pub fn dj_making() -> Option<String> {
-    tonearm_core::dj::making()
+pub fn dj_doing() -> Option<String> {
+    tonearm_core::dj::doing()
 }
 
-/// How Tonearm Mixes' making of today's mixes is going: the part, 0 to 4
-/// (your music, radios, checking new artists, mixing, covers), and for a
-/// part that counts, how many are done of how many (of 0: not counted).
+/// How many mixes to keep room for while they are made.
+#[uniffi::export]
+pub fn dj_coming() -> u32 {
+    tonearm_core::dj::coming() as u32
+}
+
+/// In the mixes' place for someone who has none yet: a line and one under it.
+#[uniffi::export]
+pub fn dj_none_yet() -> Vec<String> {
+    let (title, line) = tonearm_core::dj::NONE_YET;
+    vec![title.into(), line.into()]
+}
+
+/// The record on Tonearm DJ's card, and the colours of its covers to light
+/// the card with, as `file:` links.
 #[derive(uniffi::Record)]
-pub struct DjProgress {
-    pub part: u8,
-    pub done: u32,
-    pub of: u32,
+pub struct DjRecord {
+    pub disc: String,
+    pub glow: String,
 }
 
 #[uniffi::export]
-pub fn dj_progress() -> Option<DjProgress> {
-    tonearm_core::dj::progress().map(|(part, done, of)| DjProgress { part, done, of })
-}
-
-/// Seconds until the next Tonearm Mixes, at midnight UTC.
-#[uniffi::export]
-pub fn dj_seconds_to_next() -> u64 {
-    tonearm_core::dj::seconds_to_next()
-}
-
-/// The making's last line and the strip's two, when too little listening
-/// made no mixes. Empty with mixes.
-#[uniffi::export]
-pub fn dj_none_made() -> Vec<String> {
-    let ((word, line), (strip, under)) = tonearm_core::dj::NONE_MADE;
-    if tonearm_core::dj::any_made() { Vec::new() } else { [word, line, strip, under].map(String::from).to_vec() }
-}
-
-/// When the next mixes come, by the local clock: "today at 10 am",
-/// "tomorrow".
-#[uniffi::export]
-pub fn dj_next_in_words() -> String {
-    tonearm_core::dj::next_in_words()
-}
-
-/// What Tonearm Mixes says it's doing in a part: a playful word and the
-/// plain line under it.
-#[derive(uniffi::Record)]
-pub struct DjLine {
-    pub word: String,
-    pub line: String,
-}
-
-#[uniffi::export]
-pub fn dj_lines(part: u8) -> Vec<DjLine> {
-    tonearm_core::dj::lines(part).iter().map(|(w, l)| DjLine { word: w.to_string(), line: l.to_string() }).collect()
-}
-
-/// Whether today's Tonearm Mixes aren't in yet: Home is fetched again
-/// once this turns false after making.
-#[uniffi::export]
-pub fn dj_is_new_day() -> bool {
-    tonearm_core::dj::is_new_day()
+pub fn dj_record() -> DjRecord {
+    let record = tonearm_core::dj::record();
+    DjRecord { disc: record.disc, glow: record.glow }
 }
 
 /// Whether a failure's words say the network could not be reached.

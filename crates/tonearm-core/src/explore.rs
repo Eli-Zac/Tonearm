@@ -1,7 +1,7 @@
 //! The Explore page: YouTube Music's own, with the region's top songs as a
 //! short numbered chart.
 
-use crate::innertube::model::{Item, Page, Shelf};
+use crate::innertube::model::{Item, Page, Shelf, Trend};
 use crate::innertube::Client;
 use crate::store;
 use std::sync::Mutex;
@@ -14,6 +14,12 @@ pub const CHART_ROWS: usize = 10;
 /// Whether `shelf` is Explore's top songs chart, listed with rank numbers.
 pub fn is_chart(shelf: &Shelf) -> bool {
     shelf.title == CHART_TITLE && !shelf.carousel
+}
+
+/// Whether its rows have their places: Explore's chart, or one of the Charts
+/// page's, marked up or down.
+pub fn is_ranked(shelf: &Shelf) -> bool {
+    is_chart(shelf) || shelf.items.iter().any(|i| i.trend != Trend::None)
 }
 
 /// The Explore page, with the top songs chart as a numbered list. Blocks.

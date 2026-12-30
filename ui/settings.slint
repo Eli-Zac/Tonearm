@@ -134,9 +134,9 @@ export component PartyListenChoice inherits Rectangle {
     }
 }
 
-// A setting's own card on a settings page, as Playback's rows: the same
-// corners and shade as a Section, with no header. `inset` 0 for a row that
-// pads itself (a ChoiceSetting).
+// A card of settings on a settings page: the same corners and shade as a
+// Section, with no header. A heading's settings share one, `inset` 0 and a
+// SettingsDivider between each, as they pad themselves.
 export component SettingCard inherits Rectangle {
     in property <length> inset: 20px;
     in property <length> gap: 10px;
@@ -252,17 +252,31 @@ export component SubpageRow inherits Rectangle {
     in property <color> brand;
     in property <string> title;
     in property <string> subtitle;
+    // One of the settings in a SettingCard, which is its box: with no icon,
+    // its title lines up with theirs.
+    in property <bool> grouped;
     callback clicked;
     max-width: 880px;
-    height: 68px;
+    // As tall as a ChoiceSetting in the same card.
+    height: root.grouped ? 79px : 68px;
     border-radius: Theme.radius;
-    background: (touch.has-hover && !Scroll.active) ? #ffffff14 : #ffffff0a;
+    background: root.grouped ? transparent : (touch.has-hover && !Scroll.active) ? #ffffff14 : #ffffff0a;
     animate background { duration: Fade.hover; }
+    // As a ChoiceSetting's in a card.
+    if root.grouped: Rectangle {
+        x: 4px;
+        y: 4px;
+        width: parent.width - 8px;
+        height: parent.height - 8px;
+        border-radius: 8px;
+        background: (touch.has-hover && !Scroll.active) ? #ffffff0a : transparent;
+        animate background { duration: Fade.hover; }
+    }
     HorizontalLayout {
-        padding-left: 16px;
-        padding-right: 16px;
+        padding-left: 20px;
+        padding-right: 20px;
         spacing: 14px;
-        VerticalLayout {
+        if !root.grouped: VerticalLayout {
             alignment: center;
             LogoTile {
                 brand: root.brand;
@@ -291,7 +305,7 @@ export component SubpageRow inherits Rectangle {
             }
         }
         Icon {
-            width: 20px;
+            width: 18px;
             text: Icons.right;
             tone: IconTone.idle;
             role: IconRole.small;

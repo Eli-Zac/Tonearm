@@ -11,13 +11,13 @@
 //! server keeps the first sent for a day, so every device shows the same.
 //! Signed out, a device makes its own. The day is the maker's local date.
 //! Making takes a while the first time (what is known of each artist is
-//! fetched), so it runs in the background, and Home shows the last mixes
-//! there were, with a card saying what Tonearm Mixes is up to (`making`).
+//! fetched), so it runs in the background, and Home's Tonearm DJ card says
+//! how it's going (`doing`).
 
 use crate::dj_cover::Look;
 use crate::dj_scenes::{self, Artist, Palette, Scene};
 use crate::history::{self, History};
-use crate::innertube::model::{Header, Item, Page, PageKind, Shelf};
+use crate::innertube::model::{Header, Item, Layout, Page, PageKind, Shelf};
 use crate::innertube::Client;
 use crate::library::{self, Feel};
 use crate::transition::Ready;
@@ -30,11 +30,7 @@ pub mod live;
 
 /// The browse id of a mix is this and its number, "01" to "05", or "radio".
 pub const PREFIX: &str = "tonearm:dj:";
-/// The card shown while today's mixes are being made.
-const MAKING_ID: &str = "tonearm:dj:making";
-/// The card's subtitle while today's mixes are being made.
-pub const MAKING_SUBTITLE: &str = "Making today's mixes";
-/// The Home shelf's title.
+/// What they are called together, and the Home shelf's title with none.
 pub const TITLE: &str = "Tonearm Mixes";
 /// Where the day's mixes are kept between starts.
 const FILE: &str = "dj";
@@ -377,40 +373,6 @@ enum Part {
     Covers,
 }
 
-/// What Tonearm Mixes says it's doing in each part, a playful word and the
-/// plain line under it, for anyone: no "scenes" or "crates".
-pub fn lines(part: u8) -> &'static [(&'static str, &'static str)] {
-    match part {
-        0 => &[
-            ("Burrowing…", "through what you've played"),
-            ("Perusing…", "your last few weeks of music"),
-            ("Spelunking…", "through your listening"),
-            ("Herding…", "your songs into groups"),
-            ("Wrangling…", "songs that go together"),
-        ],
-        1 => &[
-            ("Gallivanting…", "for new songs you'll like"),
-            ("Scampering…", "after songs you haven't heard"),
-            ("Moseying…", "for new music to add"),
-            ("Foraging…", "for hidden gems"),
-            ("Rummaging…", "through the record shop"),
-        ],
-        2 => &[
-            ("Vetting…", "the new songs' artists"),
-            ("Auditioning…", "new songs for your mixes"),
-            ("Sniffing out…", "which new songs fit"),
-            ("Double-checking…", "they suit your taste"),
-        ],
-        3 => &[
-            ("Cooking…", "up today's mixes"),
-            ("Harmonizing…", "songs that go well together"),
-            ("Marinating…", "the mixes so they flow"),
-            ("Shimmying…", "between songs"),
-        ],
-        _ => &[("Garnishing…", "your mixes with covers"), ("Frosting…", "the finishing touches"), ("Polishing…", "the covers")],
-    }
-}
-
 /// The making under way: the part it's on, when it began, and for a part
 /// that counts, how many are done of how many.
 #[derive(Clone, Copy)]
@@ -500,15 +462,14 @@ pub fn set_remote(making: Option<(u8, u32, u32)>) -> bool {
     was.is_none() && making.is_some()
 }
 
-/// What Tonearm Mixes is up to while it makes today's mixes, a line that
-/// changes every few seconds ("Cooking… up today's mixes"); None when it
-/// isn't making them.
-pub fn making() -> Option<String> {
-    let (part, ..) = progress()?;
-    let lines = lines(part);
-    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    let (word, line) = lines[(secs / 3) as usize % lines.len()];
-    Some(format!("{word} {line}"))
+/// How the making is going, under Tonearm DJ's name on Home; None when no
+/// mixes are being made.
+pub fn doing() -> Option<String> {
+    let (part, done, of) = progress()?;
+    Some(match part {
+        p if p == Part::Covers as u8 && of > 0 => format!("Making today's mixes, {done} of {of}"),
+        _ => "Making today's mixes".into(),
+    })
 }
 
 /// The songs played in the last `DAYS`, not videos or fan edits, each
@@ -1407,40 +1368,12 @@ fn today() -> String {
     chrono::Utc::now().format("%Y-%m-%d").to_string()
 }
 
-/// Seconds until the next mixes, at midnight UTC.
-pub fn seconds_to_next() -> u64 {
-    (next_midnight() - chrono::Utc::now()).num_seconds().max(0) as u64
-}
+/// In the mixes' place on Home for someone who has none yet.
+pub const NONE_YET: (&str, &str) = ("Your mixes come here", "Play more songs to get them");
 
-fn next_midnight() -> chrono::DateTime<chrono::Utc> {
-    let today = chrono::Utc::now().date_naive();
-    (today + chrono::Days::new(1)).and_hms_opt(0, 0, 0).unwrap_or_default().and_utc()
-}
-
-/// Whether there are mixes today. With too little listening to make any,
-/// Home's card says so instead of counting down to more.
-pub fn any_made() -> bool {
-    !current().is_empty()
-}
-
-/// The making's last line and, under it, the strip's two, with no mixes.
-pub const NONE_MADE: ((&str, &str), (&str, &str)) =
-    (("Not yet…", "play more songs to get your mixes"), ("Your mixes come here", "Play more songs to get them"));
-
-/// When the next mixes come, in words for the strip: "today at 10 am",
-/// "tomorrow" or "tomorrow at 10:30 am", by the local clock.
-pub fn next_in_words() -> String {
-    use chrono::{Local, Timelike};
-    let at = next_midnight().with_timezone(&Local);
-    let (h, m) = (at.hour(), at.minute());
-    let half = if h < 12 { "am" } else { "pm" };
-    let h12 = if h % 12 == 0 { 12 } else { h % 12 };
-    let time = match (h, m) {
-        (0, 0) => String::new(),
-        (_, 0) => format!(" at {h12} {half}"),
-        _ => format!(" at {h12}:{m:02} {half}"),
-    };
-    if at.date_naive() == Local::now().date_naive() { format!("today{time}") } else { format!("tomorrow{time}") }
+/// Home's shelf of the mixes, by the day they are for ("Wednesday's mixes").
+fn heading(day: &str) -> String {
+    chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d").map_or(TITLE.into(), |d| format!("{}'s mixes", d.format("%A")))
 }
 
 /// The mixes in use, and their day.
@@ -1553,7 +1486,7 @@ fn account_mixes(token: &str) -> Option<(String, Vec<Mix>)> {
 
 /// Today's mixes, with their covers drawn: kept for the day, or the
 /// account's for today. Otherwise starts making them in the background and
-/// gives the last mixes there were meanwhile; `making` says how it's going,
+/// gives the last mixes there were meanwhile; `progress` says how it's going,
 /// and `is_new_day` stays true until they're made. Blocks for a moment
 /// (the account is asked): run it off the UI thread.
 pub fn mixes(client: &Client) -> Vec<Mix> {
@@ -1562,7 +1495,7 @@ pub fn mixes(client: &Client) -> Vec<Mix> {
     mixes
 }
 
-/// For testing the card shown while they're made: the next `mixes` makes
+/// For testing what shows while they're made: the next `mixes` makes
 /// today's again, whatever is kept. Sent to the account, they replace its
 /// day's only if those are an older Tonearm's.
 pub fn remake() {
@@ -1831,9 +1764,6 @@ fn eyebrow_of(mix: &Mix) -> String {
 /// A mix's cover and artists today, for a card of it kept from another
 /// day: the cover with no photos, and no artists, when there is none.
 pub fn card(id: &str) -> (String, Option<String>) {
-    if id == MAKING_ID {
-        return (format!("{}radio.png", crate::dj_cover::STILL), None);
-    }
     if id == live::ID {
         return (crate::dj_cover::live(), Some(live::card().subtitle));
     }
@@ -1851,21 +1781,17 @@ fn skipped(pool: &Pool, songs: usize, artists: usize) {
     SKIPPED.lock().unwrap_or_else(|e| e.into_inner()).push(format!("-- no mix: {name}: {songs} songs, {artists} artists"));
 }
 
-/// The Home shelf of the day's mixes, always led by Tonearm Mixes' card:
-/// while today's are being made, saying what it's up to (subtitle
-/// [`MAKING_SUBTITLE`]), otherwise the strip counting down to the next.
-/// Then Tonearm DJ's, before the mixes.
-pub fn shelf(mixes: &[Mix]) -> Option<Shelf> {
-    let line = making();
-    let mut items: Vec<Item> = vec![Item {
-        kind: crate::innertube::model::Kind::Playlist,
-        subtitle: if line.is_some() { MAKING_SUBTITLE } else { "Next mixes" }.into(),
-        title: line.unwrap_or_default(),
-        thumb: format!("{}radio.png", crate::dj_cover::STILL),
-        browse_id: Some(MAKING_ID.into()),
-        ..Item::default()
-    }];
-    items.push(live::card());
+/// The Home shelf of the day's mixes, led by Tonearm DJ. While today's are
+/// being made it is alone, saying so, with room for `coming` of them.
+pub fn shelf(mixes: &[Mix]) -> Shelf {
+    let mut lead = live::card();
+    let making = doing();
+    let title = if making.is_none() && mixes.is_empty() && !any() { TITLE.into() } else { heading(&today()) };
+    let mixes = if making.is_some() { &[] } else { mixes };
+    if let Some(line) = making {
+        lead.subtitle = line;
+    }
+    let mut items = vec![lead];
     items.extend(mixes.iter().map(|mix| Item {
         kind: crate::innertube::model::Kind::Playlist,
         title: mix.title.clone(),
@@ -1874,15 +1800,39 @@ pub fn shelf(mixes: &[Mix]) -> Option<Shelf> {
         browse_id: Some(mix.id.clone()),
         ..Item::default()
     }));
-    (!items.is_empty()).then(|| Shelf { title: TITLE.into(), carousel: true, items, ..Shelf::default() })
+    Shelf { title, carousel: true, layout: Layout::Mixes, items, ..Shelf::default() }
+}
+
+/// Whether this is the shelf as it is while today's mixes are being made.
+pub fn is_being_made(shelf: &Shelf) -> bool {
+    shelf.layout == Layout::Mixes && shelf.items.first().is_some_and(|lead| lead.subtitle != live::card().subtitle)
+}
+
+/// How many mixes to keep room for while they load or are made: as many as
+/// last time.
+pub fn coming() -> usize {
+    Some(current().len()).filter(|n| *n > 0).unwrap_or(MOST_MIXES + 1)
+}
+
+/// Whether there are any mixes here, today's or the last there were.
+fn any() -> bool {
+    !current().is_empty()
+}
+
+/// The mixes once a making is over: the ones made here, or the account's
+/// after another of its devices made them. Blocks.
+pub fn made(client: &Client) -> Vec<Mix> {
+    let elsewhere = MIXES.lock().unwrap_or_else(|e| e.into_inner()).is_none();
+    if elsewhere { mixes(client) } else { current() }
+}
+
+/// The record on Tonearm DJ's card, cut from the covers of the mixes here.
+pub fn record() -> crate::dj_cover::Record {
+    crate::dj_cover::record(&current().iter().map(|m| m.look.clone()).collect::<Vec<_>>())
 }
 
 /// A mix's page: its songs, in the order they mix.
 pub fn page(id: &str) -> Result<Page, String> {
-    if id == MAKING_ID {
-        let line = making().unwrap_or_else(|| "Today's mixes are ready.".into());
-        return Err(format!("{line} They'll be on Home in a few minutes."));
-    }
     if id == live::ID {
         return Err(format!("{} picks as it plays, so there's no list to open", live::NAME));
     }
@@ -1930,6 +1880,12 @@ mod tests {
 
     fn scene(artists: &[&str]) -> Scene {
         Scene { artists: artists.iter().map(|a| a.to_string()).collect(), tags: vec![("bedroom pop".into(), 1.0)], weight: 1.0 }
+    }
+
+    #[test]
+    fn the_shelf_is_named_by_its_day() {
+        assert_eq!(heading("2026-12-30"), "Wednesday's mixes");
+        assert_eq!(heading(""), TITLE);
     }
 
     #[test]

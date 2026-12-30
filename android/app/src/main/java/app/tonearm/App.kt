@@ -1665,56 +1665,20 @@ fun HomeScreen(core: Core, actions: Actions, buttons: @Composable RowScope.() ->
     // finger while the page under it changes.
     val list = rememberPageScroll(chip ?: "home")
     HomeSkyClock(core)
-    // Tonearm Mixes making today's mixes: Home shows its card, and once they
-    // are made its row alone is fetched and fades in where the card was.
-    var djWaiting by remember { mutableStateOf(false) }
-    LaunchedEffect(djWaiting) {
-        while (djWaiting) {
-            kotlinx.coroutines.delay(2000)
-            val fresh = withContext(Dispatchers.IO) {
-                runCatching {
-                    if (uniffi.tonearm_android.djMaking() == null && !uniffi.tonearm_android.djIsNewDay()) {
-                        Result.success(core.djShelf())
-                    } else null
-                }.getOrNull()
-            }
-            if (fresh != null) {
-                // The card finishes and stays up a few seconds, then shrinks
-                // to its strip as today's fade in. (Waiting stops last: it
-                // ends this loop.)
-                djCardFinish()
-                // The card shrinks itself once "All done" has been read; off
-                // screen, it can't, so after a while it's done here.
-                djCardAwaitShrunk(20_000)
-                djCardShrink()
-                DjFresh.shelf = fresh.getOrNull()
-                DjFresh.done = true
-                djWaiting = false
-            }
-        }
-    }
-    // Another of the account's devices began making them: Home loads again
-    // to show the card, once a making.
+    // Tonearm Mixes being made, here or on another of the account's devices:
+    // Home says how far they are, and only they are fetched once made.
     val inSight = LocalPageInSight.current
     LaunchedEffect(chip, inSight) {
-        if (!inSight) return@LaunchedEffect
-        var shown = false
-        while (chip == null) {
-            kotlinx.coroutines.delay(3000)
-            val making = withContext(Dispatchers.IO) { runCatching { uniffi.tonearm_android.djMaking() }.getOrNull() }
-            if (making == null) {
-                shown = false
-            } else if (!djWaiting && !shown) {
-                shown = true
-                djCardReset()
-                DjFresh.round++
-            }
+        while (inSight && chip == null) {
+            val doing = withContext(Dispatchers.IO) { uniffi.tonearm_android.djDoing() }
+            if (doing == null && DjMixes.doing != null) DjMixes.shelf = withContext(Dispatchers.IO) { core.djShelf() }
+            DjMixes.doing = doing
+            kotlinx.coroutines.delay(if (doing == null) 3000 else 700)
         }
     }
     PageView(
         topWhileLoading = true,
         key = chip ?: "home",
-        round = if (chip == null) DjFresh.round else 0,
         standIn = if (chip == null) core::blankHome else null,
         above = if (chip == null) QuickAccess.above else emptySet(),
         underStatusBar = true,
@@ -1728,12 +1692,7 @@ fun HomeScreen(core: Core, actions: Actions, buttons: @Composable RowScope.() ->
                 }.onFailure { homeFailed = true }.getOrThrow().also { page ->
                     // Home brought new picks for Quick access: read it again.
                     if (core.takeQuickAccessChange()) QuickAccess.changed()
-                    djWaiting = page.shelves.any { s -> s.items.any { it.browseId == DJ_MAKING && it.subtitle == DJ_MAKING_NOW } }
-                    if (djWaiting) {
-                        djCardReset()
-                        DjFresh.done = false
-                        DjFresh.shelf = null
-                    }
+                    DjMixes.loaded(page, core)
                 }
             }
         },

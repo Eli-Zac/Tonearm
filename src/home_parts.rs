@@ -4,7 +4,7 @@
 //! on the page moves for it.
 
 use super::*;
-use tonearm_core::bones;
+use tonearm_core::{bones, dj};
 use home::{Builder, Part, Section};
 
 /// Home being put together for the page opened that time.
@@ -16,11 +16,8 @@ pub(crate) struct State {
     rest: bool,
 }
 
-/// How many rows a section has: its heading and its cards, and Tonearm
-/// Mixes' strip between them.
-fn rows_of(section: Section) -> usize {
-    if section == Section::TonearmMixes { 3 } else { 2 }
-}
+/// How many rows a section has: its heading and what is under it.
+const ROWS: usize = 2;
 
 /// The shortcuts at Home's top have it already (`home::in_quick_access`).
 fn has_rows(section: &Section) -> bool {
@@ -36,13 +33,15 @@ impl App {
         let mut sections = Vec::new();
         for section in Section::ALL.into_iter().filter(has_rows) {
             let shelf = match section {
-                Section::TonearmMixes => tonearm_core::dj::shelf(&[]).map(|mut shelf| {
-                    shelf.items.extend((0..12).map(bones::item));
+                Section::TonearmMixes => {
+                    let mut shelf = dj::shelf(&[]);
+                    if !dj::is_being_made(&shelf) {
+                        shelf.items.extend((0..dj::coming()).map(bones::item));
+                    }
                     shelf
-                }),
-                _ => None,
+                }
+                _ => bones::shelf(bones::TITLE, Some(section.layout()), 12),
             };
-            let shelf = shelf.unwrap_or_else(|| bones::shelf(bones::TITLE, Some(section.layout()), 12));
             let likely = section.likely(signed_in, &self.taste.borrow());
             sections.push((section, rows.row_count()));
             rows.extend(self.blank_shelf(shelf, 0, None).into_iter().map(|row| RowData { hidden: !likely, ..row }));
@@ -75,7 +74,7 @@ impl App {
             let page = state.builder.page();
             // While Tonearm Mixes makes today's mixes Home isn't kept: it is
             // fetched again once they're made.
-            if let Some(page) = page.ok().filter(|p| !p.shelves.iter().any(|s| s.items.iter().any(is_dj_making_now))) {
+            if let Some(page) = page.ok().filter(|p| !p.shelves.iter().any(dj::is_being_made)) {
                 keep_home_page(String::new(), &page);
             }
         }
@@ -139,17 +138,13 @@ impl App {
     fn fill_section(self: &Rc<Self>, section: Section, shelf: Option<Shelf>) {
         let Some(at) = self.page.borrow().sections.iter().find(|(s, _)| *s == section).map(|(_, at)| *at) else { return };
         let mut made = self.made();
-        let card = shelf.as_ref().is_some_and(|s| s.items.iter().any(is_dj_making));
         if let Some(shelf) = shelf {
             let how = ShelfKind { kind: None, byline: String::new(), wrap: false, first: true, searching: false };
             self.shelf_rows(shelf, at, &how, &mut made);
         }
         // Its rows stay its own, so none after them changes place.
-        made.rows.resize(rows_of(section), RowData { kind: 19, hidden: true, ..RowData::default() });
+        made.rows.resize(ROWS, RowData { kind: 19, hidden: true, ..RowData::default() });
         self.keep_made(at, made);
-        if card {
-            self.tick_dj_card();
-        }
     }
 
     /// YouTube Music's other shelves, after our own sections.
@@ -158,7 +153,7 @@ impl App {
         // keeps its place.
         let page = self.page.borrow();
         let rows = page.rows.clone();
-        let end = page.sections.last().map_or(0, |(section, at)| at + rows_of(*section));
+        let end = page.sections.last().map_or(0, |(_, at)| at + ROWS);
         drop(page);
         while rows.row_count() > end {
             rows.remove(rows.row_count() - 1);

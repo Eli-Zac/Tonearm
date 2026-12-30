@@ -49,8 +49,6 @@ fn blank(rows: Vec<RowData>) -> Vec<RowData> {
             item: item(row.item),
             cards: ModelRc::new(VecModel::from(row.cards.iter().map(item).collect::<Vec<_>>())),
             backdrop: Image::default(),
-            // Tonearm Mixes' card, as the strip it nearly always is.
-            style: if row.kind == 18 { 3 } else { row.style },
             ..row
         })
         .collect()

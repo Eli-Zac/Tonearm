@@ -396,8 +396,8 @@ impl Builder {
             Some(shelf) => shelf.clone().map(|shelf| (shelf, false)),
             None if !section.likely(signed_in, taste) => None,
             None if section == Section::TonearmMixes => {
-                let mut shelf = crate::dj::shelf(&[])?;
-                shelf.items.extend((0..12).map(bones::item));
+                let mut shelf = crate::dj::shelf(&[]);
+                shelf.items.extend((0..crate::dj::coming()).map(bones::item));
                 Some((shelf, true))
             }
             None => Some(blank(section.layout())),
@@ -434,7 +434,7 @@ impl Builder {
     /// The section's shelf, or `None` while what it needs is on its way.
     fn settle(&self, section: Section, taste: &mut History) -> Option<Option<Shelf>> {
         Some(match section {
-            Section::TonearmMixes => crate::dj::shelf(self.dj.as_ref()?),
+            Section::TonearmMixes => Some(crate::dj::shelf(self.dj.as_ref()?)),
             Section::SongMixes => self.from_home(LEAD[0])?,
             Section::Discover => {
                 let mut found = self.from_home(DISCOVER)?;

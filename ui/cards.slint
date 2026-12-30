@@ -6,9 +6,9 @@ import { CoverRows, Edge, Fade, ListColumns, Scroll, Theme } from "look.slint";
 import { DownloadRing, DriftClock, Now, PlayFace, Words } from "loading.slint";
 import { SongName } from "words.slint";
 import { Chip, Heading, IconButton, PillButton, SaveButton, TipSource } from "controls.slint";
-import { Art } from "art.slint";
+import { Art, PlayRound } from "art.slint";
 import { Scroller, SongSource } from "dragging.slint";
-import { ArtRow, ItemLine, RowActions } from "rows.slint";
+import { ArtRow, ItemLine, Rank, RowActions } from "rows.slint";
 import { Opening } from "home.slint";
 
 // A podcast's episode on its show's page, as Spotify lays one out: its
@@ -164,8 +164,8 @@ export component Card inherits Rectangle {
         running: root.hot;
         triggered => { root.rested(); }
     }
-    // A tile of Explore's has no line under its name.
-    height: item.tile >= 1 && item.tile <= 3 ? 210px : 232px;
+    // A tile of Explore's, or a mood's, has no line under its name.
+    height: item.card-line == "" ? 210px : 232px;
     border-radius: Theme.radius;
     background: root.hot ? Theme.hover : transparent;
     animate background { duration: Fade.hover; }
@@ -494,9 +494,60 @@ export global SongGrids {
     }
 }
 
+// A song, or a list of them, in a grid: the art plays it, the rest opens it.
+export component SongCell inherits ArtRow {
+    callback activated();
+    // The mouse has stayed on it a moment: it may be played soon.
+    callback rested();
+    callback save();
+    // Its place in a chart, before the art; 0 for none.
+    in property <int> rank;
+    art-x: Edge.row + (root.rank > 0 ? 46px + ListColumns.gap : 0px); // uneven: a chart's places go before it
+    if root.rank > 0: Rank {
+        x: Edge.row;
+        y: 0;
+        height: 100%;
+        number: root.rank;
+        trend: root.item.trend;
+        marked: true;
+        bones: root.item.bones;
+    }
+    song-source: 0;
+    playable: true;
+    play-button: true;
+    hovered: (touch.has-hover || self.link-hovered || self.art-hovered || actions.hot) && !Scroll.active;
+    // The title makes room for the buttons only while they show.
+    end: self.item.song && self.hovered ? ListColumns.actions + 2 * Edge.row : Edge.row;
+    Timer {
+        interval: 350ms;
+        running: touch.has-hover && !Scroll.active;
+        triggered => { root.rested(); }
+    }
+    touch := TouchArea {
+        enabled: !root.item.bones;
+        mouse-cursor: Scroll.active || root.item.bones ? default : pointer;
+        clicked => { root.activated(); }
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                root.menu();
+            }
+        }
+    }
+    actions := RowActions {
+        visible: root.item.song;
+        x: root.width - self.width - Edge.row;
+        y: (root.height - self.height) / 2;
+        shown: root.hovered;
+        save => { root.save(); }
+        menu => { root.menu(); }
+    }
+}
+
 // Songs four to a column, up to three columns across, paging sideways.
 export component SongGrid inherits Rectangle {
     in property <[ItemData]> cards;
+    // A chart: each with its place.
+    in property <bool> ranked;
     callback activated(int);
     // The art's play button: plays the song, or pauses it while it plays.
     callback play(int);
@@ -517,43 +568,19 @@ export component SongGrid inherits Rectangle {
         gap: SongGrids.gap;
         content-width: max(self.width, ceil(root.cards.length / 4) * root.col-w - SongGrids.gap);
         content-height: self.height;
-        for card[i] in root.cards: cell := ArtRow {
+        for card[i] in root.cards: SongCell {
             opacity: Opening.at(self.absolute-position);
             x: floor(i / 4) * root.col-w;
             y: mod(i, 4) * root.row-h;
             width: root.col-w - SongGrids.gap;
             item: card;
-            song-source: 0;
-            playable: true;
-            play-button: true;
-            hovered: (touch.has-hover || self.link-hovered || self.art-hovered || actions.hot) && !Scroll.active;
-            // The title makes room for the buttons only while they show.
-            end: card.song && self.hovered ? ListColumns.actions + 2 * Edge.row : Edge.row;
+            rank: root.ranked ? i + 1 : 0;
+            activated => { root.activated(card.id); }
+            rested => { root.rested(card.id); }
             play => { root.play(card.id); }
             open(b) => { root.open(b); }
             menu => { root.menu(card.id); }
-            Timer {
-                interval: 350ms;
-                running: (touch.has-hover && !Scroll.active);
-                triggered => { root.rested(card.id); }
-            }
-            touch := TouchArea {
-                mouse-cursor: Scroll.active ? default : pointer;
-                clicked => { root.activated(card.id); }
-                pointer-event(event) => {
-                    if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
-                        root.menu(card.id);
-                    }
-                }
-            }
-            actions := RowActions {
-                visible: card.song;
-                x: cell.width - self.width - Edge.row;
-                y: (cell.height - self.height) / 2;
-                shown: cell.hovered;
-                save => { root.save(card.id); }
-                menu => { root.menu(card.id); }
-            }
+            save => { root.save(card.id); }
         }
     }
     EdgeFades {
@@ -721,237 +748,235 @@ export struct DjGenre {
     on: bool,
 }
 
-// A speck of dust, a crumb or a breath on the making card's deck, in the
-// deck's 112 x 112 units: a rounded bar or dot, its colour and opacity.
 export struct DevSwitch {
     title: string,
     about: string,
     on: bool,
 }
 
-export struct DjBit {
-    x: float,
-    y: float,
-    w: float,
-    h: float,
-    a: float,
-    c: color,
-}
-
-// What the making card shows, set by Rust each frame (src/dj_card.rs):
-// the typed word and the line under it, the step's bars, the record's
-// turn and the arm's, the bump's jolt, and the Easter eggs' props.
-export global DjCard {
-    in property <string> word;
+// What Tonearm DJ's card shows, set by Rust: the record cut from the day's
+// covers, their colours, and the line under its name, which says so while
+// the day's mixes are being made.
+export global DjLead {
+    in property <image> disc;
+    in property <image> glow;
     in property <string> line;
-    in property <float> line-alpha;
-    // The step it's on (0 your music, 1 new songs, 2 mixing, 3 covers),
-    // how full its bar is, and what the label says.
-    in property <int> step;
-    in property <float> fill;
-    in property <string> label;
-    // Degrees: the record's turn; the arm's, from pointing right.
-    in property <float> spin;
-    in property <float> turn;
-    // The bump: pixels across and degrees of tilt.
-    in property <float> shake-x;
-    in property <float> shake-r;
-    in property <[DjBit]> bits;
-    // The donut beside the deck: how far it's up (0 to 1) and its bites.
-    in property <float> donut;
-    in property <int> bites;
-    // Made: 0 as the card, 1 shrunk to the strip, with its countdown to
-    // the next mixes and when they come.
-    in property <float> small;
-    in property <string> count;
-    in property <string> come-back;
-    // A tap on the card: the turntable is bumped.
-    callback poke();
+    in property <bool> making;
+    // In the mixes' place when there are none.
+    in property <string> none;
+    in property <string> none-line;
 }
 
-// Tonearm Mixes making today's mixes, across Home: a record spinning on a
-// turntable at the right, the arm where a real one sits, a playful word
-// typed out and the plain line under it, and a bar for each step, filling
-// as the work really gets done. As the phone's card (DjMakingCard.kt).
-export component DjMaking inherits Rectangle {
-    // The strip from the start (nothing being made), or how far the card
-    // has shrunk to it.
-    in property <bool> strip;
-    property <float> small: root.strip ? 1 : DjCard.small;
-    // The glow drifts only while the card is up: the strip holds it where
-    // it was.
-    property <bool> still: root.small >= 1;
-    clock := DriftClock { running: !root.still; }
-    property <float> secs: clock.secs;
-    property <float> drift: 0.5 - 0.5 * cos(secs * 180deg / 9);
-    // The deck: as tall as the card, at its right, in 112 units. In the
-    // strip it's a little bigger than the strip, the record centred down it.
-    property <length> d: root.height * (1 + 0.2 * root.small);
-    property <length> u: d / 112;
+// Where the day's Tonearm Mixes go on a page: beside Tonearm DJ's card in
+// the song grids' columns, or under it where there aren't three of them.
+export global DjShelves {
+    // The card ends level with the first and the last of three covers.
+    out property <length> card: 3 * SongGrids.row-h - 2 * Edge.row;
+    pure function columns(room: length) -> int { return round((room + SongGrids.gap) / SongGrids.column(room)); }
+    public pure function beside(room: length) -> bool { return self.columns(room) == 3; }
+    // The columns `count` mixes take.
+    public pure function across(room: length, count: int) -> int {
+        return count <= 3 && self.beside(room) ? 1 : min(2, self.columns(room));
+    }
+    public pure function height(page: length, count: int) -> length {
+        return self.shelf(Edge.row-width(page), count);
+    }
+    pure function shelf(room: length, count: int) -> length {
+        return self.card + 2 * Edge.row + 8px
+            + (self.beside(room) ? 0px : max(1, ceil(count / self.across(room, count))) * SongGrids.row-h);
+    }
+}
+
+// Tonearm DJ's card: a record cut from the covers of the day's mixes, which
+// turns while the mouse is on the card, it plays, or mixes are being made.
+export component DjCard inherits Rectangle {
+    in property <ItemData> item;
+    // Still loading: seen, but not to be pressed.
+    in property <bool> enabled: true;
+    callback activated();
+    callback play();
+    callback menu();
+    property <bool> hot: (touch.has-hover || go.hovered) && !Scroll.active;
+    property <bool> is-now: Now.is-current(root.item.key);
     border-radius: Theme.radius;
     clip: true;
-    background: #3d0c1c;
-    Rectangle {
-        width: root.width * 1.1;
+    background: #17171a;
+    Image {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        source: DjLead.glow;
+        image-fit: fill;
+        opacity: root.hot ? 0.26 : 0.17;
+        animate opacity { duration: Fade.hover; }
+    }
+    disc := Rectangle {
+        width: root.height * 1.42;
         height: self.width;
-        x: root.width * (0.15 + 0.5 * root.drift) - self.width / 2;
-        y: root.height * 1.1 - self.height / 2;
-        background: @radial-gradient(circle, #ff7a4f99 0%, #ff7a4f00 50%);
-    }
-    Rectangle {
-        width: root.width * 0.8;
-        height: self.width;
-        x: root.width * (0.95 - 0.45 * root.drift) - self.width / 2;
-        y: -root.height * 0.2 - self.height / 2;
-        background: @radial-gradient(circle, #ffc46b66 0%, #ffc46b00 50%);
-    }
-    TouchArea {
-        clicked => { DjCard.poke(); }
-    }
-    // The strip it shrinks to, fading in once it's nearly there.
-    Text {
-        x: 24px;
-        y: (root.height - 40px) / 2;
-        width: root.width - root.d - 32px;
-        height: 22px;
-        text: DjCard.count;
-        color: white;
-        opacity: max(0, (root.small - 0.5) / 0.5);
-        font-size: 17px;
-        font-weight: 800;
-        vertical-alignment: center;
-        overflow: elide;
-    }
-    Text {
-        x: 24px;
-        y: (root.height - 40px) / 2 + 22px;
-        width: root.width - root.d - 32px;
-        height: 18px;
-        text: DjCard.come-back;
-        color: #ffffff;
-        opacity: 0.7 * max(0, (root.small - 0.5) / 0.5);
-        font-size: 14px;
-        vertical-alignment: center;
-        overflow: elide;
-    }
-    // The card's words, bars and label fade as it shrinks.
-    property <float> card-alpha: max(0, 1 - root.small / 0.4);
-    Text {
-        x: 24px;
-        y: 14px;
-        opacity: root.card-alpha;
-        width: root.width - root.d - 32px;
-        height: 34px;
-        text: DjCard.word;
-        color: white;
-        font-size: 26px;
-        font-weight: 800;
-        vertical-alignment: center;
-        overflow: clip;
-        wrap: no-wrap;
-    }
-    Text {
-        x: 24px;
-        y: 48px;
-        width: root.width - root.d - 32px;
-        height: 20px;
-        text: DjCard.line;
-        color: #ffffff;
-        opacity: 0.7 * DjCard.line-alpha * root.card-alpha;
-        font-size: 15px;
-        vertical-alignment: center;
-        overflow: elide;
-    }
-    // A bar for each step, filling as that step really gets done.
-    for i in 4: Rectangle {
-        x: 24px + i * 28px;
-        y: 80px;
-        opacity: root.card-alpha;
-        width: 24px;
-        height: 4px;
-        border-radius: 2px;
-        background: #ffffff2e;
+        x: root.width - self.width * 0.82;
+        y: -0.27 * self.width;
+        border-radius: self.width / 2;
+        background: #0b0b0d;
+        drop-shadow-blur: 34px;
+        drop-shadow-offset-y: 9px;
+        drop-shadow-color: #000000a8;
+        // How fast it turns: it starts and stops as a record does.
+        property <float> pace: root.hot || DjLead.making || (root.is-now && Now.playing) ? 1 : 0;
+        animate pace { duration: 900ms; easing: ease-in-out; }
+        clock := DriftClock {
+            running: disc.pace > 0;
+            pace: disc.pace;
+        }
+        Image {
+            x: 0;
+            y: 0;
+            width: 100%;
+            height: 100%;
+            source: DjLead.disc;
+            transform-rotation: mod(clock.secs * 15, 360) * 1deg;
+        }
+        // The light on it, which stays where it is.
         Rectangle {
             x: 0;
-            width: parent.width * (i < DjCard.step ? 1 : i == DjCard.step ? DjCard.fill : 0);
-            height: parent.height;
-            border-radius: 2px;
-            background: white;
+            y: 0;
+            width: 100%;
+            height: 100%;
+            border-radius: self.width / 2;
+            border-width: 1px;
+            border-color: #ffffff1a;
+            background: @conic-gradient(#ffffff00 0deg, #ffffff00 42deg, #ffffff2e 60deg, #ffffff00 81deg, #ffffff00 211deg, #ffffff24 236deg, #ffffff00 261deg, #ffffff00 360deg);
+        }
+        Rectangle {
+            width: parent.width * 0.3; // centred
+            height: self.width; // centred
+            border-radius: self.width / 2;
+            background: #1c1c20;
+            border-width: 3px;
+            border-color: #00000077;
+            Image {
+                width: parent.width * 0.46; // centred
+                height: self.width; // centred
+                source: @image-url("tonearm-wave.svg");
+                colorize: #ffffff;
+            }
+        }
+    }
+    // Dark behind the words.
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        background: @linear-gradient(90deg, #17171ae0 0%, #17171a00 62%);
+    }
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        background: @linear-gradient(180deg, #0d0d0f00 45%, #0d0d0fcc 100%);
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: Scroll.active || !root.enabled ? default : pointer;
+        clicked => { root.activated(); }
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                root.menu();
+            }
         }
     }
     Text {
-        x: 24px + 4 * 28px + 6px;
-        y: 74px;
-        height: 16px;
-        text: DjCard.label;
-        opacity: root.card-alpha;
-        color: #ffffffb3;
-        font-size: 13px;
+        x: 16px;
+        y: root.height - 66px;
+        width: root.width - 32px - go.width - 12px;
+        text: root.item.title;
+        color: root.is-now ? Theme.accent : Theme.text;
+        font-size: 24px;
         font-weight: 700;
-        vertical-alignment: center;
+        overflow: elide;
     }
-    Rectangle {
-        x: root.width - root.d - 6px * root.small;
-        y: (root.height / 2 - 63 * root.u) * root.small;
-        width: root.d;
-        height: root.d;
-        Image {
-            width: root.d; // centred
-            height: root.d; // centred
-            source: @image-url("dj/record.svg");
-            transform-rotation: DjCard.spin * 1deg;
-            transform-origin: { x: 50 * root.u, y: 63 * root.u };
+    Text {
+        x: 16px;
+        y: root.height - 35px;
+        width: root.width - 32px - go.width - 12px;
+        text: DjLead.line;
+        color: Theme.soft;
+        font-size: 14px;
+        overflow: elide;
+    }
+    go := PlayRound {
+        x: root.width - self.width - 16px;
+        y: root.height - self.height - 16px;
+        size: 44px;
+        enabled: root.enabled;
+        key: root.item.key;
+        is-now: root.is-now;
+        clicked => { root.play(); }
+    }
+}
+
+// Home's day of Tonearm Mixes: Tonearm DJ's card, and the mixes as rows
+// beside it, or under it on a narrower page. `DjShelves.height` tall.
+export component DjShelf inherits Rectangle {
+    in property <ItemData> lead;
+    in property <[ItemData]> mixes;
+    in property <bool> bones;
+    callback activated(int);
+    callback play(int);
+    callback open(string);
+    callback menu(int);
+    // Of the page's row: the card is on the page's edge, the mixes' hover
+    // fill reaches past it.
+    property <length> room: Edge.row-width(root.width);
+    property <length> column: SongGrids.column(self.room);
+    property <bool> beside: DjShelves.beside(self.room);
+    property <int> across: DjShelves.across(self.room, root.mixes.length);
+    property <length> rows-x: Edge.row-x + (self.beside ? self.column : 0px);
+    property <length> rows-y: self.beside ? 0px : DjShelves.card + 2 * Edge.row;
+    DjCard {
+        opacity: Opening.at(self.absolute-position);
+        x: Edge.page;
+        y: Edge.row;
+        width: root.beside ? root.column - 2 * Edge.row : root.width - 2 * Edge.page;
+        height: DjShelves.card;
+        item: root.lead;
+        enabled: !root.bones;
+        activated => { root.activated(root.lead.id); }
+        play => { root.play(root.lead.id); }
+        menu => { root.menu(root.lead.id); }
+    }
+    for mix[i] in root.mixes: SongCell {
+        opacity: Opening.at(self.absolute-position);
+        x: root.rows-x + mod(i, root.across) * root.column;
+        y: root.rows-y + floor(i / root.across) * SongGrids.row-h;
+        width: root.column - SongGrids.gap;
+        item: mix;
+        activated => { root.activated(mix.id); }
+        play => { root.play(mix.id); }
+        open(b) => { root.open(b); }
+        menu => { root.menu(mix.id); }
+    }
+    if root.mixes.length == 0: VerticalLayout {
+        x: root.rows-x + Edge.row;
+        y: root.rows-y + Edge.row;
+        width: root.width - self.x - Edge.page;
+        height: root.beside ? DjShelves.card : CoverRows.art;
+        alignment: center;
+        spacing: 4px;
+        Text {
+            text: DjLead.none;
+            color: Theme.text;
+            font-size: 16px;
+            font-weight: 600;
+            overflow: elide;
         }
-        // Dust, breath and crumbs, drawn where they are, between pixels.
-        for b in DjCard.bits: Rectangle {
-            x: b.x * root.u;
-            y: b.y * root.u;
-            width: b.w * root.u;
-            height: b.h * root.u;
-            border-radius: min(self.width, self.height) / 2;
-            background: b.c;
-            opacity: b.a;
-            transform-rotation: 0.01deg;
-        }
-        // The arm's base stays put; the arm turns on it. Both fade in the strip.
-        Rectangle {
-            opacity: 1 - root.small;
-            x: (95 - 8.5) * root.u;
-            y: (19 - 8.5) * root.u;
-            width: 17 * root.u;
-            height: 17 * root.u;
-            border-radius: self.width / 2;
-            background: #1b1b20;
-            border-width: 1 * root.u;
-            border-color: #ffffff30;
-        }
-        Image {
-            opacity: 1 - root.small;
-            x: (95 - 20) * root.u;
-            y: (19 - 12) * root.u;
-            width: 100 * root.u;
-            height: 34 * root.u;
-            source: @image-url("dj/arm.svg");
-            transform-rotation: DjCard.turn * 1deg;
-            transform-origin: { x: 20 * root.u, y: 12 * root.u };
-        }
-        Rectangle {
-            opacity: 1 - root.small;
-            x: (95 - 3.5) * root.u;
-            y: (19 - 3.5) * root.u;
-            width: 7 * root.u;
-            height: 7 * root.u;
-            border-radius: self.width / 2;
-            background: #ececf0;
-        }
-        if DjCard.donut > 0: Image {
-            x: 0;
-            y: (78 + (1 - DjCard.donut) * 26) * root.u;
-            width: 30 * root.u;
-            height: 30 * root.u;
-            opacity: DjCard.donut;
-            source: DjCard.bites == 0 ? @image-url("dj/donut-0.svg") : DjCard.bites == 1 ? @image-url("dj/donut-1.svg") : DjCard.bites == 2 ? @image-url("dj/donut-2.svg") : @image-url("dj/donut-3.svg");
-            transform-rotation: 0.01deg;
+        Text {
+            text: DjLead.none-line;
+            color: Theme.dim;
+            font-size: 14px;
+            overflow: elide;
         }
     }
 }

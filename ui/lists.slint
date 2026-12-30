@@ -727,11 +727,12 @@ export component DetailHeader inherits Rectangle {
             HorizontalLayout {
                 alignment: start;
                 height: 26px;
-                spacing: 6px;
+                // A space, as the line's dots have round them.
+                spacing: 3.5px;
                 // A Blend or Taste match: who it is for, overlapping.
                 if !root.data.collaborative && root.data.listeners.length > 0: Rectangle {
                     property <int> shown: min(root.data.listeners.length, 5);
-                    width: (self.shown - 1) * 16px + 24px + 2px;
+                    width: (self.shown - 1) * 16px + 24px + 4.5px;
                     // Each a circle with a thin dark ring round it, the
                     // picture inside the ring rather than under it, which
                     // cut off its edge.
@@ -764,7 +765,7 @@ export component DetailHeader inherits Rectangle {
                 // Collaborate.
                 if root.data.collaborative: Rectangle {
                     property <int> shown: min(root.data.members.length, 5);
-                    width: self.shown * 18px + 26px + 2px;
+                    width: self.shown * 18px + 26px + 4.5px;
                     for face[i] in root.data.members: Rectangle {
                         visible: i < 5;
                         x: i * 18px;

@@ -738,7 +738,7 @@ private fun SongBadge(text: String) {
  * too).
  */
 @Composable
-fun GridRow(item: Item, playing: Boolean, onClick: () -> Unit, onMenu: () -> Unit) {
+fun GridRow(item: Item, playing: Boolean, onClick: () -> Unit, onMenu: () -> Unit, rank: Int = 0) {
     Row(
         Modifier.comesIn()
             .fillMaxWidth()
@@ -746,6 +746,7 @@ fun GridRow(item: Item, playing: Boolean, onClick: () -> Unit, onMenu: () -> Uni
             .padding(start = 16.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (rank > 0) Rank(rank, item.trend, playing)
         // A video keeps its 16:9 shape at the same height (issue #10).
         PlayingArt(item.thumb, 56.dp, if (item.round()) CircleShape else Tonearm.artShape(56.dp),
             playing = playing && item.videoId != null, width = if (item.wide) 100.dp else 56.dp)
@@ -830,16 +831,15 @@ fun ItemCard(item: Item, width: Dp, wide: Boolean, actions: Actions) {
     val artHeight = if (wide) width * 9f / 16f else width
     Column(
         Modifier.comesIn().width(width).combinedClickable(
-            // Tonearm Mixes' card while it makes the mixes has nothing to open yet.
-            onClick = { if (item.browseId != DJ_MAKING) actions.tap(item) },
+            onClick = { actions.tap(item) },
             // Its menu, on a long press, as the desktop's right click.
-            onLongClick = { if (item.browseId != DJ_MAKING) actions.cardMenu(item) },
+            onLongClick = { actions.cardMenu(item) },
         ),
     ) {
         Box {
             Picture(item.thumb.ifEmpty { null }, Modifier.width(width).height(artHeight).clip(shape).outlined(shape), within = Modifier.background(Tonearm.raised))
             // Albums, playlists and mixes play from the card, as on desktop.
-            if (item.videoId == null && !item.round() && item.browseId != DJ_MAKING) {
+            if (item.videoId == null && !item.round()) {
                 Box(
                     Modifier
                         .align(Alignment.BottomEnd)
@@ -861,18 +861,7 @@ fun ItemCard(item: Item, width: Dp, wide: Boolean, actions: Actions) {
         // One line, cut short: a shelf is as tall as its tallest card on
         // screen, so a title wrapping to two would make it jump as that
         // card scrolled into view.
-        // Tonearm Mixes' card while it makes today's mixes says what it is
-        // up to, a line that changes every few seconds.
-        val title = if (item.browseId == DJ_MAKING) {
-            val line by produceState(item.title) {
-                while (true) {
-                    value = withContext(Dispatchers.IO) { runCatching { uniffi.tonearm_android.djMaking() }.getOrNull() } ?: value
-                    kotlinx.coroutines.delay(1000)
-                }
-            }
-            line
-        } else item.title
-        Title(title, size = 14.sp, lines = 1,
+        Title(item.title, size = 14.sp, lines = 1,
             modifier = if (item.round()) Modifier.fillMaxWidth() else Modifier)
         // A mixed playlist: the mark before its own line, as in rows, the
         // words "Mixed playlist" taking too much room on a card.
@@ -881,23 +870,6 @@ fun ItemCard(item: Item, width: Dp, wide: Boolean, actions: Actions) {
             Dim(item.cardLine, 13.sp, lines = 1)
         }
     }
-}
-
-/** The browse id of Tonearm Mixes' card while today's mixes are being made. */
-const val DJ_MAKING = "tonearm:dj:making"
-/** The card's subtitle while today's mixes are made (`dj::MAKING_SUBTITLE`); the
- *  strip otherwise. */
-const val DJ_MAKING_NOW = "Making today's mixes"
-
-/** Today's Tonearm Mixes row, once made while Home showed the card for them:
- *  swapped in where the card was. Home sets it; a Home showing the card
- *  again (a new day) clears it. */
-object DjFresh {
-    var done by mutableStateOf(false)
-    var shelf by mutableStateOf<Shelf?>(null)
-    /** Raised when another device starts making today's mixes: Home is
-     *  fetched again, to show the card. */
-    var round by mutableIntStateOf(0)
 }
 
 /** A row of cards across, as a Home shelf of cards. */
@@ -918,12 +890,23 @@ internal fun CardRow(items: List<Item>, actions: Actions) {
  *  screen's width, the next one peeking in, and a fling turning one column
  *  at a time, however hard, like pages. */
 @Composable
-fun SongPages(items: List<Item>, actions: Actions, onTap: (Item) -> Unit) {
-    val pages = remember(items) { items.chunked(4) }
+fun SongPages(
+    items: List<Item>, actions: Actions,
+    /** How many to a column. */
+    tall: Int = 4,
+    /** A chart: each with its place. */
+    ranked: Boolean = false,
+    /** How many more are on their way after them, drawn as blanks. */
+    coming: Int = 0,
+    onTap: (Item) -> Unit,
+) {
+    val pages = remember(items, coming, tall) {
+        (items + List(coming) { uniffi.tonearm_android.blankItem(it.toUInt()) }).chunked(tall)
+    }
     var tallest by remember(items) { mutableIntStateOf(0) }
     // Not saved with the page: come back to on its last column, often a song
     // or two, the row looked as if the rest had gone.
-    val state = remember(items) { PagerState { pages.size } }
+    val state = remember(items, pages.size) { PagerState { pages.size } }
     val peek = 40.dp
     val column = LocalConfiguration.current.screenWidthDp.dp - peek
     HorizontalPager(
@@ -944,13 +927,17 @@ fun SongPages(items: List<Item>, actions: Actions, onTap: (Item) -> Unit) {
                 .heightIn(min = with(LocalDensity.current) { tallest.toDp() })
                 .onSizeChanged { if (it.height > tallest) tallest = it.height },
         ) {
-            pages[page].forEach { item ->
-                GridRow(
-                    item,
-                    playing = item.videoId != null && item.videoId == actions.playing,
-                    onClick = { onTap(item) },
-                    onMenu = { actions.menu(item) },
-                )
+            pages[page].forEachIndexed { row, item ->
+                val at = page * tall + row
+                Bones(at >= items.size) {
+                    GridRow(
+                        item,
+                        playing = item.videoId != null && item.videoId == actions.playing,
+                        onClick = { onTap(item) },
+                        onMenu = { actions.menu(item) },
+                        rank = if (ranked) at + 1 else 0,
+                    )
+                }
             }
         }
     }
@@ -1004,6 +991,8 @@ private const val POPULAR_SONGS = 16
 fun PopularSongs(shelf: Shelf, actions: Actions) {
     val moreId = shelf.moreId
     var songs by remember(shelf.items) { mutableStateOf(shelf.items.filter { it.videoId != null || shelf.blank }) }
+    // The longer list has come, or can't be had.
+    var whole by remember(shelf.items) { mutableStateOf(false) }
     // Asked again back online, when the longer list didn't come.
     LaunchedEffect(moreId, Connection.online) {
         val id = moreId ?: return@LaunchedEffect
@@ -1013,6 +1002,7 @@ fun PopularSongs(shelf: Shelf, actions: Actions) {
         // The page's own five keep their play counts, which the list may not have.
         val own = shelf.items.associateBy { it.videoId }
         if (all.size > songs.size) songs = all.map { own[it.videoId] ?: it }
+        whole = true
     }
     Column {
         SectionHeader(
@@ -1021,8 +1011,10 @@ fun PopularSongs(shelf: Shelf, actions: Actions) {
             onPlayAll = if (songs.isNotEmpty()) ({ actions.playList(songs, 0, all = true) }) else null,
         )
         val shown = songs.take(POPULAR_SONGS)
+        // The page has only five; the rest are blanks until they come.
+        val more = (moreId != null || shelf.blank) && !whole && Connection.online
         CompositionLocalProvider(LocalSongLine provides { it.topSongLine }) {
-            SongPages(shown, actions) { item -> actions.playList(songs, songs.indexOf(item).coerceAtLeast(0)) }
+            SongPages(shown, actions, coming = if (more) POPULAR_SONGS - shown.size else 0) { item -> actions.playList(songs, songs.indexOf(item).coerceAtLeast(0)) }
         }
     }
 }
@@ -1055,43 +1047,11 @@ fun LazyListScope.shelf(
     /** Whether its songs show who added them (`showsAdders`). */
     adders: Boolean = true,
 ) {
-    // Tonearm Mixes making today's mixes: a card of its own across the page,
-    // nothing to tap, above the mixes there were.
-    val making = shelf.items.firstOrNull { it.browseId == DJ_MAKING }
-    if (making != null) {
-        if (shelf.title.isNotEmpty()) item(contentType = "title") { Bones(shelf.blank) { SectionHeader(shelf.title, onShowAll = null) } }
-        val rest = shelf.items.filter { it.browseId != DJ_MAKING }
-        // Once they're made, the card shrinks to its strip and the mixes
-        // before fade out for today's, in this spot only: Home isn't
-        // fetched again.
-        item(contentType = "dj-making") {
-            Bones(shelf.blank) { Column {
-                Box(Modifier.comesIn()) { DjMakingCard(making.title, strip = making.subtitle != DJ_MAKING_NOW) }
-                AnimatedContent(
-                    targetState = DjFresh.done,
-                    transitionSpec = {
-                        fadeIn(tween(400, delayMillis = 320)) togetherWith fadeOut(tween(320)) using
-                            androidx.compose.animation.SizeTransform(clip = false) { _, _ -> tween(400, delayMillis = 160) }
-                    },
-                    label = "dj-made",
-                ) { done ->
-                    val row = if (done) DjFresh.shelf?.items.orEmpty().filter { it.browseId != DJ_MAKING } else rest
-                    if (row.isNotEmpty()) {
-                        Column {
-                            Spacer(Modifier.height(14.dp))
-                            CardRow(row, actions)
-                        }
-                    } else Spacer(Modifier.height(1.dp))
-                }
-            } }
-        }
-        return
-    }
     if (artist && shelf.title == "Popular" && shelf.layout == ShelfLayout.LIST) {
         item(contentType = "popular") { Bones(shelf.blank) { PopularSongs(shelf, actions) } }
         return
     }
-    if (shelf.title.isNotEmpty()) {
+    if (shelf.title.isNotEmpty() && shelf.layout != ShelfLayout.MIXES) {
         item(contentType = "title") {
             // Rows of songs to play, as "Song mixes": "Play all"
             // plays them in order, as YouTube Music's.
@@ -1104,6 +1064,8 @@ fun LazyListScope.shelf(
         }
     }
     when (shelf.layout) {
+        // With its own heading, as what it says changes with the day's mixes.
+        ShelfLayout.MIXES -> item(contentType = "mixes") { DjShelf(DjMixes.shelf ?: shelf, actions) }
         // Search's pick, as the desktop's: a card of its own.
         ShelfLayout.LIST if shelf.title == "Top result" && shelf.items.size == 1 -> item(contentType = "top") {
             val item = shelf.items[0]
@@ -1239,7 +1201,7 @@ fun LazyListScope.shelf(
             } }
         }
         ShelfLayout.GRID -> item(contentType = "grid") {
-            Bones(shelf.blank) { SongPages(shelf.items, actions) { actions.tap(it) } }
+            Bones(shelf.blank) { SongPages(shelf.items, actions, ranked = shelf.ranked) { actions.tap(it) } }
         }
         ShelfLayout.FEATURE -> item(contentType = "feature") {
             // Big cards one after the other, the next peeking in, as
@@ -3068,8 +3030,6 @@ fun PageView(
     standIn: (() -> Page)? = null,
     /** What `top` has already, which the shelves leave out (`Page.under`). */
     above: Set<String> = emptySet(),
-    /** Loads the page again when it goes up, with the one there staying up. */
-    round: Int = 0,
     /** The id and params the page was opened with, for its own menu. */
     pageId: String? = null,
     pageParams: String? = null,
@@ -3103,12 +3063,12 @@ fun PageView(
     val find = remember(key) { PageFind() }
     if (pinned != null) {
         PinnedHeaderPage(pinnedKey(key), list, header = { pinned(shown) }, panel = panel) {
-            PageViewBody(key, load, more, actions, top, topWhileLoading, blank, standIn, above, round, pageId, pageParams, list, find, { shown = it }) { scrolled = it }
+            PageViewBody(key, load, more, actions, top, topWhileLoading, blank, standIn, above, pageId, pageParams, list, find, { shown = it }) { scrolled = it }
         }
         return
     }
     Box(Modifier.fillMaxSize()) {
-        PageViewBody(key, load, more, actions, top, topWhileLoading, blank, standIn, above, round, pageId, pageParams, list, find, { shown = it }) { scrolled = it }
+        PageViewBody(key, load, more, actions, top, topWhileLoading, blank, standIn, above, pageId, pageParams, list, find, { shown = it }) { scrolled = it }
         if (empty != null && shown?.shelves?.all { it.items.isEmpty() } == true) {
             NoResults(empty, "Check the spelling, or try another tab.")
         }
@@ -3173,7 +3133,6 @@ private fun PageViewBody(
     blank: Blank,
     blankPage: (() -> Page)?,
     above: Set<String>,
-    round: Int,
     pageId: String?,
     pageParams: String?,
     /** Where the page is scrolled to. */
@@ -3198,17 +3157,16 @@ private fun PageViewBody(
     // Each try to load: Try again, or the phone coming back online, makes
     // another.
     var attempt by remember(key) { mutableIntStateOf(0) }
-    // The tries and rounds seen to: only a new one, or a page out of date by
+    // The tries seen to: only a new one, or a page out of date by
     // the time it is back in sight, loads.
-    val seen = remember(key) { intArrayOf(0, round) }
-    LaunchedEffect(key, attempt, round, LocalPageVisit.current) {
+    val seen = remember(key) { intArrayOf(0) }
+    LaunchedEffect(key, attempt, LocalPageVisit.current) {
         val now = PageCache.get(key)
-        if (attempt == seen[0] && round == seen[1] && now?.fresh() == true) {
+        if (attempt == seen[0] && now?.fresh() == true) {
             if (page !== now.page) page = now.page
             return@LaunchedEffect
         }
         seen[0] = attempt
-        seen[1] = round
         // Its blanks are up, so what takes their place fades in.
         val waited = page?.shelves?.any { it.blank } != false
         var whole = false

@@ -344,6 +344,8 @@ export struct RowData {
     mixed-before: int,
     wrapped-cards-before: int,
     asides-before: int,
+    // Tonearm Mixes (kind 18) are somewhere above it.
+    mixes-before: bool,
     // kinds 2, 10 and 11: how far the strip is scrolled, 0 or less. The
     // window's own; Rust leaves it.
     strip-at: length,
@@ -388,6 +390,9 @@ export struct RowTally {
     // kind 20: an artist's column of the listener's own, whose room in the
     // list depends on the window's width.
     asides: int,
+    // kind 18: how many mixes the day's Tonearm Mixes have; -1 for none on
+    // the page.
+    mixes: int,
     others: int,
 }
 

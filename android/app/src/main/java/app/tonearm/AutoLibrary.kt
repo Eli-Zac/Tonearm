@@ -187,10 +187,7 @@ class AutoLibrary(private val core: Core) {
     private fun tabPage(tab: String): Page {
         pages[tab]?.let { (at, page) -> if (System.currentTimeMillis() - at < 120_000) return page }
         val page = when (tab) {
-            // Without Tonearm Mixes' card while it makes the mixes: nothing to play.
-            "home" -> core.home().let { home ->
-                home.copy(shelves = home.shelves.map { s -> s.copy(items = s.items.filter { it.browseId != DJ_MAKING }) }.filter { it.items.isNotEmpty() })
-            }
+            "home" -> core.home()
             "explore" -> core.explore()
             else -> core.library()
         }

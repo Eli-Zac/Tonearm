@@ -6,7 +6,7 @@ import { CoverRows, Edge, Fade, Icon, Scroll, Theme } from "look.slint";
 import { Blank, Now, PlayFace, Words } from "loading.slint";
 import { SongName } from "words.slint";
 import { Field, KeyCap, TipSource } from "controls.slint";
-import { Art } from "art.slint";
+import { Art, PlayRound } from "art.slint";
 import { SongSource } from "dragging.slint";
 import { ArtRow, ItemLine } from "rows.slint";
 import { OverlayRow } from "overlays.slint";
@@ -281,7 +281,7 @@ export component TopResult inherits Rectangle {
     }
     // Hover lightens the whole card, over the picture.
     Rectangle {
-        background: (touch.has-hover || play-touch.has-hover || line.hovered) && !Scroll.active ? #ffffff0e : transparent;
+        background: (touch.has-hover || go.hovered || line.hovered) && !Scroll.active ? #ffffff0e : transparent;
         animate background { duration: Fade.hover; }
     }
     SongSource {
@@ -328,32 +328,14 @@ export component TopResult inherits Rectangle {
                 menu => { root.menu(); }
             }
         }
-        // Always there, as the phone's. While this result plays it shows the
-        // bars, and pause once the mouse is on it.
-        Rectangle {
+        go := PlayRound {
             x: parent.width - 68px;
             y: (parent.height - self.height) / 2;
-            width: 48px;
-            height: 48px;
-            border-radius: 24px;
             opacity: root.item.bones ? 0 : 1;
             animate opacity { duration: Fade.arrive; easing: ease-out; }
-            background: (play-touch.has-hover && !Scroll.active) ? #ff6b84 : Theme.accent;
-            animate background { duration: Fade.hover; }
-            PlayFace {
-                face: Now.face(root.item.key, root.is-now, play-touch.has-hover && !Scroll.active);
-                tone: IconTone.dark;
-                role: IconRole.control;
-            }
-            TipSource {
-                tip: root.is-now && Now.playing ? "Pause" : "Play";
-                hovered: (play-touch.has-hover && !Scroll.active);
-                pressed: play-touch.pressed;
-            }
-            play-touch := TouchArea {
-                mouse-cursor: Scroll.active ? default : pointer;
-                clicked => { root.play(); }
-            }
+            key: root.item.key;
+            is-now: root.is-now;
+            clicked => { root.play(); }
         }
     }
 }

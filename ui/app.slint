@@ -56,7 +56,7 @@ import {
 } from "rows.slint";
 import { HomeSky, HomeSkyView, HomeTop, HomeTopRow, Opening, PageRow, Season } from "home.slint";
 import {
-    Appear, Card, CardGrid, CardWrap, Carousel, ChipRow, DevSwitch, DjCard, DjGenre, DjMaking,
+    Appear, Card, CardGrid, CardWrap, Carousel, ChipRow, DevSwitch, DjGenre, DjLead, DjShelf, DjShelves,
     EdgeFades, EpisodeRow, SectionHeader, SignInStrip, SongGrid, SongGrids, StripArrows, Strips, VideoCarousel,
 } from "cards.slint";
 import { ArtistAboutCard, ArtistColumn, ArtistSide, CreditRow } from "artist.slint";
@@ -101,7 +101,7 @@ export { BarsData, Now } from "loading.slint";
 export { Presses } from "controls.slint";
 export { SongDrag } from "dragging.slint";
 export { HomeSky, HelloFrame, HomeTop, Opening, Season } from "home.slint";
-export { SongGrids, VideoCards, DjGenre, DevSwitch, DjBit, DjCard, CardGrid } from "cards.slint";
+export { SongGrids, VideoCards, DjGenre, DevSwitch, DjLead, CardGrid } from "cards.slint";
 export { Hero, MeshPatch, Frames, Mesh, CoverFade } from "backdrop.slint";
 export { Frame } from "frame.slint";
 export { StatusPart, MixHeard } from "status.slint";
@@ -2023,6 +2023,7 @@ export component AppWindow inherits Window {
             + root.row-tally.grids * SongGrids.height
             + root.row-tally.chips * 52px
             + (root.row-tally.home > 0px ? root.row-tally.home + root.home-more(root.rows[0].style) : 0px)
+            + (root.row-tally.mixes >= 0 ? DjShelves.height(root.page-w, root.row-tally.mixes) : 0px)
             + root.row-tally.others * 120px
             + (root.row-tally.wrapped > 0 ? CardGrid.height(width - 32px, root.row-tally.wrapped-cards, root.row-tally.wrapped-wide) : 0px);
     }
@@ -2034,6 +2035,7 @@ export component AppWindow inherits Window {
         return row.top * 1px + (root.row-tally.home > 0px && row.top > 0 ? root.home-more(root.rows[0].style) : 0px)
             + row.heroes-before * (hero-height + 12px) + row.mixed-before * 34px * mix-level
             + row.asides-before * root.aside-room
+            + (row.mixes-before ? DjShelves.height(root.page-w, root.row-tally.mixes) : 0px)
             + (row.wrapped-cards-before > 0 ? CardGrid.height(width - 32px, row.wrapped-cards-before, root.row-tally.wrapped-wide) : 0px);
     }
     // How far the page list is scrolled, exactly: the row at the top of
@@ -2064,9 +2066,9 @@ export component AppWindow inherits Window {
             : kind == 12 ? 52px
             : kind == 16 ? 56px
             : kind == 17 ? 104px
-            // Tonearm Mixes' making card, shrinking to its strip when made.
-            : kind == 18 ? (style == 3 ? 72px : 120px - 48px * DjCard.small)
-            // A row taken off in place, as yesterday's Tonearm Mixes.
+            // The day's Tonearm Mixes, `style` of them.
+            : kind == 18 ? DjShelves.height(root.page-w, style)
+            // Kept for a section with nothing to show.
             : kind == 19 ? 0px
             : kind == 20 ? root.aside-room
             : kind == 21 ? 206px
@@ -3018,6 +3020,7 @@ export component AppWindow inherits Window {
                                     at: row.strip-at;
                                     moved(x) => { row.strip-at = x; }
                                     cards: row.cards;
+                                    ranked: row.style == 1;
                                     activated(id) => { root.item-activated(id); }
                                     play(id) => { root.item-play(id); }
                                     rested(id) => { root.item-rested(id); }
@@ -3078,36 +3081,20 @@ export component AppWindow inherits Window {
                                     item: row.cards[0];
                                     activated => { root.item-activated(row.cards[0].id); }
                                 }
-                                // Style 1: today's mixes are made, it fades out.
-                                if row.kind == 18 && row.bones: Bone {
-                                    x: Edge.page;
-                                    y: 8px;
-                                    width: parent.width - 2 * Edge.page;
-                                    height: 56px;
-                                    corner: Theme.radius;
+                                if row.kind == 18: DjShelf {
+                                    y: 0;
+                                    width: parent.width;
+                                    lead: row.item;
+                                    mixes: row.cards;
+                                    bones: row.bones;
+                                    activated(id) => { root.item-activated(id); }
+                                    play(id) => { root.item-play(id); }
+                                    open(b) => { root.open-browse(b); }
+                                    menu(id) => { root.show-menu(0, id); }
                                 }
-                                if row.kind == 18 && !row.bones: DjMaking {
-                                    // The bump jolts it side to side, tilting.
-                                    x: Edge.page + DjCard.shake-x * 1px;
-                                    y: 8px;
-                                    width: parent.width - 2 * Edge.page;
-                                    height: row.style == 3 ? 56px : 104px - 48px * DjCard.small;
-                                    strip: row.style == 3;
-                                    transform-rotation: DjCard.shake-r * 1deg;
-                                    property <bool> made;
-                                    init => { self.made = self.opacity <= 1; }
-                                    opacity: row.style == 1 || (!self.made && Arriving.now) ? 0 : 1;
-                                    animate opacity { duration: 340ms; easing: ease-in; }
-                                }
-                                // Style 9 fades out (Tonearm Mixes before
-                                // today's), style 8 fades in (today's).
                                 if row.kind == 2: Carousel {
-                                    property <bool> shown: row.style != 8;
-                                    init => { self.shown = true; }
                                     y: 0;
                                     height: root.row-height(row.kind, row.style, "");
-                                    opacity: row.style == 9 || !self.shown ? 0 : 1;
-                                    animate opacity { duration: 400ms; easing: ease-out; }
                                     x: Edge.page - Edge.card;
                                     width: parent.width - 2 * (Edge.page - Edge.card);
                                     at: row.strip-at;
@@ -3945,7 +3932,7 @@ export component AppWindow inherits Window {
                                 padding: 20px;
                                 SettingRow {
                                     title: "Pulse with the bass";
-                                    subtitle: "The full screen cover grows a little on each bass hit, in time with the song. Once Tonearm has analysed the song.";
+                                    subtitle: "The full screen cover grows a little on each bass hit, in time with the song, once Tonearm has analysed it.";
                                     VerticalLayout {
                                         alignment: center;
                                         Switch {
@@ -4057,10 +4044,9 @@ export component AppWindow inherits Window {
                     SettingsHeading {
                         title: "Sound";
                     }
-                    Rectangle {
-                        max-width: 880px;
-                        border-radius: Theme.radius;
-                        background: #ffffff0a;
+                    SettingCard {
+                        inset: 0px;
+                        gap: 0px;
                         ChoiceSetting {
                             title: "Playback quality";
                             about: "Low uses the least data, at 48 kbps. Normal is 128 kbps. High is the best YouTube has for the song (256 kbps for some), and drops to Normal on a slow connection; Always high never does.";
@@ -4068,11 +4054,7 @@ export component AppWindow inherits Window {
                             selected <=> root.quality-wifi-choice;
                             changed(i) => { root.quality-choice-changed(0, i); }
                         }
-                    }
-                    Rectangle {
-                        max-width: 880px;
-                        border-radius: Theme.radius;
-                        background: #ffffff0a;
+                        SettingsDivider { }
                         ChoiceSetting {
                             title: "Playback quality on a metered connection";
                             about: "The same, while Windows counts the connection as metered, such as a phone's hotspot set that way.";
@@ -4080,11 +4062,7 @@ export component AppWindow inherits Window {
                             selected <=> root.quality-metered-choice;
                             changed(i) => { root.quality-choice-changed(1, i); }
                         }
-                    }
-                    Rectangle {
-                        max-width: 880px;
-                        border-radius: Theme.radius;
-                        background: #ffffff0a;
+                        SettingsDivider { }
                         ChoiceSetting {
                             title: "Volume levelling";
                             about: "Plays every song at about the same loudness, using YouTube's own measure of each one. Loud also lifts quiet songs a little.";
@@ -4092,48 +4070,42 @@ export component AppWindow inherits Window {
                             selected <=> root.levelling-choice;
                             changed(i) => { root.levelling-choice-changed(i); }
                         }
-                    }
-                    SubpageRow {
-                        icon: Icons.equaliser;
-                        title: "Equaliser";
-                        subtitle: root.equaliser.on ? root.equaliser.presets[root.equaliser-preset] : "Off";
-                        clicked => { root.settings-page = 15; }
+                        SettingsDivider { }
+                        SubpageRow {
+                            grouped: true;
+                            title: "Equaliser";
+                            subtitle: root.equaliser.on ? root.equaliser.presets[root.equaliser-preset] : "Off";
+                            clicked => { root.settings-page = 15; }
+                        }
                     }
                     SettingsHeading {
                         title: "Between songs";
                     }
-                    Rectangle {
-                        max-width: 880px;
-                        border-radius: Theme.radius;
-                        background: #ffffff0a;
-                        VerticalLayout {
-                            ChoiceSetting {
-                                title: "Crossfade";
-                                about: "Basic fades from song to song the same way every time. Automix mixes like a DJ: it listens to each song first, beat matches the next one in on the phrase, and skips a silent intro. Playlists in mix mode always mix.";
-                                options: ["Off", "Basic", "Automix"];
-                                selected <=> root.crossfade-type-choice;
-                                changed(i) => { root.crossfade-type-choice-changed(i); }
-                            }
-                            // How long, for Basic: Automix picks its own length from the bars.
-                            if root.crossfade-type-choice == 1: HorizontalLayout {
-                                padding-left: 20px;
-                                padding-right: 20px;
-                                padding-bottom: 20px;
-                                StepSlider {
-                                    labels: ["1 s", "2 s", "3 s", "4 s", "6 s", "8 s", "10 s", "12 s"];
-                                    value: max(0, root.crossfade-choice - 1);
-                                    picked(i) => {
-                                        root.crossfade-choice = i + 1;
-                                        root.crossfade-choice-changed(i + 1);
-                                    }
+                    SettingCard {
+                        inset: 0px;
+                        gap: 0px;
+                        ChoiceSetting {
+                            title: "Crossfade";
+                            about: "Basic fades from song to song the same way every time. Automix mixes like a DJ: it listens to each song first, beat matches the next one in on the phrase, and skips a silent intro. Playlists in mix mode always mix.";
+                            options: ["Off", "Basic", "Automix"];
+                            selected <=> root.crossfade-type-choice;
+                            changed(i) => { root.crossfade-type-choice-changed(i); }
+                        }
+                        // How long, for Basic: Automix picks its own length from the bars.
+                        if root.crossfade-type-choice == 1: HorizontalLayout {
+                            padding-left: 20px;
+                            padding-right: 20px;
+                            padding-bottom: 20px;
+                            StepSlider {
+                                labels: ["1 s", "2 s", "3 s", "4 s", "6 s", "8 s", "10 s", "12 s"];
+                                value: max(0, root.crossfade-choice - 1);
+                                picked(i) => {
+                                    root.crossfade-choice = i + 1;
+                                    root.crossfade-choice-changed(i + 1);
                                 }
                             }
                         }
-                    }
-                    Rectangle {
-                        max-width: 880px;
-                        border-radius: Theme.radius;
-                        background: #ffffff0a;
+                        SettingsDivider { }
                         HorizontalLayout {
                             padding: 20px;
                             SettingRow {
@@ -4151,10 +4123,9 @@ export component AppWindow inherits Window {
                     SettingsHeading {
                         title: "Videos and TV";
                     }
-                    Rectangle {
-                        max-width: 880px;
-                        border-radius: Theme.radius;
-                        background: #ffffff0a;
+                    SettingCard {
+                        inset: 0px;
+                        gap: 0px;
                         ChoiceSetting {
                             title: "Music videos";
                             about: "A music video plays in the cover's place, in step with the song. Wi-Fi only keeps to the still frame on a metered connection, such as a phone's hotspot.";
@@ -4162,12 +4133,13 @@ export component AppWindow inherits Window {
                             selected <=> root.videos-choice;
                             changed(i) => { root.videos-choice-changed(i); }
                         }
-                    }
-                    SubpageRow {
-                        icon: Icons.tv;
-                        title: "What the TV shows";
-                        subtitle: "Lyrics, album cover, song titles and up next";
-                        clicked => { root.settings-page = 20; }
+                        SettingsDivider { }
+                        SubpageRow {
+                            grouped: true;
+                            title: "What the TV shows";
+                            subtitle: "Lyrics, album cover, song titles and up next";
+                            clicked => { root.settings-page = 20; }
+                        }
                     }
                 }
                 ScrollThumb {
@@ -4933,14 +4905,6 @@ export component AppWindow inherits Window {
                                     font-size: 14px;
                                     wrap: word-wrap;
                                 }
-                                HorizontalLayout {
-                                    alignment: start;
-                                    padding-top: 6px;
-                                    PillButton {
-                                        text: "Report a problem";
-                                        clicked => { root.report-problem(); }
-                                    }
-                                }
                             }
                             if root.update-busy: VerticalLayout {
                                 alignment: center;
@@ -4972,10 +4936,21 @@ export component AppWindow inherits Window {
                     SettingsHeading {
                         title: "For fixing problems";
                     }
-                    Rectangle {
-                        max-width: 880px;
-                        border-radius: Theme.radius;
-                        background: #ffffff0a;
+                    SettingCard {
+                        inset: 0px;
+                        gap: 0px;
+                        HorizontalLayout {
+                            padding: 20px;
+                            SettingRow {
+                                title: "Report a problem";
+                                subtitle: "Opens a form on GitHub to fill in.";
+                                PillButton {
+                                    text: "Report";
+                                    clicked => { root.report-problem(); }
+                                }
+                            }
+                        }
+                        SettingsDivider { }
                         HorizontalLayout {
                             padding: 20px;
                             SettingRow {
@@ -4994,12 +4969,13 @@ export component AppWindow inherits Window {
                                 }
                             }
                         }
-                    }
-                    SubpageRow {
-                        icon: Icons.text;
-                        title: "Status line";
-                        subtitle: "More about the stream, under the seek bar";
-                        clicked => { root.settings-page = 14; }
+                        SettingsDivider { }
+                        SubpageRow {
+                            grouped: true;
+                            title: "Status line";
+                            subtitle: "More about the stream, under the seek bar";
+                            clicked => { root.settings-page = 14; }
+                        }
                     }
                 }
                 ScrollThumb {
@@ -5075,10 +5051,9 @@ export component AppWindow inherits Window {
                     SettingsHeading {
                         title: "Downloads";
                     }
-                    Rectangle {
-                        max-width: 880px;
-                        border-radius: Theme.radius;
-                        background: #ffffff0a;
+                    SettingCard {
+                        inset: 0px;
+                        gap: 0px;
                         VerticalLayout {
                             padding: 20px;
                             SwitchedSlider {
@@ -5090,16 +5065,12 @@ export component AppWindow inherits Window {
                                 changed(i) => { root.smart-choice-changed(i); }
                             }
                         }
-                    }
-                    Rectangle {
-                        max-width: 880px;
-                        border-radius: Theme.radius;
-                        background: #ffffff0a;
+                        SettingsDivider { }
                         HorizontalLayout {
                             padding: 20px;
                             SettingRow {
                                 title: "Download on a metered connection";
-                                subtitle: "Off, downloads wait for one that isn't. Smart downloads, and new songs in playlists you have downloaded, always do.";
+                                subtitle: "When this is off, downloads wait for an unmetered connection. Smart downloads, and new songs in playlists you have downloaded, always wait.";
                                 Switch {
                                     on: root.downloads-metered;
                                     toggled(on) => {
@@ -5109,11 +5080,7 @@ export component AppWindow inherits Window {
                                 }
                             }
                         }
-                    }
-                    Rectangle {
-                        max-width: 880px;
-                        border-radius: Theme.radius;
-                        background: #ffffff0a;
+                        SettingsDivider { }
                         ChoiceSetting {
                             title: "Download quality";
                             about: "The quality songs download at. A song already in the cache at that quality or better is kept rather than fetched again.";
@@ -5140,7 +5107,7 @@ export component AppWindow inherits Window {
                                 changed(i) => { root.cache-choice-changed(i); }
                             }
                             SettingRow {
-                                title: "Storage";
+                                title: "Space used";
                                 subtitle: root.storage-note;
                                 PillButton {
                                     text: "Clear cache";
@@ -5480,7 +5447,7 @@ export component AppWindow inherits Window {
                         wrap: word-wrap;
                     }
                     if root.tonearm-email == "": Section {
-                        title: "Tonearm";
+                        title: "Sign in";
                         logo: @image-url("tonearm-wave.svg");
                         brand: #ec343a;
                         about: "Sign in with your email. Your settings and pins follow you to every device you sign in on. Tonearm emails you a six digit code; there is no password.";
@@ -5538,7 +5505,7 @@ export component AppWindow inherits Window {
                         }
                     }
                     if root.tonearm-email != "": Section {
-                        title: "Tonearm";
+                        title: "Your account";
                         logo: @image-url("tonearm-wave.svg");
                         brand: #ec343a;
                         about: "This account's settings follow you to every device signed in to it.";
@@ -5723,7 +5690,7 @@ export component AppWindow inherits Window {
                         wrap: word-wrap;
                     }
                     Section {
-                        title: "YouTube Music";
+                        title: root.signed-in ? "Your account" : "Sign in";
                         logo: @image-url("youtubemusic.svg");
                         brand: #ff0000;
                         about: root.signed-in
@@ -5831,7 +5798,7 @@ export component AppWindow inherits Window {
                     // the sign in window picks up, or these steps show how
                     // to copy by hand. First, as most people want only it.
                     Section {
-                        title: "Spotify sign in";
+                        title: root.canvas-linked ? "Your account" : "Sign in";
                         logo: @image-url("spotify.svg");
                         brand: #1db954;
                         about: "Your Spotify library, playlist sync and Canvas need your Spotify sign in. Free accounts work too.";
@@ -5939,7 +5906,7 @@ export component AppWindow inherits Window {
                         wrap: word-wrap;
                     }
                     Section {
-                        title: "Last.fm";
+                        title: "Scrobbling";
                         logo: @image-url("lastfm.svg");
                         brand: #d51007;
                         about: "Keeps a record of what you listen to. A track scrobbles after it has played for half its duration or four minutes." + (root.lastfm-builtin ? "" : " This build has no Last.fm keys of its own. Enter an API key and shared secret from last.fm/api/account/create.");
@@ -6112,7 +6079,7 @@ export component AppWindow inherits Window {
                         wrap: word-wrap;
                     }
                     Section {
-                        title: "Discord";
+                        title: "On your profile";
                         logo: @image-url("discord.svg");
                         brand: #5865f2;
                         about: "Shows what you play on your Discord profile." + (root.discord-builtin ? "" : " This build has no Discord application of its own. Enter the application ID of an app you create at discord.com/developers.");
@@ -6128,7 +6095,7 @@ export component AppWindow inherits Window {
                             status: root.discord-status;
                         }
                     }
-                    // Each setting in a card of its own, as on Playback.
+                    // Each setting in a card of its own.
                     SettingCard {
                         inset: 0px;
                         ChoiceSetting {

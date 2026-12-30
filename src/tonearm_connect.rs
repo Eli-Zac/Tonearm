@@ -305,7 +305,7 @@ impl App {
             Todo::Party(ticket) => self.party_from_account(ticket),
             Todo::Stealth(on) => self.stealth_follow(on),
             Todo::SyncSettings => self.sync_settings_soon(),
-            Todo::DjMaking => self.dj_making_elsewhere(),
+            Todo::DjMaking => self.mixes_begun_elsewhere(),
             Todo::Enhance(song) => self.enhance(song, true),
             Todo::Enhanced(told) => self.toast(told),
             Todo::AssistantCall { id, tool, arguments } => self.assistant_call_from_cloud(id, tool, arguments),

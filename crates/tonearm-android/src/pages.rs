@@ -145,6 +145,9 @@ pub enum ShelfLayout {
     /// Big cards nearly the width of the screen, the title over the art,
     /// one after the other: "Your daily discover".
     Feature,
+    /// The day's Tonearm Mixes: Tonearm DJ, its first item, as a big card,
+    /// and the rest rows under it.
+    Mixes,
 }
 
 #[derive(uniffi::Record, Clone, Debug)]
@@ -403,6 +406,7 @@ pub(crate) fn shelf(s: &model::Shelf) -> Shelf {
                 model::Layout::Grid => ShelfLayout::Grid,
                 model::Layout::Wide => ShelfLayout::Wide,
                 model::Layout::Feature => ShelfLayout::Feature,
+                model::Layout::Mixes => ShelfLayout::Mixes,
                 model::Layout::Cards | model::Layout::Wrapped => ShelfLayout::Cards,
             }
         },
@@ -412,6 +416,10 @@ pub(crate) fn shelf(s: &model::Shelf) -> Shelf {
             .map(|i| {
                 let mut out = item(i);
                 out.row_line = item_line::line(i, Place::ShortRow, list);
+                // All of them are mixed playlists, so a row says whose songs.
+                if s.layout == model::Layout::Mixes {
+                    (out.mixed, out.row_line) = (false, i.subtitle.clone());
+                }
                 // A big card nearly the screen's width wants sharper art.
                 if s.layout == model::Layout::Feature {
                     out.thumb = art(&i.thumb, 1080);
@@ -421,9 +429,7 @@ pub(crate) fn shelf(s: &model::Shelf) -> Shelf {
             .collect(),
         more_id: s.more.as_ref().map(|(id, _)| id.clone()),
         more_params: s.more.as_ref().and_then(|(_, params)| params.clone()),
-        ranked: !s.carousel
-            && (tonearm_core::explore::is_chart(s)
-                || s.items.iter().any(|i| i.trend != model::Trend::None)),
+        ranked: tonearm_core::explore::is_ranked(s),
         blank: false,
     }
 }

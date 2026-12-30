@@ -13,7 +13,6 @@ mod flow;
 mod casting;
 mod collab;
 mod detail;
-mod dj_card;
 mod downloading;
 mod fonts;
 mod frames;
@@ -48,6 +47,7 @@ mod save_file;
 mod share_transition;
 mod mix_report;
 mod mix_share;
+mod mixes;
 #[cfg(windows)]
 mod shell;
 mod stealth;
@@ -231,16 +231,6 @@ fn replay_pointer_of(weak: slint::Weak<AppWindow>, after: Duration) {
     });
     #[cfg(not(windows))]
     let _ = (weak, after);
-}
-
-fn is_dj_making(item: &Item) -> bool {
-    item.browse_id.as_deref() == Some("tonearm:dj:making")
-}
-
-/// Tonearm Mixes' card while it says today's mixes are being made, not the
-/// strip it is otherwise.
-fn is_dj_making_now(item: &Item) -> bool {
-    is_dj_making(item) && item.subtitle == tonearm_core::dj::MAKING_SUBTITLE
 }
 
 /// Home's row of mood chips, the one each is picked for lit.
@@ -1067,6 +1057,8 @@ struct App {
     /// Syncs every pair now and then, while Tonearm is open.
     sync_timer: Timer,
     dj_timer: Timer,
+    /// Watches the mixes being made while Home shows them (`mixes`).
+    mixes_timer: Timer,
     /// Brings the shared settings and pins in step with the Tonearm account.
     settings_timer: Timer,
     /// Looks for changed playlists every minute.
@@ -2332,11 +2324,7 @@ impl App {
                     page.shelves = self.under_shortcuts(page.shelves);
                 }
                 self.page.borrow_mut().sections.clear();
-                let card = page.shelves.iter().any(|s| s.items.iter().any(is_dj_making));
                 self.show(generation, Ok(page));
-                if card {
-                    self.tick_dj_card();
-                }
                 if fresh {
                     return;
                 }
@@ -2769,95 +2757,6 @@ impl App {
                     if made && home && !app.ui.window().is_visible() {
                         app.open(Route::Home, false);
                     }
-                });
-            });
-        });
-    }
-
-    /// Another of the account's devices began making Tonearm Mixes:
-    /// Home, if it shows without the card, loads again to show it.
-    pub(crate) fn dj_making_elsewhere(self: &Rc<Self>) {
-        let home = matches!(self.history.borrow().last(), Some(Route::Home));
-        // Once per making: a card shrunk after the last one keeps its item.
-        if home {
-            self.refresh_page();
-        }
-    }
-
-    /// While Home shows Tonearm Mixes' card for the mixes being made: its
-    /// title says what Tonearm Mixes is up to, each second, and Home is fetched
-    /// again once they're made.
-    fn tick_dj_card(self: &Rc<Self>) {
-        let (showing, covered, done) = (Rc::downgrade(self), Rc::downgrade(self), Rc::downgrade(self));
-        dj_card::start(
-            &self.ui,
-            move || showing.upgrade().is_some_and(|app| app.page.borrow().items.iter().any(is_dj_making)),
-            // Under full screen Now playing, or the window hidden.
-            move || covered.upgrade().is_some_and(|app| app.ui.get_np_expanded() || app.hidden.get() || app.out_of_sight.get()),
-            move || {
-                if let Some(app) = done.upgrade() {
-                    if !tonearm_core::dj::is_new_day() {
-                        app.swap_dj_row();
-                    }
-                }
-            },
-        );
-    }
-
-    /// Today's Tonearm Mixes made while Home showed the card for them:
-    /// the card, and the mixes there were under it, fade out, and today's
-    /// fade in in their place. The rest of Home stays as it is.
-    fn swap_dj_row(self: &Rc<Self>) {
-        let client = self.client.clone();
-        let generation = self.page.borrow().generation;
-        std::thread::spawn(move || {
-            let mixes = tonearm_core::dj::mixes(&client);
-            let fresh = tonearm_core::dj::shelf(&mixes).map(|s| s.items).unwrap_or_default();
-            on_ui(move |app| {
-                let rows = app.page.borrow().rows.clone();
-                if app.page.borrow().generation != generation {
-                    return;
-                }
-                let Some(at) = (0..rows.row_count()).find(|&r| rows.row_data(r).is_some_and(|row| row.kind == 18)) else { return };
-                // The card stays, shrunk to its strip; the mixes there were,
-                // in the row under it, fade out for today's.
-                if let Some(mut row) = rows.row_data(at) {
-                    row.style = 2;
-                    rows.set_row_data(at, row);
-                }
-                let old = rows.row_data(at + 1).is_some_and(|row| row.kind == 2);
-                if let Some(mut row) = rows.row_data(at + 1).filter(|_| old) {
-                    row.style = 9;
-                    rows.set_row_data(at + 1, row);
-                }
-                let weak = Rc::downgrade(app);
-                slint::Timer::single_shot(Duration::from_millis(360), move || {
-                    let Some(app) = weak.upgrade() else { return };
-                    if app.page.borrow().generation != generation {
-                        return;
-                    }
-                    let fresh: Vec<Item> = fresh.into_iter().filter(|i| !is_dj_making(i)).collect();
-                    let cards = Rc::new(VecModel::<ItemData>::default());
-                    let mut next_id = app.page.borrow().items.len();
-                    for (index, item) in fresh.into_iter().enumerate() {
-                        let target = Target::Page { generation, id: next_id };
-                        cards.push(app.item_data(&item, next_id, 192, target));
-                        let mut page = app.page.borrow_mut();
-                        page.places.push(Place::Card(cards.clone(), index));
-                        page.items.push(item);
-                        next_id += 1;
-                    }
-                    // Rows keep their places, as the page's places count
-                    // them: the row under the card, the old mixes' or an
-                    // empty one kept for them, becomes today's mixes.
-                    let empty = cards.row_count() == 0;
-                    rows.set_row_data(at + 1, RowData {
-                        kind: if empty { 19 } else { 2 },
-                        style: 8,
-                        cards: ModelRc::from(cards),
-                        ..RowData::default()
-                    });
-                    app.tally_rows();
                 });
             });
         });
@@ -3482,7 +3381,7 @@ impl App {
     /// Call whenever rows come or go, or a song's transition chip does.
     fn tally_rows(&self) {
         let rows = self.page.borrow().rows.clone();
-        let mut t = RowTally::default();
+        let mut t = RowTally { mixes: -1, ..RowTally::default() };
         let home_height = |row: &RowData| self.ui.global::<HomeTop>().invoke_height(row.style);
         // The list's own songs are a line each in the Compact view.
         let dense = self.ui.get_list_dense();
@@ -3505,6 +3404,7 @@ impl App {
                 || row.mixed_before != t.mixed
                 || row.wrapped_cards_before != t.wrapped_cards
                 || row.asides_before != t.asides
+                || row.mixes_before != (t.mixes >= 0)
             {
                 let mut placed = row.clone();
                 placed.top = top;
@@ -3512,6 +3412,7 @@ impl App {
                 placed.mixed_before = t.mixed;
                 placed.wrapped_cards_before = t.wrapped_cards;
                 placed.asides_before = t.asides;
+                placed.mixes_before = t.mixes >= 0;
                 rows.set_row_data(index, placed);
             }
             if Some(index) == aside_row {
@@ -3535,13 +3436,11 @@ impl App {
                 17 => 104.0,
                 // A podcast's episode.
                 21 => 206.0,
-                // Tonearm Mixes' card, shrunk to its strip once made.
-                18 if row.style >= 2 => 72.0,
                 12 => 52.0,
-                // The hero, wrapped cards and an artist's column vary;
-                // counted below.
-                4 | 13 | 20 => 0.0,
-                // A row taken off in place, as yesterday's Tonearm Mixes.
+                // The hero, wrapped cards, Tonearm Mixes and an artist's
+                // column vary; counted below.
+                4 | 13 | 18 | 20 => 0.0,
+                // Kept for a section with nothing to show.
                 19 => 0.0,
                 home_top::TOP => home_height(&row),
                 _ => 120.0,
@@ -3581,6 +3480,7 @@ impl App {
                     // Popular's height, from its heading to here.
                     self.ui.set_aside_beside(top - aside_top);
                 }
+                18 => t.mixes = row.style,
                 19 => {}
                 home_top::TOP => t.home += home_height(&row),
                 _ => t.others += 1,
@@ -3798,26 +3698,9 @@ impl App {
                 made.mores.push(more);
             }
         }
-        // Tonearm Mixes' card, a row of its own across the page, nothing to
-        // click, above the mixes: making today's, or (style 3) the strip
-        // counting down to the next. Style 2 is the card shrinking to it.
-        let mut shelf = shelf;
-        if let Some(making) = shelf.items.iter().position(is_dj_making) {
-            let item = shelf.items.remove(making);
-            made.places.push(Place::Row(at + made.rows.len()));
-            made.rows.push(RowData {
-                kind: 18,
-                style: if is_dj_making_now(&item) { 0 } else { 3 },
-                title: item.title.as_str().into(),
-                ..RowData::default()
-            });
-            made.items.push(item);
-            made.next_id += 1;
-            if shelf.items.is_empty() {
-                // An empty row under it, for today's mixes once made.
-                made.rows.push(RowData { kind: 19, ..RowData::default() });
-                return;
-            }
+        // Tonearm DJ's card with the mixes beside it, one row.
+        if shelf.layout == Layout::Mixes {
+            return self.mixes_row(shelf, at, made);
         }
         // The artist's top songs are numbered like a chart.
         let style = match kind {
@@ -3853,6 +3736,7 @@ impl App {
                 })
                 .flatten();
             let joined = carry_on.is_some();
+            let ranked = tonearm_core::explore::is_ranked(&shelf);
             let cards = carry_on.unwrap_or_default();
             let start = cards.row_count();
             for (index, item) in shelf.items.into_iter().enumerate() {
@@ -3873,7 +3757,7 @@ impl App {
                         }
                         data
                     }
-                    Layout::Cards | Layout::Wrapped | Layout::Feature => {
+                    Layout::Cards | Layout::Wrapped | Layout::Feature | Layout::Mixes => {
                         self.item_data(&item, made.next_id, 192, target)
                     }
                 };
@@ -3883,7 +3767,8 @@ impl App {
                 made.items.push(item);
                 made.next_id += 1;
             }
-            let tiles = cards.row_count() > 0 && cards.iter().all(|card| matches!(card.tile, 1..=3));
+            // Explore's tiles and moods have no line under their names.
+            let tiles = cards.row_count() > 0 && cards.iter().all(|card| card.card_line.is_empty() && card.tile < 4);
             if !joined { made.rows.push(RowData {
                 kind: match shelf.layout {
                     _ if sign_in => 17,
@@ -3892,10 +3777,14 @@ impl App {
                     Layout::Wide => 11,
                     Layout::Wrapped => 13,
                     // The phone's big cards; here, cards as any shelf's.
-                    Layout::Cards | Layout::Feature => 2,
+                    Layout::Cards | Layout::Feature | Layout::Mixes => 2,
                 },
                 // Wrapped videos keep their wide frames.
-                style: if tiles { 2 } else { i32::from(wrap && shelf.layout == Layout::Wide) },
+                style: match shelf.layout {
+                    Layout::Grid => i32::from(ranked),
+                    _ if tiles => 2,
+                    layout => i32::from(wrap && layout == Layout::Wide),
+                },
                 cards: ModelRc::from(cards),
                 ..RowData::default()
             }); }
@@ -11374,7 +11263,7 @@ fn main() -> Result<(), slint::PlatformError> {
         probe(&args[1..]);
         return Ok(());
     }
-    // For testing the card shown while Tonearm Mixes makes today's mixes:
+    // For testing what Home shows while today's Tonearm Mixes are made:
     // they're made again (`tonearm --dj-remake`).
     if args.iter().any(|a| a == "--dj-remake") {
         tonearm_core::dj::remake();
@@ -11602,6 +11491,7 @@ fn main() -> Result<(), slint::PlatformError> {
         syncing: Cell::new(false),
         sync_timer: Timer::default(),
         dj_timer: Timer::default(),
+        mixes_timer: Timer::default(),
         settings_timer: Timer::default(),
         check_timer: Timer::default(),
         soon_timer: Timer::default(),

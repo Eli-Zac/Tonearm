@@ -381,6 +381,9 @@ pub enum Layout {
     /// that is one row of cards draws them. Library's own grid keeps this
     /// under the row of Spotify playlists.
     Wrapped,
+    /// The day's Tonearm Mixes: the first item, Tonearm DJ, a big card, and
+    /// the rest rows beside it.
+    Mixes,
 }
 
 /// A chip over Home, such as "Relax" or "Workout": Home again, picked for

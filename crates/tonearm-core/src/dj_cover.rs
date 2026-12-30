@@ -48,6 +48,158 @@ pub fn live() -> String {
     format!("file:{}", file.display())
 }
 
+/// The record on Tonearm DJ's card, as `file:` links: the disc, see-through
+/// round it, which turns; and the covers' colours to light the card behind
+/// it, a few pixels to be stretched over it.
+pub struct Record {
+    pub disc: String,
+    pub glow: String,
+}
+
+/// The disc's side, in pixels.
+const DISC: u32 = 640;
+const GLOW: u32 = 24;
+
+/// The record cut from these mixes' covers: drawn by `draw_all`, a plain
+/// black one until then.
+pub fn record(looks: &[Look]) -> Record {
+    let link = |file: &Path| format!("file:{}", file.display());
+    let Some(folder) = crate::store::data_dir().map(|d| d.join("dj")) else {
+        return Record { disc: String::new(), glow: String::new() };
+    };
+    let cut = record_files(&folder, looks);
+    let (disc, glow) = if cut.0.exists() && cut.1.exists() { cut } else { record_files(&folder, &[]) };
+    if !disc.exists() || !glow.exists() {
+        let _ = draw_record(&[], &disc, &glow);
+    }
+    Record { disc: link(&disc), glow: link(&glow) }
+}
+
+/// Where the record of these mixes is kept, by the covers it is cut from.
+fn record_files(folder: &Path, looks: &[Look]) -> (PathBuf, PathBuf) {
+    // A new way to draw it gets a new number.
+    let names: Vec<String> =
+        sliced(looks).filter_map(|(_, f)| Some(f.file_name()?.to_string_lossy().into_owned())).collect();
+    let name = format!("record3-{:016x}", hash(&names.join("/")));
+    (folder.join(format!("{name}.png")), folder.join(format!("{name}-glow.png")))
+}
+
+/// The mixes with a slice, and their covers: those drawn. Tonearm Radio, all
+/// of them at once, has none.
+fn sliced(looks: &[Look]) -> impl Iterator<Item = (&Look, PathBuf)> {
+    looks.iter().filter(|l| l.label != "radio").filter_map(|l| Some((l, l.file()?))).filter(|(_, f)| f.exists())
+}
+
+/// The strip of a cover with the most to see: not a plain colour, nor a pale
+/// logo.
+fn clearest(cover: &Path) -> Option<image::RgbImage> {
+    let contrast = |strip: &image::RgbImage| {
+        let grey = |p: &image::Rgb<u8>| (p.0[0] as f32 + p.0[1] as f32 + p.0[2] as f32) / 3.0;
+        let count = (strip.width() * strip.height()).max(1) as f32;
+        let mean = strip.pixels().map(grey).sum::<f32>() / count;
+        strip.pixels().map(|p| (grey(p) - mean).powi(2)).sum::<f32>() / count
+    };
+    (0..3)
+        .filter_map(|n| Some(image::open(strip_file(cover, n)).ok()?.to_rgb8()))
+        .max_by(|a, b| contrast(a).total_cmp(&contrast(b)))
+}
+
+fn hash(text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3))
+}
+
+/// Draws the disc, a slice of each cover, and the glow of their colours.
+fn draw_record(looks: &[Look], disc: &Path, glow: &Path) -> Result<(), String> {
+    let slices: Vec<(image::RgbImage, [f32; 3])> = sliced(looks)
+        .filter_map(|(l, file)| Some((clearest(&file)?, rgb(&l.mid))))
+        .collect();
+    if let Some(folder) = disc.parent() {
+        std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
+    }
+    let save = |picture: image::RgbaImage, file: &Path| -> Result<(), String> {
+        let part = file.with_extension("part");
+        picture.save_with_format(&part, image::ImageFormat::Png).map_err(|e| e.to_string())?;
+        std::fs::rename(&part, file).map_err(|e| e.to_string())
+    };
+    let covers: Vec<_> = slices.iter().map(|(cover, _)| cover).collect();
+    save(disc_of(&covers), disc)?;
+    save(glow_of(&slices.iter().map(|(_, colour)| *colour).collect::<Vec<_>>()), glow)
+}
+
+/// Which slice of `count` a point is in, going round from the top, and how
+/// far it is from the slice's edges, in turns.
+fn slice_at(x: f32, y: f32, count: usize) -> (usize, f32) {
+    let turn = (x.atan2(-y) / std::f32::consts::TAU).rem_euclid(1.0) * count as f32;
+    let within = turn.fract();
+    (turn as usize % count, within.min(1.0 - within) / count as f32)
+}
+
+fn disc_of(covers: &[&image::RgbImage]) -> image::RgbaImage {
+    use std::f32::consts::{PI, TAU};
+    // The black of a record, between the slices and with no covers.
+    const VINYL: [f32; 3] = [16.0, 16.0, 19.0];
+    let r = DISC as f32 / 2.0;
+    // A slice shows its photo at the height faces are at, midway
+    // between the label and the rim, as wide as the slice is there, and with
+    // its top to the rim, so each is upright as it comes round to the top.
+    let half = PI / covers.len().max(1) as f32;
+    let (middle, across) = if covers.len() > 1 { (0.65, 2.0 * half.sin()) } else { (0.0, 2.0) };
+    image::RgbaImage::from_fn(DISC, DISC, |px, py| {
+        let (x, y) = ((px as f32 + 0.5 - r) / r, (py as f32 + 0.5 - r) / r);
+        let out = x.hypot(y);
+        let edge = ((1.0 - out) * r).clamp(0.0, 1.0);
+        if edge == 0.0 {
+            return image::Rgba([0; 4]);
+        }
+        let mut colour = VINYL;
+        if !covers.is_empty() {
+            let (n, from_edge) = slice_at(x, y, covers.len());
+            let at = (n as f32 + 0.5) / covers.len() as f32 * TAU;
+            let (along, up) = (x * at.cos() + y * at.sin(), x * at.sin() - y * at.cos());
+            let cover = covers[n];
+            let (w, h) = (cover.width() as f32, cover.height() as f32);
+            let left = (w / 2.0 + along / across * w).clamp(0.0, w - 1.0);
+            let down = (h * 0.25 - (up - middle) / across * w).clamp(0.0, h - 1.0);
+            let pixel = image::imageops::interpolate_bilinear(cover, left, down).map_or([0; 3], |p| p.0);
+            // A line of vinyl between two slices, soft at its edges.
+            let line = if covers.len() > 1 { (from_edge * TAU * out * r - 1.0).clamp(0.0, 1.0) } else { 1.0 };
+            for i in 0..3 {
+                colour[i] += (pixel[i] as f32 - VINYL[i]) * line;
+            }
+        }
+        // The grooves, the gaps between its songs, and a darker rim.
+        let groove = 0.5 + 0.5 * (out * r * TAU / 6.0).cos();
+        let gap = [0.52, 0.71, 0.86].iter().any(|g| (out - g).abs() < 0.006);
+        let shade = if out > 0.975 { 0.55 } else if gap { 0.62 } else { 1.0 - 0.24 * groove };
+        let light = if covers.is_empty() { 7.0 * (1.0 - groove) } else { 0.0 };
+        let c = colour.map(|v| (v * shade + light).clamp(0.0, 255.0) as u8);
+        image::Rgba([c[0], c[1], c[2], (edge * 255.0) as u8])
+    })
+}
+
+/// The covers' colours round the same way as their slices, melting into each
+/// other. Grey with none.
+fn glow_of(colours: &[[f32; 3]]) -> image::RgbaImage {
+    use std::f32::consts::TAU;
+    let r = GLOW as f32 / 2.0;
+    image::RgbaImage::from_fn(GLOW, GLOW, |px, py| {
+        let (x, y) = ((px as f32 + 0.5 - r) / r, (py as f32 + 0.5 - r) / r);
+        let turn = x.atan2(-y) / TAU;
+        let (mut sum, mut all) = ([0.0f32; 3], 0.0f32);
+        for (n, colour) in colours.iter().enumerate() {
+            let away = (turn - (n as f32 + 0.5) / colours.len() as f32).rem_euclid(1.0);
+            let away = away.min(1.0 - away) * colours.len() as f32;
+            let weight = (-away * away * 1.4 * x.hypot(y).min(1.0)).exp();
+            all += weight;
+            for i in 0..3 {
+                sum[i] += colour[i] * weight;
+            }
+        }
+        let c = if all > 0.0 { sum.map(|v| (v / all * 255.0) as u8) } else { [70, 70, 78] };
+        image::Rgba([c[0], c[1], c[2], 255])
+    })
+}
+
 /// What a cover is drawn from.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Look {
@@ -70,11 +222,7 @@ impl Look {
     /// Where the drawn cover goes: named by what it is drawn from, so new
     /// photos or colours draw a new one.
     pub fn file(&self) -> Option<PathBuf> {
-        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-        let all = [self.photos.join("|"), self.deep.clone(), self.mid.clone(), self.light.clone()].join("/");
-        for b in all.bytes() {
-            h = (h ^ b as u64).wrapping_mul(0x0100_0000_01b3);
-        }
+        let h = hash(&[self.photos.join("|"), self.deep.clone(), self.mid.clone(), self.light.clone()].join("/"));
         Some(crate::store::data_dir()?.join("dj").join(format!("{}-{h:016x}.png", self.label)))
     }
 
@@ -244,6 +392,14 @@ pub fn draw_counting(looks: &[Look], done: impl Fn(usize)) {
         done(n + 1);
     }
     let Some(folder) = crate::store::data_dir().map(|d| d.join("dj")) else { return };
+    let (disc, glow) = record_files(&folder, looks);
+    if again || !disc.exists() || !glow.exists() {
+        if let Err(e) = draw_record(looks, &disc, &glow) {
+            eprintln!("Tonearm DJ's record: {e}");
+        }
+    }
+    let plain = record_files(&folder, &[]);
+    keep.extend([disc, glow, plain.0, plain.1]);
     for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
         if !keep.contains(&entry.path()) {
             let _ = std::fs::remove_file(entry.path());
@@ -277,6 +433,22 @@ mod tests {
             let photo = image::DynamicImage::new_rgb8(pw, ph);
             assert_eq!(cut(&photo, STRIP_W, STRIP_H).dimensions(), (STRIP_W, STRIP_H));
         }
+    }
+
+    #[test]
+    fn a_record_has_a_slice_of_each_cover() {
+        let flat = |c: [u8; 3]| image::RgbImage::from_pixel(8, 8, image::Rgb(c));
+        let covers = [flat([250, 0, 0]), flat([0, 250, 0]), flat([0, 0, 250]), flat([250, 250, 0]), flat([0, 250, 250])];
+        let disc = disc_of(&covers.iter().collect::<Vec<_>>());
+        for n in 0..5 {
+            let at = (n as f32 + 0.5) / 5.0 * std::f32::consts::TAU;
+            let place = |v: f32| (DISC as f32 / 2.0 * (1.0 + v * 0.6)) as u32;
+            let p = disc.get_pixel(place(at.sin()), place(-at.cos())).0;
+            for i in 0..3 {
+                assert_eq!(p[i] > 100, covers[n].get_pixel(0, 0).0[i] > 0, "slice {n}: {p:?}");
+            }
+        }
+        assert_eq!(disc.get_pixel(0, 0).0[3], 0);
     }
 
     #[test]

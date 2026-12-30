@@ -244,6 +244,38 @@ export component WaveIcon inherits Rectangle {
     }
 }
 
+// A result's or a card's own round play button, always there: it plays
+// what `key` names, or pauses it.
+export component PlayRound inherits Rectangle {
+    in property <string> key;
+    in property <bool> is-now;
+    in property <length> size: 48px;
+    in property <bool> enabled: true;
+    out property <bool> hovered: touch.has-hover;
+    callback clicked;
+    property <bool> hot: touch.has-hover && !Scroll.active;
+    width: root.size;
+    height: root.size;
+    border-radius: root.size / 2;
+    background: root.hot ? #ff6b84 : Theme.accent;
+    animate background { duration: Fade.hover; }
+    PlayFace {
+        face: Now.face(root.key, root.is-now, root.hot);
+        tone: IconTone.dark;
+        role: IconRole.control;
+    }
+    TipSource {
+        tip: root.is-now && Now.playing ? "Pause" : "Play";
+        hovered: root.hot;
+        pressed: touch.pressed;
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: Scroll.active || !root.enabled ? default : pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
 // The round play button at the top of a page. Usually a solid disc in the
 // accent colour with a dark triangle; in mix mode a brushed metal disc in a
 // glowing ring. The two fade into each other as mix mode turns on or off.

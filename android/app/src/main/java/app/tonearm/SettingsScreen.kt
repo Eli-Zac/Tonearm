@@ -610,7 +610,7 @@ private fun AccountPage(core: Core, onOpen: (String) -> Unit) {
     val account = rememberAccount(core)
     val signedIn = account is AccountState.SignedIn || account is AccountState.Unknown
     Section(
-        title = "YouTube Music",
+        title = if (account is AccountState.SignedOut) "Sign in" else "Your account",
         logo = R.drawable.logo_youtubemusic,
         brand = brandYouTube,
         about = if (account is AccountState.SignedOut) {
@@ -686,95 +686,99 @@ private fun StatusLinePage(core: Core) {
 @Composable
 private fun PlaybackPage(core: Core, onOpen: (String) -> Unit) {
     SettingsHeading("Sound")
-    Card {
-        ChoiceSetting(
-            "Playback quality on Wi-Fi",
-            "Low uses the least data, at 48 kbps. Normal is 128 kbps. High is the best YouTube has for the song (256 kbps for some), and drops to Normal on a slow connection; Always high never does.",
-            remember(Prefs.version) { core.qualityChoices(false) },
-            Modifier.padding(20.dp),
-        ) {
-            core.setQuality(false, it.toUInt())
-        }
-    }
-    Card {
-        ChoiceSetting(
-            "Playback quality on mobile data",
-            "The same, while the phone is on mobile data.",
-            remember(Prefs.version) { core.qualityChoices(true) },
-            Modifier.padding(20.dp),
-        ) {
-            core.setQuality(true, it.toUInt())
-        }
-    }
-    Card {
-        ChoiceSetting(
-            "Volume levelling",
-            "Plays every song at about the same loudness, using YouTube's own measure of each one. Loud also lifts quiet songs a little.",
-            remember(Prefs.version) { core.levellingChoices() },
-            Modifier.padding(20.dp),
-        ) {
-            core.setLevelling(it.toUInt())
-            Prefs.syncSoon(core)
-        }
-    }
     val equaliser = remember { equaliserView() }
-    SubpageRow("Equaliser", if (equaliser.on) equaliser.presets[equaliser.preset.toInt()] else "Off", icon = Icons.equaliser) {
-        onOpen(SettingsPages.equaliser)
+    Card {
+        Column {
+            ChoiceSetting(
+                "Playback quality on Wi-Fi",
+                "Low uses the least data, at 48 kbps. Normal is 128 kbps. High is the best YouTube has for the song (256 kbps for some), and drops to Normal on a slow connection; Always high never does.",
+                remember(Prefs.version) { core.qualityChoices(false) },
+                Modifier.padding(20.dp),
+            ) {
+                core.setQuality(false, it.toUInt())
+            }
+            SettingsDivider()
+            ChoiceSetting(
+                "Playback quality on mobile data",
+                "The same, while the phone is on mobile data.",
+                remember(Prefs.version) { core.qualityChoices(true) },
+                Modifier.padding(20.dp),
+            ) {
+                core.setQuality(true, it.toUInt())
+            }
+            SettingsDivider()
+            ChoiceSetting(
+                "Volume levelling",
+                "Plays every song at about the same loudness, using YouTube's own measure of each one. Loud also lifts quiet songs a little.",
+                remember(Prefs.version) { core.levellingChoices() },
+                Modifier.padding(20.dp),
+            ) {
+                core.setLevelling(it.toUInt())
+                Prefs.syncSoon(core)
+            }
+            SettingsDivider()
+            SubpageRow("Equaliser", if (equaliser.on) equaliser.presets[equaliser.preset.toInt()] else "Off", grouped = true) {
+                onOpen(SettingsPages.equaliser)
+            }
+        }
     }
     SettingsHeading("Between songs")
-    CrossfadeCard(core)
     Card {
-        var on by remember(Prefs.version) { mutableStateOf(core.crossfadeManual()) }
-        SwitchSetting("Crossfade when you change songs", on, Modifier.padding(20.dp)) {
-            on = it
-            core.setCrossfadeManual(it)
-            Prefs.syncSoon(core)
+        Column {
+            CrossfadeSettings(core)
+            SettingsDivider()
+            var on by remember(Prefs.version) { mutableStateOf(core.crossfadeManual()) }
+            SwitchSetting("Crossfade when you change songs", on, Modifier.padding(20.dp)) {
+                on = it
+                core.setCrossfadeManual(it)
+                Prefs.syncSoon(core)
+            }
         }
     }
     SettingsHeading("Videos and TV")
     Card {
-        ChoiceSetting(
-            "Music videos",
-            "A music video plays in the cover's place, in step with the song. Wi-Fi only keeps to the still frame on mobile data.",
-            remember(Prefs.version) { core.musicVideosChoices() },
-            Modifier.padding(20.dp),
-        ) {
-            core.setMusicVideos(it.toUInt())
-            Prefs.changed()
-            Prefs.syncSoon(core)
+        Column {
+            ChoiceSetting(
+                "Music videos",
+                "A music video plays in the cover's place, in step with the song. Wi-Fi only keeps to the still frame on mobile data.",
+                remember(Prefs.version) { core.musicVideosChoices() },
+                Modifier.padding(20.dp),
+            ) {
+                core.setMusicVideos(it.toUInt())
+                Prefs.changed()
+                Prefs.syncSoon(core)
+            }
+            SettingsDivider()
+            SubpageRow("What the TV shows", "Lyrics, album cover, song titles and up next", grouped = true) {
+                onOpen(SettingsPages.tv)
+            }
         }
-    }
-    SubpageRow("What the TV shows", "Lyrics, album cover, song titles and up next", icon = Icons.tv) {
-        onOpen(SettingsPages.tv)
     }
 }
 
-/** Off, Basic or Automix, and how long once it is on: on Playback and the
- *  setup screen. */
+/** Off, Basic or Automix, and how long for Basic (Automix picks its own
+ *  length). */
 @Composable
-internal fun CrossfadeCard(core: Core) {
-    Card {
-        // Off, Basic or Automix, and how long for Basic (Automix picks its own length).
-        val types = remember(Prefs.version) { core.crossfadeTypeChoices() }
-        var type by remember(types) { mutableIntStateOf(types.selected.toInt()) }
-        var length by remember(Prefs.version, type) { mutableIntStateOf(core.crossfadeChoices().selected.toInt()) }
-        Column(Modifier.padding(20.dp)) {
-            ChoiceSetting(
-                "Crossfade",
-                "Basic fades from song to song the same way every time. Automix mixes like a DJ: it listens to each song first, beat matches the next one in on the phrase, and skips a silent intro. Playlists in mix mode always mix.",
-                types,
-            ) {
-                core.setCrossfadeType(it.toUInt())
-                type = it
+private fun CrossfadeSettings(core: Core) {
+    val types = remember(Prefs.version) { core.crossfadeTypeChoices() }
+    var type by remember(types) { mutableIntStateOf(types.selected.toInt()) }
+    var length by remember(Prefs.version, type) { mutableIntStateOf(core.crossfadeChoices().selected.toInt()) }
+    Column(Modifier.padding(20.dp)) {
+        ChoiceSetting(
+            "Crossfade",
+            "Basic fades from song to song the same way every time. Automix mixes like a DJ: it listens to each song first, beat matches the next one in on the phrase, and skips a silent intro. Playlists in mix mode always mix.",
+            types,
+        ) {
+            core.setCrossfadeType(it.toUInt())
+            type = it
+            Prefs.syncSoon(core)
+        }
+        AnimatedVisibility(type == 1) {
+            val lengths = remember { core.crossfadeChoices().names.drop(1) }
+            StepSlider(lengths, (length - 1).coerceAtLeast(0), Modifier.padding(top = 4.dp)) {
+                length = it + 1
+                core.setCrossfade((it + 1).toUInt())
                 Prefs.syncSoon(core)
-            }
-            AnimatedVisibility(type == 1) {
-                val lengths = remember { core.crossfadeChoices().names.drop(1) }
-                StepSlider(lengths, (length - 1).coerceAtLeast(0), Modifier.padding(top = 4.dp)) {
-                    length = it + 1
-                    core.setCrossfade((it + 1).toUInt())
-                    Prefs.syncSoon(core)
-                }
             }
         }
     }
@@ -802,7 +806,7 @@ private fun AppearancePage(core: Core) {
                 "Pulse with the bass",
                 coverPulse,
                 Modifier.padding(20.dp),
-                subtitle = "The Now playing cover grows a little on each bass hit, in time with the song. Once Tonearm has analysed the song.",
+                subtitle = "The Now playing cover grows a little on each bass hit, in time with the song, once Tonearm has analysed it.",
             ) {
                 coverPulse = it
                 core.setCoverPulse(it)
@@ -952,37 +956,37 @@ internal fun SettingsDivider() {
 private fun DownloadsPage(core: Core, onToast: (String) -> Unit) {
     SettingsHeading("Downloads")
     Card {
-        SwitchedSlider(
-            "Smart downloads",
-            remember { core.smartDownloadsChoices() },
-            remembered = remember { core.smartDownloadsLast().toInt() },
-            Modifier.padding(20.dp),
-            subtitle = "Keeps the songs you play most and like on this phone, picked again each day over Wi-Fi. They never take the place of songs you downloaded yourself.",
-        ) {
-            // On past leaving the page: the songs are picked over the network.
-            Prefs.scope.launch { core.setSmartDownloads(it.toUInt()) }
-        }
-    }
-    Card {
-        var metered by remember { mutableStateOf(!core.downloadsWifiOnly()) }
-        SwitchSetting(
-            "Download on mobile data",
-            metered,
-            Modifier.padding(20.dp),
-            subtitle = "Off, downloads wait for Wi-Fi. Smart downloads, and new songs in playlists you have downloaded, always do.",
-        ) {
-            metered = it
-            core.setDownloadsWifiOnly(!it)
-        }
-    }
-    Card {
-        ChoiceSetting(
-            "Download quality",
-            "The quality songs download at, on any connection. A song already in the cache at that quality or better is kept rather than fetched again.",
-            remember(Prefs.version) { core.downloadQualityChoices() },
-            Modifier.padding(20.dp),
-        ) {
-            core.setDownloadQuality(it.toUInt())
+        Column {
+            SwitchedSlider(
+                "Smart downloads",
+                remember { core.smartDownloadsChoices() },
+                remembered = remember { core.smartDownloadsLast().toInt() },
+                Modifier.padding(20.dp),
+                subtitle = "Keeps the songs you play most and like on this phone, picked again each day over Wi-Fi. They never take the place of songs you downloaded yourself.",
+            ) {
+                // On past leaving the page: the songs are picked over the network.
+                Prefs.scope.launch { core.setSmartDownloads(it.toUInt()) }
+            }
+            SettingsDivider()
+            var metered by remember { mutableStateOf(!core.downloadsWifiOnly()) }
+            SwitchSetting(
+                "Download on mobile data",
+                metered,
+                Modifier.padding(20.dp),
+                subtitle = "When this is off, downloads wait for Wi-Fi. Smart downloads, and new songs in playlists you have downloaded, always wait.",
+            ) {
+                metered = it
+                core.setDownloadsWifiOnly(!it)
+            }
+            SettingsDivider()
+            ChoiceSetting(
+                "Download quality",
+                "The quality songs download at, on any connection. A song already in the cache at that quality or better is kept rather than fetched again.",
+                remember(Prefs.version) { core.downloadQualityChoices() },
+                Modifier.padding(20.dp),
+            ) {
+                core.setDownloadQuality(it.toUInt())
+            }
         }
     }
     SettingsHeading("Storage")
@@ -1005,7 +1009,7 @@ private fun DownloadsPage(core: Core, onToast: (String) -> Unit) {
                     epoch++
                 }
             }
-            SettingRow("Storage", note, subtitleSkeleton = note == null) {
+            SettingRow("Space used", note, subtitleSkeleton = note == null) {
                 PillButton("Clear cache") {
                     scope.launch {
                         withContext(Dispatchers.IO) { core.clearCache() }
@@ -1150,7 +1154,7 @@ private fun ConnectionsPage(core: Core, onOpen: (String) -> Unit, spotify: Boole
         }
     }
     if (!spotify) Section(
-        title = "Last.fm",
+        title = "Scrobbling",
         logo = R.drawable.logo_lastfm,
         brand = brandLastfm,
         about = "Keeps a record of what you listen to. A track scrobbles after it has played for half its duration or four minutes." +
@@ -1227,13 +1231,13 @@ private fun DiscordPage(core: Core) {
         Prefs.servicesNote = "Discord did not confirm in time. Tap Link Discord to try again."
     }
     Section(
-        title = "Discord",
+        title = "On your profile",
         logo = R.drawable.logo_discord,
         brand = brandDiscord,
         about = "Shows what you are listening to on your Discord profile." +
             if (c.discordBuiltin) "" else " This build has no Discord application of its own. Enter an application ID from discord.com/developers, with the Social SDK enabled.",
     ) {}
-    // Each setting in a card of its own, as on Playback.
+    // Each setting in a card of its own.
     Card {
         ChoiceSetting(
             "Listening to",
@@ -1427,27 +1431,32 @@ internal fun SubpageRow(
     brand: Color? = null,
     leading: (@Composable () -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
+    /** One of the settings in a Card, which is its box: with no icon, its
+     *  title lines up with theirs, and as tall as a ChoiceSetting there. */
+    grouped: Boolean = false,
     onClick: () -> Unit,
 ) {
     val press = remember { MutableInteractionSource() }
     val pressed by press.collectIsPressedAsState()
     Row(
-        Modifier.fillMaxWidth().height(lineHeight(68)).clip(Tonearm.panelShape)
-            .background(if (pressed) pressedCard else card)
+        Modifier.fillMaxWidth().height(lineHeight(if (grouped) 81 else 68)).clip(Tonearm.panelShape)
+            .background(if (pressed) pressedCard else if (grouped) Color.Transparent else card)
             .clickable(interactionSource = press, indication = null, onClick = onClick)
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = 20.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        LogoTile(brand ?: Color(0x14FFFFFF)) {
-            if (leading != null) {
-                leading()
-            } else if (logo != null) {
-                LogoImage(logo)
-            } else if (icon != null) {
-                Icon(icon, role = IconRole.Control)
+        if (!grouped) {
+            LogoTile(brand ?: Color(0x14FFFFFF)) {
+                if (leading != null) {
+                    leading()
+                } else if (logo != null) {
+                    LogoImage(logo)
+                } else if (icon != null) {
+                    Icon(icon, role = IconRole.Control)
+                }
             }
         }
-        Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
+        Column(Modifier.weight(1f).padding(start = if (grouped) 0.dp else 14.dp, end = 14.dp)) {
             // Alone, it may wrap: its room grows with the text size.
             Title(title, size = 16.sp, lines = if (subtitle?.isEmpty() == true) 2 else 1)
             // No line under it at all: the title alone, in the middle.

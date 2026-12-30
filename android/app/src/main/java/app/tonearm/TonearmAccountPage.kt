@@ -43,11 +43,11 @@ internal fun TonearmAccountPage(core: Core, onToast: (String) -> Unit) {
     }
 }
 
-/** The Tonearm account's section heading, as the other accounts have: the
- *  logo's sound wave on a tile of its red, and the name. */
+/** A section's heading, as the other accounts have: the logo's sound wave on
+ *  a tile of its red, and [title]. */
 @Composable
-private fun TonearmHeader() {
-    SectionHeading("Tonearm", R.drawable.logo_tonearm, brandTonearm)
+private fun TonearmHeader(title: String) {
+    SectionHeading(title, R.drawable.logo_tonearm, brandTonearm)
 }
 
 /** A QR code, drawn white on black as a scanner likes it, with its blank border. */
@@ -91,8 +91,7 @@ internal fun TonearmSignInCards(core: Core, onToast: (String) -> Unit, onSignedI
 
     Card {
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            TonearmHeader()
-            Title("Sign in with email", size = 16.sp)
+            TonearmHeader("Sign in with email")
             Dim(
                 "Your settings and pins follow you to every device you sign in on. Tonearm emails you a six digit code; there is no password.",
                 14.sp, lines = 5,
@@ -219,7 +218,7 @@ private fun SignedIn(core: Core, account: TonearmAccount, onToast: (String) -> U
 
     Card {
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            TonearmHeader()
+            TonearmHeader("Your account")
             Title("Signed in as ${account.email}", size = 16.sp, lines = 2)
             Dim("This account's settings follow you to every device signed in to it.", 14.sp, lines = 3)
             Row {

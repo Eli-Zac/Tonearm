@@ -50,8 +50,9 @@ CoverLine: The thin line every cover and face has just inside its edge, so a dar
 CreditRow: A person on Now playing's Credits card: their picture (their first letter until it arrives), name and roles, a chevron at the end.
 DetailHeader: The top of an artist, album or playlist page.
 DiscordPreview: A copy of Discord's profile card, so the user sees what friends see.
-DjMaking: Tonearm Mixes making today's mixes, across Home: a record spinning on a turntable at the right, the arm where a real one sits, a playful word typed out and the plain line under it, and a bar for each step, filling as the work really gets done.
+DjCard: Tonearm DJ as a big card: a record cut from the covers of the day's mixes, which turns while the mouse is on it, it plays or mixes are being made, over the covers' colours, its name, a line and a round play button.
 DjRow: Tonearm DJ in the queue, where its picks would be: what it plays, and "Switch it up".
+DjShelf: Home's day of Tonearm Mixes: Tonearm DJ's card, the mixes as rows beside it, or under it on a narrower page.
 Dot: One round dot, lit by `level`.
 DownloadRing: A ring that fills clockwise as a song downloads.
 DragLabel: What is held, riding just right of and under the pointer, inside the window.
@@ -154,11 +155,13 @@ PinnedItem: An entry in Quick access in the side menu: a shared ArtRow, its art 
 PlayDisc: The round play button at the top of a page.
 PlayFace: Every play sign's face: 0 play, 1 a spinner while it starts, 2 the playing bars while it is heard, 3 pause.
 PlaylistPickRow: A playlist in the Add to playlist picker: a shared ArtRow, the service's logo before its line, and a tick at its end while the song is on it.
+PlayRound: A result's or a card's own round play button, always there: it plays what `key` names, or pauses it.
 Pop: How far out of its button an overlay is, 0 to 1.
 ProgressBar: How far something has got: a thin bar filling from 0 to 1, or a band of light running along it while `value` is below 0, not known yet.
 Pulse: The clock for a sweep that can run for minutes, such as a status line waiting on a download: `phase` goes 0 to 1 over each `period`, from 0 each time it starts.
 QueueRow: A song in the queue: a shared ArtRow with its artist and album links, and who added it in a Party at its end.
 RaisedCard: The frame of anything raised over the window, as every overlay's card and Edit order's bar are: its corners, border and shadow.
+Rank: A numbered row's place, after a chart's mark: up green, down red, level a grey dot.
 ReleaseNotes: A release's notes as the phone draws them: headings with a red mark before them, bullet points with a red dot, the opening a little larger.
 ReportMix: Report last mix: the two songs of the mix just heard, so it is never mistaken for the one coming up, then what was off.
 ResumeCard: The song in the player at Home's top, on a card of its own to carry on with.
@@ -185,8 +188,8 @@ SettingsHeading: A settings page's heading over a card of settings, with what th
 SettingsPageRow: A row on Settings' first page: a page's icon and name, nothing under it.
 SetupChoice: One way songs can flow on the setup screen: a small picture of two songs meeting, its name and what it does, and a tick when it is the one picked.
 SetupWave: A slider that stops only at each of `labels`, a dot marking each stop, and the label it is on at its right.
-ShareMixes: Share saved mixes: each mix saved so far, in or out of the correction library by its switch.
 SharedMixRow: A saved mix, its switch sharing it.
+ShareMixes: Share saved mixes: each mix saved so far, in or out of the correction library by its switch.
 SideHeading: A heading in the sidebar over a group of entries, such as Quick access.
 SideLit: What a row of the side menu wears while its page is the one open.
 SignInStrip: Library's sign in card (tile 4 Connect Spotify, 5 Sign in to YouTube Music): one short strip in the service's colour, its logo, the words and a button at the end, the big faint logo behind clipped to the strip.
@@ -194,6 +197,7 @@ SignInWindow: A sign in, YouTube Music's (Google's) or Spotify's, in a window of
 Snowfall: Snow: falls for a while, then is gone for good, so nothing keeps drawing.
 SongBadge: A small mark in a song's line, as E for explicit.
 SongBadges: A song's small badges: the E of an explicit one, which version it is, and with `saves`, whether it is downloaded.
+SongCell: A song, or a list of them, in a grid: the art plays it, the rest opens it, its buttons show under the mouse.
 SongCover: The playing song's cover, fading from each song's to the next.
 SongDrop: Takes a dragged song in.
 SongGap: Over a list's row while a song is dragged: takes it in above or under the row, whichever is nearer, with a line there.

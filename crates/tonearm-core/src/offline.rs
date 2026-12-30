@@ -556,7 +556,8 @@ pub fn usage() -> (u64, u64) {
 pub fn size_text(bytes: u64) -> String {
     let mb = bytes as f64 / (1024.0 * 1024.0);
     if mb >= 1024.0 {
-        format!("{:.1} GB", mb / 1024.0)
+        let gb = format!("{:.1}", mb / 1024.0);
+        format!("{} GB", gb.trim_end_matches(".0"))
     } else {
         format!("{mb:.0} MB")
     }
