@@ -7555,7 +7555,8 @@ component CreditRow inherits ArtRow {
     }
     Icon {
         visible: !root.credit.pending;
-        x: root.width - Edge.row - self.width;
+        // Its box ends 5px past the edge, so the arrow itself ends in line with the heading's button.
+        x: root.width - Edge.row - self.width + 5px;
         y: (root.height - self.height) / 2;
         width: 20px;
         text: Icons.right;
