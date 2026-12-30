@@ -39,10 +39,9 @@ import {
 import { Blank, Bone, IconBeside, Loader, Now, ProgressBar, Pulse, Spinner, Words } from "loading.slint";
 import { LinkText, RunLine, SongName } from "words.slint";
 import {
-    CardHeader, Chip, CloseButton, EdgeHandle, Field, FloatingButton, FullButton, Heading, HeadingText,
-    IconButton, Marquee, PanelTitle, PeriodChips, PillButton, Presses, ReleaseNotes, SaveButton,
-    SaveMark, ScrollThumb, Section, StepSlider, Switch, TextButton, Tip, TipSource, UpdatePill,
-    VideoButton, VocalsWord, WideButton,
+    CardHeader, Chip, CloseButton, EdgeHandle, Field, FloatingButton, FullButton, Heading,
+    HeadingText, IconButton, Marquee, PanelTitle, PeriodChips, PillButton, Presses, SaveButton,
+    SaveMark, ScrollThumb, Section, StepSlider, Switch, Tip, TipSource, VideoButton, WideButton,
 } from "controls.slint";
 import { Art, CoverLine, Face, SongCover, WaveIcon } from "art.slint";
 import {
@@ -50,10 +49,10 @@ import {
     SongGap, SongSource,
 } from "dragging.slint";
 import { BlurText, SyllableHit, SyllableView, WaitDots } from "lyrics.slint";
-import { Choice, Dropdown, MenuRow, OpenMenu, RaisedCard } from "menus.slint";
+import { Choice, Dropdown, OpenMenu, RaisedCard } from "menus.slint";
 import {
-    ArtRow, CollabMemberRow, DjRow, KeyChip, MixCovers, MixPair, PlaylistPickRow, QueueRow,
-    SectionLabel, SideHeading, SongPickRow, SongRow, StudioSlot,
+    ArtRow, DjRow, KeyChip, MixCovers, MixPair, QueueRow, SectionLabel, SideHeading, SongRow,
+    StudioSlot,
 } from "rows.slint";
 import { HomeSky, HomeSkyView, HomeTop, HomeTopRow, Opening, PageRow, Season } from "home.slint";
 import {
@@ -68,14 +67,20 @@ import { BarGrip, Frame, FrameButtons } from "frame.slint";
 import { StatusPart, StatusPlace, Unfolding } from "status.slint";
 import { Bar, BarHeader, CoverHover } from "player.slint";
 import { LabList, LabSection, SyncRowView } from "lab.slint";
+import {
+    ChoiceBox, CollabInvite, Collaborate, ConfirmBox, EditPlaylist, EditProfile, FriendLastfm,
+    JoinParty, NamePrompt, NewPlaylist, NotMatched, ReportMix, SaveToPlaylist, ShareMixes,
+    SongPeople, StartDj, StudioSong, SwapSong, UpdateDialog,
+} from "dialogs.slint";
+import { ContextMenu, NewMenu, PickMenu, SaveMixMenu, StealthMenu, VocalsPopup } from "popups.slint";
 import { DetailHeader, ListTools, TrackColumns } from "lists.slint";
 import { MixChoice, MixLine, MixNudge, MixPath, MixSongLine, MixToggle, MixVocalsHandle } from "mixing.slint";
-import { ChoiceRow, Overlay, OverlayField, OverlayLinkRow, OverlayRow, Pop } from "overlays.slint";
+import { ChoiceRow, Overlay, Pop } from "overlays.slint";
 import { SearchBox, SearchList, TopResult } from "search.slint";
 import {
     AccountRow, CastLine, ChoiceSetting, CollabSwitchRow, DiscordPreview, EqualiserBands,
-    FriendUserLine, PageTitle, PartyChoiceRow, PartyListenChoice, PartyViewLabel, SettingCard,
-    SettingRow, SettingsDivider, SettingsHeading, SettingsPageRow, SetupChoice, SetupWave, SubpageRow,
+    FriendUserLine, PageTitle, PartyChoiceRow, PartyViewLabel, SettingCard, SettingRow,
+    SettingsDivider, SettingsHeading, SettingsPageRow, SetupChoice, SetupWave, SubpageRow,
     SwitchedSlider, WaitingSection,
 } from "settings.slint";
 import { FriendActivityLine, NavItem, PinnedItem, SideLit } from "sidebar.slint";
@@ -7258,7 +7263,6 @@ export component AppWindow inherits Window {
             }
         }
 
-
         // In a Party, the panel is the Party, laid out as the phone's sheet
         // (and Spotify's Jam): its name and the X, + to invite over the
         // members' faces, settings and End (Leave for a guest) on the right;
@@ -10697,447 +10701,93 @@ export component AppWindow inherits Window {
         }
     }
 
-    // The name prompt. The dimmed window behind it closes it on a click.
-    // Edit profile (docs/friends.md): what friends see. The picture changes
-    // at once; the name and username together, with Save.
-    if root.profile-edit-open: Overlay {
-        width: root.width;
-        height: root.height;
-        title: "Edit profile";
-        // Wide enough for the picture, both picture buttons and their gaps
-        // (64 + 16 + ~231 + 8 + ~87, plus the insets) on one line.
-        card-width: 460px;
-        spacing: 18px;
+    if root.profile-edit-open: EditProfile {
+        picture: root.me-picture;
+        has-picture: root.me-has-picture;
+        letter: root.me-letter;
+        set-picture(on) => { root.friends-set-picture(on); }
+        name <=> root.profile-edit-name;
+        save-profile(name, username) => { root.friends-save-profile(name, username); }
+        username <=> root.profile-edit-username;
+        error: root.profile-edit-error;
+        username-note: root.me-username-note;
+        busy: root.profile-edit-busy;
         closed => { root.profile-edit-open = false; }
-        HorizontalLayout {
-            spacing: 16px;
-            Face {
-                width: 64px;
-                picture: root.me-picture;
-                has-picture: root.me-has-picture;
-                letter: root.me-letter;
-            }
-            VerticalLayout {
-                alignment: center;
-                HorizontalLayout {
-                    spacing: 8px;
-                    alignment: start;
-                    PillButton {
-                        text: "Use my YouTube Music picture";
-                        clicked => { root.friends-set-picture(true); }
-                    }
-                    if root.me-has-picture: PillButton {
-                        text: "Remove";
-                        danger: true;
-                        clicked => { root.friends-set-picture(false); }
-                    }
-                }
-            }
-        }
-        VerticalLayout {
-            spacing: 8px;
-            Text {
-                text: "Name";
-                color: Theme.dim;
-                font-size: 13px;
-                font-weight: 600;
-            }
-            OverlayField {
-                placeholder: "Name";
-                text <=> root.profile-edit-name;
-                accepted => { root.friends-save-profile(root.profile-edit-name, root.profile-edit-username); }
-            }
-        }
-        VerticalLayout {
-            spacing: 8px;
-            Text {
-                text: "Username";
-                color: Theme.dim;
-                font-size: 13px;
-                font-weight: 600;
-            }
-            OverlayField {
-                placeholder: "Username";
-                text <=> root.profile-edit-username;
-                accepted => { root.friends-save-profile(root.profile-edit-name, root.profile-edit-username); }
-            }
-            // Why saving failed takes the note's line, so the card keeps its size.
-            Text {
-                text: root.profile-edit-error != "" ? root.profile-edit-error : root.me-username-note;
-                color: root.profile-edit-error != "" ? #ff8095 : Theme.dim;
-                font-size: 13px;
-                overflow: elide;
-            }
-        }
-        HorizontalLayout {
-            height: 36px;
-            alignment: end;
-            spacing: 10px;
-            PillButton {
-                text: "Cancel";
-                clicked => { root.profile-edit-open = false; }
-            }
-            PillButton {
-                text: root.profile-edit-busy ? "Saving…" : "Save";
-                primary: true;
-                clicked => {
-                    if !root.profile-edit-busy {
-                        root.friends-save-profile(root.profile-edit-name, root.profile-edit-username);
-                    }
-                }
-            }
-        }
     }
 
-    if root.prompt-open: Overlay {
-        width: root.width;
-        height: root.height;
+    if root.prompt-open: NamePrompt {
         title: root.prompt-title;
         about: root.prompt-about;
-        card-width: 380px;
-        spacing: 20px;
+        confirm: root.prompt-confirm;
+        hint: root.prompt-hint;
+        text <=> root.prompt-text;
+        done(text) => { root.prompt-done(text); }
+        action-label: root.prompt-action;
         closed => { root.prompt-open = false; }
-        if !root.prompt-confirm: name := OverlayField {
-            placeholder: root.prompt-hint;
-            text <=> root.prompt-text;
-            init => { self.take-focus(); }
-            accepted(text) => {
-                if text != "" {
-                    root.prompt-open = false;
-                    root.prompt-done(text);
-                }
-            }
-        }
-        HorizontalLayout {
-            height: 36px;
-            alignment: end;
-            spacing: 10px;
-            PillButton {
-                text: "Cancel";
-                clicked => { root.prompt-open = false; }
-            }
-            PillButton {
-                text: root.prompt-action;
-                primary: true;
-                danger: root.prompt-confirm;
-                clicked => {
-                    if root.prompt-confirm || root.prompt-text != "" {
-                        root.prompt-open = false;
-                        root.prompt-done(root.prompt-text);
-                    }
-                }
-            }
-        }
     }
 
-    // Report last mix: the two songs of the mix just heard, so it is never
-    // mistaken for the one coming up, then what was off. Send is always on.
-    // Share saved mixes: each mix saved so far, in or out of the correction
-    // library by its switch.
-    if root.share-open: Overlay {
-        width: root.width;
-        height: root.height;
-        title: "Share saved mixes";
-        about: "Shared mixes play for everyone who hasn't saved their own mix of the same songs.";
-        card-width: 560px;
-        spacing: 12px;
+    if root.share-open: ShareMixes {
+        loading: root.share-loading;
+        note: root.share-note;
+        mixes: root.share-mixes;
+        toggle(i, on) => { root.share-toggle(i, on); }
+        all => { root.share-all(); }
         closed => { root.share-open = false; }
-        if root.share-loading: VerticalLayout {
-            spacing: 8px;
-            for i in 4: Bone {
-                height: 56px;
-                corner: 10px;
-            }
-        }
-        if root.share-note != "": HorizontalLayout {
-            Text {
-                text: root.share-note;
-                color: Theme.dim;
-                font-size: 14px;
-                wrap: word-wrap;
-            }
-        }
-        for mix[i] in root.share-mixes: HorizontalLayout {
-            height: 56px;
-            spacing: 16px;
-            MixPair {
-                from: mix.from;
-                from-artist: mix.from-artist;
-                to: mix.to;
-                to-artist: mix.to-artist;
-            }
-            VerticalLayout {
-                alignment: center;
-                Switch {
-                    on: mix.shared;
-                    toggled(on) => { root.share-toggle(i, on); }
-                }
-            }
-        }
-        HorizontalLayout {
-            height: 36px;
-            alignment: end;
-            spacing: 10px;
-            if root.share-mixes.length > 0: PillButton {
-                text: "Share all";
-                clicked => { root.share-all(); }
-            }
-            PillButton {
-                text: "Done";
-                primary: true;
-                clicked => { root.share-open = false; }
-            }
-        }
     }
 
-    if root.report-open: Overlay {
-        width: root.width;
-        height: root.height;
-        title: "Report last mix";
+    if root.report-open: ReportMix {
         about: root.report-when;
-        card-width: 460px;
-        spacing: 16px;
+        from: root.report-from;
+        from-artist: root.report-from-artist;
+        from-art: root.report-from-art;
+        to: root.report-to;
+        to-artist: root.report-to-artist;
+        to-art: root.report-to-art;
+        reasons: root.report-reasons;
+        toggle(i) => { root.report-toggle(i); }
+        note <=> root.report-note;
+        busy: root.report-busy;
+        send => { root.report-send(); }
         closed => { root.report-open = false; }
-        Rectangle {
-            height: 64px;
-            border-radius: 10px;
-            background: #ffffff0e;
-            MixPair {
-                x: Edge.box;
-                width: parent.width - Edge.box * 2;
-                from: root.report-from;
-                from-artist: root.report-from-artist;
-                from-art: root.report-from-art;
-                to: root.report-to;
-                to-artist: root.report-to-artist;
-                to-art: root.report-to-art;
-            }
-        }
-        Text {
-            text: "What was off?";
-            color: Theme.text;
-            font-size: 14px;
-            font-weight: 700;
-        }
-        VerticalLayout {
-            spacing: 8px;
-            // Each chip carries its gap on its right, so the chips of other
-            // rows, hidden at no width, add none.
-            for line in 4: HorizontalLayout {
-                alignment: start;
-                for reason[i] in root.report-reasons: Rectangle {
-                    visible: reason.row == line;
-                    width: reason.row == line ? reason-label.preferred-width + 28px + 8px : 0px;
-                    height: 32px;
-                    Rectangle {
-                    x: 0;
-                    width: parent.width - 8px;
-                    border-radius: 8px;
-                    background: reason.picked ? Theme.text : reason-touch.has-hover ? #ffffff24 : #ffffff14;
-                    animate background { duration: Fade.hover; }
-                    accessible-role: checkbox;
-                    accessible-checked: reason.picked;
-                    accessible-label: reason.label;
-                    reason-label := Text {
-                        text: reason.label;
-                        color: reason.picked ? #08080a : Theme.text;
-                        font-size: 14px;
-                        font-weight: 600;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
-                    reason-touch := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.report-toggle(i); }
-                    }
-                    }
-                }
-            }
-        }
-        OverlayField {
-            placeholder: "Anything else? (optional)";
-            text <=> root.report-note;
-            accepted(text) => { if !root.report-busy { root.report-send(); } }
-        }
-        HorizontalLayout {
-            height: 36px;
-            alignment: end;
-            spacing: 10px;
-            PillButton {
-                text: "Cancel";
-                clicked => { root.report-open = false; }
-            }
-            PillButton {
-                text: root.report-busy ? "Sending…" : "Send";
-                primary: true;
-                clicked => { if !root.report-busy { root.report-send(); } }
-            }
-        }
     }
 
-    // Asked of a guest before joining a Party, as Spotify asks before a
-    // Jam: who is in it, and where to listen. Nothing is joined until Join;
-    // Not now, Escape or a click outside closes it.
-    if root.party-ask-open: Overlay {
-        width: root.width;
-        height: root.height;
+    if root.party-ask-open: JoinParty {
+        faces: root.party-ask-faces;
+        host: root.party-ask-host;
+        here <=> root.party-ask-here;
+        error: root.party-ask-error;
+        busy: root.party-busy;
+        join(on) => { root.party-ask-join(on); }
         closed => { root.party-ask-open = false; }
-        // The members, overlapping, centred.
-        Rectangle {
-            height: 48px;
-            Rectangle {
-                width: (max(1, min(root.party-ask-faces.length, 4)) - 1) * 30px + 48px;
-                x: (parent.width - self.width) / 2;
-                for face[index] in root.party-ask-faces: Rectangle {
-                    visible: index < 4;
-                    x: index * 30px;
-                    width: 48px;
-                    height: 48px; // centred
-                    border-radius: 24px;
-                    border-width: 2px;
-                    border-color: Theme.raised;
-                    background: face.color;
-                    Text {
-                        text: face.letter;
-                        color: #ffffff;
-                        font-size: 20px;
-                        font-weight: 700;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
-                }
-            }
-        }
-        Rectangle { height: 14px; }
-        Text {
-            height: 28px;
-            text: root.party-ask-host == "" ? "Join this Party?" : "Join " + root.party-ask-host + "'s Party?";
-            color: Theme.text;
-            font-size: 20px;
-            font-weight: 700;
-            horizontal-alignment: center;
-            overflow: elide;
-        }
-        Rectangle { height: 14px; }
-        PartyListenChoice {
-            icon: Icons.headphones;
-            title: "Play on this computer";
-            subtitle: "Choose if you're listening on your own";
-            selected: root.party-ask-here;
-            picked => { root.party-ask-here = true; }
-        }
-        Rectangle { height: 8px; }
-        PartyListenChoice {
-            icon: Icons.speaker-box;
-            title: root.party-ask-host == "" ? "Play from the host's speaker" : "Play from " + root.party-ask-host + "'s speaker";
-            subtitle: root.party-ask-host == "" ? "Choose if you're with the host" : "Choose if you're with " + root.party-ask-host;
-            selected: !root.party-ask-here;
-            picked => { root.party-ask-here = false; }
-        }
-        Rectangle { height: 14px; }
-        if root.party-ask-error != "": Text {
-            height: 24px;
-            text: root.party-ask-error;
-            color: #ff8095;
-            font-size: 13px;
-            horizontal-alignment: center;
-            overflow: elide;
-        }
-        // Accent filled, as the app's accent, not a white pill.
-        Rectangle {
-            height: 44px;
-            border-radius: self.height / 4;
-            background: join-touch.has-hover ? #ff6b85 : Theme.accent;
-            animate background { duration: Fade.hover; }
-            Text {
-                text: root.party-busy ? "Joining…" : "Join";
-                color: #ffffff;
-                font-size: 16px;
-                font-weight: 700;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-            }
-            join-touch := TouchArea {
-                mouse-cursor: Scroll.active ? default : pointer;
-                clicked => {
-                    if !root.party-busy { root.party-ask-join(root.party-ask-here); }
-                }
-            }
-        }
-        Rectangle { height: 4px; }
-        Rectangle {
-            height: 36px;
-            border-radius: self.height / 4;
-            background: not-now-touch.has-hover ? #ffffff14 : transparent;
-            animate background { duration: Fade.hover; }
-            Text {
-                text: "Not now";
-                color: Theme.text;
-                font-size: 15px;
-                font-weight: 600;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-            }
-            not-now-touch := TouchArea {
-                mouse-cursor: Scroll.active ? default : pointer;
-                clicked => { root.party-ask-open = false; }
-            }
-        }
     }
 
-    if root.youtube-ask-open: Overlay {
-        width: root.width;
-        height: root.height;
+    if root.youtube-ask-open: ConfirmBox {
         title: root.youtube-ask-title;
         about: root.youtube-ask-about;
+        no: "Use this one here";
+        yes: "Switch to that one";
+        agreed => { root.youtube-ask-answer(true); }
         closed => { root.youtube-ask-answer(false); }
-        HorizontalLayout {
-            height: 36px;
-            alignment: end;
-            spacing: 10px;
-            PillButton {
-                text: "Use this one here";
-                clicked => { root.youtube-ask-answer(false); }
-            }
-            PillButton {
-                text: "Switch to that one";
-                primary: true;
-                clicked => { root.youtube-ask-answer(true); }
-            }
-        }
     }
 
     // Asked on leaving the transition editor with changes not saved.
-    if root.discard-open: Overlay {
-        width: root.width;
-        height: root.height;
+    if root.discard-open: ConfirmBox {
         title: "Discard changes?";
         about: root.discard-then <= -2 ? "If you open another transition now, you'll lose your changes to this one." : "If you go back now, you'll lose your changes.";
-        closed => { root.discard-open = false; }
-        HorizontalLayout {
-            height: 36px;
-            alignment: end;
-            spacing: 10px;
-            PillButton {
-                text: "Keep editing";
-                clicked => { root.discard-open = false; }
-            }
-            PillButton {
-                text: "Discard";
-                primary: true;
-                danger: true;
-                clicked => {
-                    root.discard-open = false;
-                    if root.discard-then <= -2 {
-                        root.mix-swap(root.discard-row, root.discard-then == -3);
-                    } else if root.discard-then < 0 {
-                        root.close-mix-panel();
-                    } else {
-                        root.switch-panel(root.discard-then);
-                    }
-                }
+        no: "Keep editing";
+        yes: "Discard";
+        danger: true;
+        agreed => {
+            root.discard-open = false;
+            if root.discard-then <= -2 {
+                root.mix-swap(root.discard-row, root.discard-then == -3);
+            } else if root.discard-then < 0 {
+                root.close-mix-panel();
+            } else {
+                root.switch-panel(root.discard-then);
             }
         }
+        closed => { root.discard-open = false; }
     }
 
     // The box focused with no list to show: a click anywhere else lets go of
@@ -11385,350 +11035,107 @@ export component AppWindow inherits Window {
     context-pop := Pop { open: root.context-open; }
     button-menu-pop := Pop { open: root.button-menu-open; }
 
-    // A developer's Save menu, at the button's chevron.
-    if save-menu-pop.shown: Overlay {
+    if save-menu-pop.shown: SaveMixMenu {
         open: root.save-menu-open;
         pop: save-menu-pop.t;
-        width: root.width;
-        height: root.height;
-        anchored: true;
-        card-width: 360px;
+        choices: root.mix-save-choices;
+        picked(i) => { root.mix-save-chosen(i); }
         closed => { root.save-menu-open = false; }
-        for choice[i] in root.mix-save-choices: ChoiceRow {
-            icon: choice.act == 3 ? Icons.trash : choice.act == 0 ? Icons.check : Icons.seal-check;
-            fill: choice.act == 1 || choice.act == 2;
-            title: choice.title;
-            line: choice.line;
-            enabled: choice.enabled;
-            danger: choice.danger;
-            clicked => {
-                root.save-menu-open = false;
-                root.mix-save-chosen(choice.act);
-            }
-        }
     }
 
-    // The top bar's menu.
-    if nav-menu-pop.shown: Overlay {
+    if nav-menu-pop.shown: StealthMenu {
         open: root.nav-menu-open;
         pop: nav-menu-pop.t;
-        width: root.width;
-        height: root.height;
-        anchored: true;
-        card-width: 360px;
-        closed => { root.nav-menu-open = false; }
-        ChoiceRow {
-            stroke: "M 5 20.5 V 11 A 7 7 0 0 1 19 11 V 20.5 L 16.67 18.75 L 14.33 20.5 L 12 18.75 L 9.67 20.5 L 7.33 18.75 Z M 9.5 10.5 V 12 M 14.5 10.5 V 12";
-            title: "Stealth mode";
-            line: root.stealth-line;
-            switch: true;
-            on: root.stealth-on;
-            clicked => { root.stealth-toggle(); }
-        }
-        ChoiceRow {
-            stroke: "M4 6.5H13 M17 6.5H20 M4 12H7 M11 12H20 M4 17.5H15 M19 17.5H20 M13 4.5V8.5 M7 10V14 M15 15.5V19.5";
-            title: "Stealth mode settings";
-            line: "What it hides, and when it turns off";
-            clicked => {
-                root.nav-menu-open = false;
-                root.np-expanded = false;
-                if root.nav == 3 {
-                    root.settings-page = 12;
-                } else {
-                    root.open-page = 12;
-                    root.navigate(3);
-                }
+        line: root.stealth-line;
+        on: root.stealth-on;
+        toggle => { root.stealth-toggle(); }
+        settings => {
+            root.np-expanded = false;
+            if root.nav == 3 {
+                root.settings-page = 12;
+            } else {
+                root.open-page = 12;
+                root.navigate(3);
             }
         }
+        closed => { root.nav-menu-open = false; }
     }
 
-    if save-pop.shown: Overlay {
+    if save-pop.shown: SaveToPlaylist {
         open: root.save-open;
         pop: save-pop.t;
-        width: root.width;
-        height: root.height;
-        title: "Add to playlist";
         anchored: root.save-anchored;
-        card-width: 360px;
-        // The phone's: room for the list kept as it loads and is narrowed.
-        body-height: 360px;
-        search-placeholder: "Find a playlist";
         search <=> root.save-query;
         search-edited(text) => { root.save-search(text); }
-        action-text: "New playlist";
         action => { root.save-new(); }
-        secondary-text: "Cancel";
-        primary-text: "Done";
         secondary => { root.save-cancel(); }
         primary => { root.save-done(); }
+        loading: root.save-loading;
+        rows: root.save-rows;
+        toggle(text) => { root.save-toggle(text); }
         closed => { root.save-cancel(); }
-        // A gap under the line, as over the footer's.
-        Rectangle { height: 6px; }
-        // As many stand-in rows as the list has room for.
-        for i in (root.save-loading ? 6 : 0): OverlayRow {
-            PlaylistPickRow {
-                bones: true;
-                title: Blank.item(i).title;
-                subline: "12 songs";
-            }
-        }
-        for row in root.save-rows: OverlayRow {
-            PlaylistPickRow {
-                title: row.title;
-                subline: row.line;
-                spotify: row.spotify;
-                art: row.art;
-                has-art: row.has-art;
-                on: row.on;
-                clicked => { root.save-toggle(row.id); }
-            }
-        }
     }
 
-    // A song to take the place of one of yours in a Party (src/party/swap.rs).
-    if root.swap-open: Overlay {
-        width: root.width;
-        height: root.height;
-        title: "Swap song";
+    if root.swap-open: SwapSong {
         about: root.swap-about;
-        card-width: 440px;
-        body-height: 360px;
-        lines: true;
-        search-placeholder: "Find a song";
         search <=> root.swap-query;
         search-edited(text) => { root.swap-search(text); }
-        secondary-text: "Cancel";
-        secondary => { root.swap-open = false; }
+        loading: root.swap-loading;
+        others: root.swap-others;
+        choose(i) => { root.swap-choose(i); }
+        heading: root.swap-heading;
+        found: root.swap-found;
+        note: root.swap-note;
         closed => { root.swap-open = false; }
-        // A gap under the line, as over the footer's.
-        Rectangle { height: 6px; }
-        for i in (root.swap-loading ? 6 : 0): OverlayRow {
-            SongPickRow { item: Blank.item(i); }
-        }
-        if root.swap-others.length > 0: SectionLabel { text: "Your other picks"; }
-        for song in root.swap-others: OverlayRow {
-            SongPickRow {
-                item: song;
-                clicked => { root.swap-choose(song.id); }
-            }
-        }
-        if root.swap-heading != "": SectionLabel { text: root.swap-heading; }
-        if !root.swap-loading && root.swap-found.length + root.swap-others.length == 0: HorizontalLayout {
-            Text {
-                text: root.swap-note;
-                color: Theme.dim;
-                font-size: 14px;
-                wrap: word-wrap;
-            }
-        }
-        for song in root.swap-found: OverlayRow {
-            SongPickRow {
-                item: song;
-                clicked => { root.swap-choose(song.id); }
-            }
-        }
     }
 
-    // A song for the Mix studio (src/studio.rs).
-    if root.studio-open: Overlay {
-        width: root.width;
-        height: root.height;
+    if root.studio-open: StudioSong {
         title: root.studio-side;
-        card-width: 440px;
-        body-height: 360px;
-        lines: true;
-        search-placeholder: "Find a song";
         search <=> root.studio-query;
         search-edited(text) => { root.studio-search(text); }
-        secondary-text: "Cancel";
-        secondary => { root.studio-open = false; }
+        loading: root.studio-loading;
+        found: root.studio-found;
+        note: root.studio-note;
+        choose(i) => { root.studio-choose(i); }
         closed => { root.studio-open = false; }
-        // A gap under the line, as over the footer's.
-        Rectangle { height: 6px; }
-        for i in (root.studio-loading ? 6 : 0): OverlayRow {
-            SongPickRow { item: Blank.item(i); }
-        }
-        if !root.studio-loading && root.studio-found.length == 0: HorizontalLayout {
-            Text {
-                text: root.studio-note;
-                color: Theme.dim;
-                font-size: 14px;
-                wrap: word-wrap;
-            }
-        }
-        for song in root.studio-found: OverlayRow {
-            SongPickRow {
-                item: song;
-                clicked => { root.studio-choose(song.id); }
-            }
-        }
     }
 
-    // Tonearm DJ's picker, from its card on Home. Signed out it says what
-    // it needs instead.
-    if root.dj-open: Overlay {
-        property <bool> signed-in: root.tonearm-email != "";
-        width: root.width;
-        height: root.height;
-        title: "Tonearm DJ";
-        about: self.signed-in
-            ? "Picks songs you'll like and mixes them as it goes. Choose genres to keep to, or none for anything you like."
-            : "Picks songs you'll like and mixes them as it goes. Sign in to a Tonearm account to use it.";
-        card-width: 480px;
-        // Room for the genres before they come, so nothing moves.
-        body-height: self.signed-in ? 208px : 0px;
-        lines: false;
-        primary-text: self.signed-in ? "Start" : "Sign in";
-        secondary-text: "Cancel";
+    if root.dj-open: StartDj {
+        signed-in: root.tonearm-email != "";
+        begin => { root.dj-start(); }
+        sign-in => { root.open-tonearm-account(); }
+        genres: root.dj-genres;
+        loading: root.dj-loading;
+        wait: root.dj-wait;
+        online: root.online;
+        gathered: root.dj-gathered;
+        toggle-genre(i) => { root.dj-toggle-genre(i); }
+        discover <=> root.dj-discover;
         closed => { root.dj-open = false; }
-        secondary => { root.dj-open = false; }
-        primary => {
-            root.dj-open = false;
-            if self.signed-in {
-                root.dj-start();
-            } else {
-                root.open-tonearm-account();
-            }
-        }
-        if root.tonearm-email != "" && root.dj-genres.length == 0: HorizontalLayout {
-            height: 128px;
-            VerticalLayout {
-                alignment: start;
-                spacing: 16px;
-                // Two rows of genres to come, where they will be.
-                if root.dj-loading: VerticalLayout {
-                    spacing: 8px;
-                    for row in 2: HorizontalLayout {
-                        alignment: start;
-                        spacing: 8px;
-                        for i in 4: Bone {
-                            width: 72px + mod((row * 4 + i) * 37, 60) * 1px;
-                            height: 32px;
-                            corner: 8px;
-                        }
-                    }
-                }
-                if root.dj-wait != "": VerticalLayout {
-                    spacing: 10px;
-                    Text {
-                        text: root.online || root.dj-loading ? root.dj-wait : "You're offline. Genres show once you're back online.";
-                        color: Theme.dim;
-                        font-size: 14px;
-                        wrap: word-wrap;
-                    }
-                    if root.dj-loading: ProgressBar {
-                        value: root.dj-gathered;
-                        glide: 1200ms;
-                    }
-                }
-            }
-        }
-        if root.tonearm-email != "" && root.dj-genres.length > 0: HorizontalLayout {
-            height: 128px;
-            FlexboxLayout {
-                spacing: 8px;
-                cross-axis-line-alignment: start;
-                for genre[i] in root.dj-genres: Chip {
-                    text: genre.name;
-                    on: genre.on;
-                    clicked => { root.dj-toggle-genre(i); }
-                }
-            }
-        }
-        if root.tonearm-email != "": HorizontalLayout {
-            height: 48px;
-            Text {
-                text: "New music";
-                color: Theme.text;
-                font-size: 15px;
-                font-weight: 600;
-                vertical-alignment: center;
-            }
-        }
-        if root.tonearm-email != "": HorizontalLayout {
-            height: 32px;
-            StepSlider {
-                labels: ["Familiar", "Balanced", "Discover"];
-                value: root.dj-discover;
-                picked(i) => { root.dj-discover = i; }
-            }
-        }
     }
 
-    // How loud the singing is, over its button in the lyrics.
-    if singing-pop.shown: Overlay {
+    if singing-pop.shown: VocalsPopup {
         open: root.singing-open;
         pop: singing-pop.t;
-        width: root.width;
-        height: root.height;
-        title: "Vocals";
         tag: root.singing-badge;
-        tag-busy: VocalsWord.busy(root.singing-badge);
-        tag-quiet: VocalsWord.quiet(root.singing-badge);
         tag-action: root.singing-can-enhance;
         tag-clicked => { root.enhance-singing(); }
         about: root.singing-trouble;
-        anchored: true;
-        own-button: true;
         card-width: root.singing-width;
+        badge: root.singing-badge;
+        level: root.singing;
+        turn(level) => { root.turn-singing(level); }
         closed => { root.singing-open = false; }
-        Bar {
-            value: root.singing;
-            live: true;
-            picked(v) => { root.turn-singing(v); }
-        }
     }
 
-    // Library's New.
-    // A greyed choice leaves it open, as on the phone.
-    if new-pop.shown: Overlay {
+    if new-pop.shown: NewMenu {
         open: root.new-open;
         pop: new-pop.t;
-        width: root.width;
-        height: root.height;
-        title: "New";
-        anchored: true;
-        card-width: 320px;
+        signed-in: root.signed-in;
+        playlist => { root.new-playlist(); }
+        collaborative => { root.new-collaborative(); }
+        mix => { root.new-mix(); }
         closed => { root.new-open = false; }
-        OverlayRow {
-            ChoiceRow {
-                side: Edge.row;
-                stroke: "M3.5 6.5H15 M3.5 11H15 M3.5 15.5H9 M17.5 17V8.5L21 10.5 M12.5 17.2a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0";
-                title: "Playlist";
-                line: root.signed-in ? "Curate songs, videos, and podcasts" : "Sign in to YouTube Music first";
-                enabled: root.signed-in;
-                clicked => {
-                    root.new-open = false;
-                    root.new-playlist();
-                }
-            }
-        }
-        OverlayRow {
-            ChoiceRow {
-                side: Edge.row;
-                stroke: "M6.2 8a3.8 3.8 0 1 0 7.6 0a3.8 3.8 0 1 0 -7.6 0 M3.5 20c0.6 -3.8 3.2 -5.8 6.5 -5.8c1.4 0 2.6 0.3 3.6 1 M18 14.5v6 M15 17.5h6";
-                title: "Collaborative playlist";
-                line: root.signed-in ? "Create a playlist with friends" : "Sign in to YouTube Music first";
-                enabled: root.signed-in;
-                clicked => {
-                    root.new-open = false;
-                    root.new-collaborative();
-                }
-            }
-        }
-        OverlayRow {
-            ChoiceRow {
-                side: Edge.row;
-                icon: Icons.radio;
-                title: "Mix";
-                line: root.signed-in ? "Pick artists, we’ll create a mix" : "Sign in to YouTube Music first";
-                enabled: root.signed-in;
-                clicked => {
-                    root.new-open = false;
-                    root.new-mix();
-                }
-            }
-        }
     }
 
     // Mix, as YouTube Music's phone app has it: "Pick music" over the main
@@ -12086,636 +11493,115 @@ export component AppWindow inherits Window {
         }
     }
 
-    // New playlist, as YouTube Music asks: its title, who can see it, and
-    // Collaborate. A collaborative playlist can't be private: the dialog
-    // says so, and hides the switch until the privacy changes.
-    if root.np-open: np-dialog := Overlay {
-        width: root.width;
-        height: root.height;
-        title: "New playlist";
-        spacing: 14px;
+    if root.np-open: NewPlaylist {
+        collab <=> root.np-collab;
+        privacy <=> root.np-privacy;
+        name <=> root.np-title;
+        create(name, privacy, collab) => { root.np-create(name, privacy, collab); }
         closed => { root.np-open = false; }
-        property <bool> refused: root.np-collab && root.np-privacy == 2;
-        property <bool> ready: root.np-title != "" && !self.refused;
-        OverlayField {
-            placeholder: "Title";
-            text <=> root.np-title;
-            init => { self.take-focus(); }
-            accepted(text) => {
-                if np-dialog.ready {
-                    root.np-open = false;
-                    root.np-create(root.np-title, root.np-privacy, root.np-collab);
-                }
-            }
-        }
-        OverlayRow {
-            ChoiceSetting {
-                title: "Visibility";
-                about: "Who can see this playlist";
-                options: ["Public", "Unlisted", "Private"];
-                selected <=> root.np-privacy;
-                in-overlay: true;
-            }
-        }
-        // Keeps its room either way, so nothing under it moves.
-        Rectangle {
-            height: 24px;
-            if np-dialog.refused: Text {
-                x: 0;
-                width: parent.width;
-                text: "Change privacy to allow collaboration.";
-                color: #ff8095;
-                font-size: 13px;
-                vertical-alignment: center;
-            }
-            if !np-dialog.refused: SettingRow {
-                x: 0;
-                width: parent.width;
-                title: "Collaborate";
-                Switch {
-                    on: root.np-collab;
-                    toggled(on) => { root.np-collab = on; }
-                }
-            }
-        }
-        HorizontalLayout {
-            padding-top: 6px;
-            alignment: end;
-            spacing: 10px;
-            PillButton {
-                text: "Cancel";
-                clicked => { root.np-open = false; }
-            }
-            PillButton {
-                text: "Create";
-                primary: true;
-                opacity: np-dialog.ready ? 1 : 0.4;
-                clicked => {
-                    if np-dialog.ready {
-                        root.np-open = false;
-                        root.np-create(root.np-title, root.np-privacy, root.np-collab);
-                    }
-                }
-            }
-        }
     }
 
-    // Edit playlist, as YouTube Music's: title, description, visibility,
-    // and on a collaborative playlist who can vote; Collaborate opens its
-    // panel, and Delete asks first. Like New playlist, a collaborative
-    // playlist can't be made private.
-    if root.ep-open: ep-dialog := Overlay {
-        width: root.width;
-        height: root.height;
-        title: "Edit playlist";
-        spacing: 14px;
+    if root.ep-open: EditPlaylist {
+        collaborative: root.ep-collaborative;
+        privacy <=> root.ep-privacy;
+        name <=> root.ep-title;
+        save(name, description, privacy, vote) => { root.ep-save(name, description, privacy, vote); }
+        description <=> root.ep-description;
+        vote <=> root.ep-vote;
+        spotify: root.ep-spotify;
+        can-collaborate: root.ep-can-collaborate;
+        show-collaborate => { root.collab-show(); }
+        delete => { root.ep-delete(); }
         closed => { root.ep-open = false; }
-        property <bool> refused: root.ep-collaborative && root.ep-privacy == 2;
-        property <bool> ready: root.ep-title != "" && !self.refused;
-        OverlayField {
-            placeholder: "Title";
-            text <=> root.ep-title;
-            init => { self.take-focus(); }
-            accepted => {
-                if ep-dialog.ready {
-                    root.ep-open = false;
-                    root.ep-save(root.ep-title, root.ep-description, root.ep-privacy, root.ep-vote);
-                }
-            }
-        }
-        OverlayField {
-            placeholder: "Description";
-            text <=> root.ep-description;
-            accepted => {
-                if ep-dialog.ready {
-                    root.ep-open = false;
-                    root.ep-save(root.ep-title, root.ep-description, root.ep-privacy, root.ep-vote);
-                }
-            }
-        }
-        if !root.ep-spotify: OverlayRow {
-            ChoiceSetting {
-                title: "Visibility";
-                about: "Who can see this playlist";
-                options: ["Public", "Unlisted", "Private"];
-                selected <=> root.ep-privacy;
-                in-overlay: true;
-            }
-        }
-        if ep-dialog.refused: Text {
-            height: 24px;
-            text: "Change privacy to allow collaboration.";
-            color: #ff8095;
-            font-size: 13px;
-            vertical-alignment: center;
-        }
-        if root.ep-vote >= 0: OverlayRow {
-            ChoiceSetting {
-                title: "Voting";
-                about: "Who can vote on songs";
-                options: ["Everyone", "Collaborators only", "Voting off"];
-                selected <=> root.ep-vote;
-                in-overlay: true;
-            }
-        }
-        if root.ep-can-collaborate: OverlayRow {
-            OverlayLinkRow {
-                title: "Collaborate";
-                // Private can't be collaborative: this says so before the
-                // panel does.
-                line: root.ep-privacy == 2 && !root.ep-collaborative ? "Change privacy to allow collaboration." : "Invite people and choose who can add songs";
-                clicked => {
-                    root.ep-open = false;
-                    root.collab-show();
-                }
-            }
-        }
-        HorizontalLayout {
-            padding-top: 6px;
-            spacing: 10px;
-            PillButton {
-                text: "Delete";
-                danger: true;
-                clicked => {
-                    root.ep-open = false;
-                    root.ep-delete();
-                }
-            }
-            Rectangle { horizontal-stretch: 1; }
-            PillButton {
-                text: "Cancel";
-                clicked => { root.ep-open = false; }
-            }
-            PillButton {
-                text: "Save";
-                primary: true;
-                opacity: ep-dialog.ready ? 1 : 0.4;
-                clicked => {
-                    if ep-dialog.ready {
-                        root.ep-open = false;
-                        root.ep-save(root.ep-title, root.ep-description, root.ep-privacy, root.ep-vote);
-                    }
-                }
-            }
-        }
     }
 
-    // Who a playlist's song is from, as Spotify's card: its cover, the
-    // song, and each person with what they did; Dismiss under it.
-    if root.people-open: Overlay {
-        width: root.width;
-        height: root.height;
-        card-width: 380px;
+    if root.people-open: SongPeople {
+        picture: root.people-cover;
+        song: root.people-title;
+        line: root.people-line;
+        people: root.people-list;
         closed => { root.people-open = false; }
-        VerticalLayout {
-            spacing: 4px;
-            Rectangle {
-                height: self.width;
-                border-radius: Theme.cover-corner(self.height);
-                clip: true;
-                background: #2a2a30;
-                Image {
-                    width: 100%;
-                    height: 100%;
-                    source: root.people-cover;
-                    image-fit: cover;
-                }
-                CoverLine { border-radius: parent.border-radius; }
-            }
-            Text {
-                text: root.people-title;
-                color: #ffffff;
-                font-size: 20px;
-                font-weight: 800;
-                horizontal-alignment: center;
-                wrap: word-wrap;
-                max-height: 56px;
-                overflow: elide;
-            }
-            Text {
-                text: root.people-line;
-                color: #ffffffa0;
-                font-size: 14px;
-                horizontal-alignment: center;
-                overflow: elide;
-            }
-            for person in root.people-list: ArtRow {
-                art-size: 52px;
-                art-x: 0px; // uneven: no box
-                height: 70px; // uneven: no box
-                links: false;
-                background: transparent;
-                item: { title: person.name, subtitle: person.note, art: person.face, has-art: true, round: true };
-            }
-            HorizontalLayout {
-                padding-top: 14px;
-                alignment: center;
-                TextButton {
-                    text: "Dismiss";
-                    clicked => { root.people-open = false; }
-                }
-            }
-        }
     }
 
-    // A collaborative playlist's Collaborate panel, as YouTube Music's: its
-    // two switches, the invite link, and who is in it.
-    if root.collab-open: Overlay {
-        width: root.width;
-        height: root.height;
-        title: "Collaborate";
-        card-width: 460px;
+    if root.collab-open: Collaborate {
+        loading: root.collab-loading;
+        private: root.collab-private;
+        collaborate-line: root.collab-collaborate-line;
+        collaborate: root.collab-collaborate;
+        switch(i, on) => { root.collab-switch(i, on); }
+        allow-new-line: root.collab-allow-new-line;
+        allow-new: root.collab-allow-new;
+        has-link: root.collab-has-link;
+        invite => { root.collab-invite(); }
+        members: root.collab-members;
+        member-channel(i) => { root.collab-member-channel(i); }
+        member-action(i, action) => { root.collab-member-action(i, action); }
         closed => { root.collab-open = false; }
-        // The panel's size while it loads, so nothing jumps once it comes.
-        if root.collab-loading: Rectangle {
-            height: 252px;
-            for bar[i] in [0.6, 0.45, 0.7, 0.4]: Rectangle {
-                x: 0;
-                y: 18px + i * 56px;
-                width: parent.width * bar;
-                height: 12px;
-                border-radius: 6px;
-                background: #ffffff14;
-            }
+    }
+
+    // End (Leave for a guest), asked first, as the phone asks.
+    if root.party-end-open: ConfirmBox {
+        title: root.party-host ? "End the Party?" : "Leave the Party?";
+        about: root.party-host ? "Everyone in it stops listening along, and the invite link stops working." : "You can join again with the code or link.";
+        yes: root.party-host ? "End" : "Leave";
+        danger: true;
+        solid: false;
+        agreed => {
+            root.party-end-open = false;
+            root.party-end();
         }
-        if !root.collab-loading: CollabSwitchRow {
-            side: 0px;
-            title: "Collaborate";
-            line: root.collab-private ? "Change privacy to allow collaboration." : root.collab-collaborate-line;
-            on: root.collab-collaborate;
-            refused: root.collab-private;
-            toggled(on) => { root.collab-switch(0, on); }
-        }
-        if !root.collab-loading && root.collab-collaborate: CollabSwitchRow {
-            side: 0px;
-            title: "Allow new collaborators";
-            line: root.collab-allow-new-line;
-            on: root.collab-allow-new;
-            toggled(on) => { root.collab-switch(1, on); }
-        }
-        if !root.collab-loading && root.collab-collaborate: HorizontalLayout {
-            padding-top: 12px;
-            padding-bottom: 12px;
-            alignment: start;
-            PillButton {
-                text: "Copy invite link";
-                opacity: root.collab-has-link && root.collab-allow-new ? 1 : 0.4;
-                clicked => {
-                    if root.collab-has-link && root.collab-allow-new {
-                        root.collab-invite();
-                    }
-                }
-            }
-        }
-        if !root.collab-loading: OverlayRow {
-            Scroller {
-                height: min(root.collab-members.length, 5) * CoverRows.song;
-                content-height: root.collab-members.length * CoverRows.song;
-                VerticalLayout {
-                    for member[i] in root.collab-members: CollabMemberRow {
-                        member: member;
-                        channel => { root.collab-member-channel(i); }
-                        action(a) => { root.collab-member-action(i, a); }
-                    }
-                }
-            }
-        }
-        // As the pickers' foot. The switches act at once, so this only
-        // closes the panel.
-        HorizontalLayout {
-            padding-top: 6px;
-            alignment: end;
-            PillButton {
-                text: "Cancel";
-                clicked => { root.collab-open = false; }
-            }
-        }
+        closed => { root.party-end-open = false; }
     }
 
     // Asked before Collaborate is turned off, in YouTube Music's words.
-    // End (Leave for a guest), asked first, as the phone asks.
-    if root.party-end-open: Overlay {
-        width: root.width;
-        height: root.height;
-        title: root.party-host ? "End the Party?" : "Leave the Party?";
-        about: root.party-host ? "Everyone in it stops listening along, and the invite link stops working." : "You can join again with the code or link.";
-        closed => { root.party-end-open = false; }
-        HorizontalLayout {
-            alignment: end;
-            spacing: 10px;
-            PillButton {
-                text: "Cancel";
-                clicked => { root.party-end-open = false; }
-            }
-            PillButton {
-                text: root.party-host ? "End" : "Leave";
-                danger: true;
-                clicked => {
-                    root.party-end-open = false;
-                    root.party-end();
-                }
-            }
-        }
-    }
-
-    if root.collab-confirm-open: Overlay {
-        width: root.width;
-        height: root.height;
+    if root.collab-confirm-open: ConfirmBox {
         title: root.collab-confirm-title;
         about: root.collab-confirm-text;
-        closed => { root.collab-confirm-open = false; }
-        HorizontalLayout {
-            alignment: end;
-            spacing: 10px;
-            PillButton {
-                text: "Cancel";
-                clicked => { root.collab-confirm-open = false; }
-            }
-            PillButton {
-                text: root.collab-confirm-button;
-                primary: true;
-                danger: true;
-                clicked => {
-                    root.collab-confirm-open = false;
-                    root.collab-turn-off();
-                }
-            }
+        yes: root.collab-confirm-button;
+        danger: true;
+        agreed => {
+            root.collab-confirm-open = false;
+            root.collab-turn-off();
         }
+        closed => { root.collab-confirm-open = false; }
     }
 
-    // An invite to collaborate, opened from a link: Join or Decline.
-    // Lossless files no song matched, with why.
-    if root.local-unmatched-shown: Overlay {
-        width: root.width;
-        height: root.height;
-        title: "Not matched";
-        about: "No YouTube Music song surely matched these files, so their songs still stream. Check their title, artist and duration tags, then scan again.";
-        card-width: 560px;
-        spacing: 10px;
+    if root.local-unmatched-shown: NotMatched {
+        misses: root.local-misses;
         closed => { root.local-unmatched-shown = false; }
-        for miss in root.local-misses: VerticalLayout {
-            spacing: 1px;
-            Text {
-                text: miss.name;
-                color: Theme.text;
-                font-size: 14px;
-                font-weight: 600;
-                overflow: elide;
-            }
-            Text {
-                text: miss.detail;
-                color: Theme.dim;
-                font-size: 12px;
-                overflow: elide;
-            }
-        }
     }
-    // A friend's Last.fm stats, opened from their menu in Friend activity.
-    if root.friend-lastfm-open: Overlay {
-        width: root.width;
-        height: root.height;
+    if root.friend-lastfm-open: FriendLastfm {
         title: root.friend-lastfm-name;
         about: root.friend-lastfm-about;
-        card-width: 820px;
+        view: root.friend-lastfm-view;
+        period <=> root.friend-lastfm-period;
+        period-changed(i) => { root.friend-lastfm-period-changed(i); }
         closed => { root.friend-lastfm-open = false; }
-        LastfmStatsBlock {
-            title: "On Last.fm";
-            view: root.friend-lastfm-view;
-            period <=> root.friend-lastfm-period;
-            period-changed(i) => { root.friend-lastfm-period-changed(i); }
-        }
     }
-    if root.invite-open: Overlay {
-        width: root.width;
-        height: root.height;
+    if root.invite-open: CollabInvite {
         title: root.invite-headline;
         about: root.invite-message;
-        spacing: 18px;
+        has-avatar: root.invite-has-avatar;
+        avatar: root.invite-avatar;
+        decline-label: root.invite-decline-label;
+        busy: root.invite-busy;
+        join-label: root.invite-join-label;
+        join => { root.invite-join(); }
         closed => { root.invite-open = false; }
-        if root.invite-has-avatar: HorizontalLayout {
-            alignment: start;
-            Rectangle {
-                width: 56px;
-                height: 56px;
-                border-radius: 28px; // round: a picture
-                clip: true;
-                Image {
-                    width: 100%;
-                    height: 100%;
-                    source: root.invite-avatar;
-                    image-fit: cover;
-                }
-                CoverLine { border-radius: parent.border-radius; }
-            }
-        }
-        HorizontalLayout {
-            alignment: end;
-            spacing: 10px;
-            PillButton {
-                text: root.invite-decline-label;
-                clicked => { root.invite-open = false; }
-            }
-            PillButton {
-                text: root.invite-busy ? "Joining…" : root.invite-join-label;
-                primary: true;
-                clicked => {
-                    if !root.invite-busy {
-                        root.invite-join();
-                    }
-                }
-            }
-        }
     }
 
-    // Tells of a new version when the app opens, as the phone does: a
-    // header in the logo's red names it, with this version and
-    // when it came out under it; then what's new, from its release notes;
-    // then Download now or Remind me later. Once the download starts its
-    // progress shows in place of the buttons, and Tonearm restarts on the
-    // new version when it is in.
-    if root.update-dialog-open: Overlay {
-        width: root.width;
-        height: root.height;
-        card-width: 520px;
-        // Room for the longest notes and the buttons: only the notes scroll.
-        max-card-height: 800px;
-        inset: 0px;
+    if root.update-dialog-open: UpdateDialog {
+        version: root.update-version;
+        app-version: root.app-version;
+        date: root.update-date;
+        notes: root.update-notes;
+        error: root.update-error;
+        downloading: root.update-downloading;
+        progress: root.update-progress;
+        downloaded: root.update-downloaded;
+        size: root.update-size;
+        install => { root.install-update(); }
         closed => { root.update-dialog-open = false; }
-        // The header: a glow in the logo's red over the top of a record.
-        hero := Rectangle {
-            height: 156px;
-            border-top-left-radius: 16px;
-            border-top-right-radius: 16px;
-            clip: true;
-            // The red is a child, not the header's own background, so it is
-            // cut at the same edge as the fade over it; as the background it
-            // reached a sliver further, a red line along the bottom.
-            Rectangle {
-                background: @linear-gradient(135deg, #ec343a 0%, #8e1b3a 45%, Theme.raised 100%);
-            }
-            // A softer light from the top right corner.
-            Rectangle {
-                x: parent.width - 260px;
-                y: -260px;
-                width: 520px;
-                height: 520px;
-                background: @radial-gradient(circle, #ffffff40 0%, #ffffff00 70%);
-            }
-            // The record's grooves, its middle below the header so they
-            // arc up across it, faint, every ninth a track gap a touch
-            // brighter.
-            for i in 90: Rectangle {
-                property <length> r: hero.height * 0.55 + i * 5px + floor(i / 9) * 4px;
-                visible: self.r < hero.width * 0.95;
-                x: hero.width / 2 - self.r;
-                y: hero.height * 1.35 - self.r;
-                width: self.r * 2;
-                height: self.r * 2;
-                border-radius: self.r;
-                border-width: 1px;
-                border-color: mod(i, 9) == 8 ? #ffffff21 : #ffffff0d;
-            }
-            // Fades into the card below, so the header has no hard edge. It
-            // runs past the bottom, as a centred card's edge can fall part
-            // way through a pixel, and that last row showed the red as a line.
-            Rectangle {
-                y: parent.height - 40px;
-                height: 42px;
-                background: @linear-gradient(180deg, #00000000 0%, Theme.raised 100%);
-            }
-            Rectangle {
-                x: Edge.overlay;
-                y: parent.height - 14px - 56px;
-                width: 56px;
-                height: 56px;
-                border-radius: 16px;
-                background: #ffffff33;
-                border-width: 1px;
-                border-color: #ffffff40;
-                Image {
-                    width: 30px; // centred
-                    height: 30px; // centred
-                    source: @image-url("tonearm-wave.svg");
-                }
-            }
-            VerticalLayout {
-                x: Edge.overlay + 56px + 16px;
-                y: parent.height - 14px - 56px;
-                width: parent.width - self.x - Edge.overlay;
-                height: 56px;
-                alignment: center;
-                Text {
-                    text: "NEW VERSION";
-                    color: #ffffffd9;
-                    font-size: 12px;
-                    font-weight: 700;
-                    letter-spacing: 1.4px;
-                }
-                Text {
-                    text: "Tonearm " + root.update-version;
-                    color: #ffffff;
-                    font-size: 26px;
-                    font-weight: 800;
-                    overflow: elide;
-                }
-            }
-        }
-        VerticalLayout {
-            padding-left: Edge.overlay;
-            padding-right: Edge.overlay;
-            padding-top: 16px;
-            padding-bottom: Edge.overlay - 8px;
-            spacing: 0px;
-            // What's here beside when it came out. The size is on the
-            // Download button.
-            HorizontalLayout {
-                alignment: start;
-                spacing: 8px;
-                UpdatePill { text: "You have " + root.app-version; }
-                if root.update-date != "": UpdatePill { text: "Released " + root.update-date; }
-            }
-            if root.update-notes.length > 0: VerticalLayout {
-                padding-top: 20px;
-                spacing: 10px;
-                Text {
-                    text: "WHAT'S NEW";
-                    color: Theme.dim;
-                    font-size: 12px;
-                    font-weight: 700;
-                    letter-spacing: 1.2px;
-                }
-                Rectangle {
-                    // What the window leaves beside the rest of the card, but
-                    // never less than a few lines.
-                    height: min(notes.preferred-height, max(80px, min(340px, root.height - (root.update-error != "" ? 500px : 440px))));
-                    notes-flick := Scroller {
-                        content-height: notes.preferred-height;
-                        notes := ReleaseNotes {
-                            x: 0;
-                            width: notes-flick.width;
-                            lines: root.update-notes;
-                        }
-                    }
-                    // A fade at the bottom while more is below.
-                    Rectangle {
-                        y: parent.height - self.height;
-                        height: 36px;
-                        visible: notes-flick.content-y > notes-flick.height - notes-flick.content-height + 1px;
-                        background: @linear-gradient(180deg, #00000000 0%, Theme.raised 100%);
-                    }
-                    // On the card's edge, past the notes' own.
-                    ScrollThumb {
-                        x: parent.width + Edge.overlay - self.width;
-                        height: parent.height;
-                        y: 0;
-                        content-y <=> notes-flick.content-y;
-                        content-height: notes-flick.content-height;
-                        view-height: notes-flick.height;
-                        inset: 0px;
-                    }
-                }
-            }
-            Rectangle { height: 20px; }
-            if root.update-downloading || root.update-error != "": VerticalLayout {
-                spacing: 10px;
-                padding-bottom: 18px;
-                HorizontalLayout {
-                    spacing: 8px;
-                    Text {
-                        text: root.update-error != "" ? root.update-error
-                            : root.update-progress >= 0 ? "Downloading Tonearm " + root.update-version + "… " + floor(root.update-progress * 100) + "%"
-                            : "Downloading Tonearm " + root.update-version + "…";
-                        color: Theme.dim;
-                        font-size: 14px;
-                        wrap: word-wrap;
-                        horizontal-stretch: 1;
-                    }
-                    if root.update-downloading && root.update-progress >= 0: Text {
-                        text: root.update-downloaded;
-                        color: Theme.dim;
-                        font-size: 13px;
-                    }
-                }
-                if root.update-downloading: ProgressBar { value: root.update-progress; }
-            }
-            if root.update-downloading: WideButton {
-                text: "Hide";
-                clicked => { root.update-dialog-open = false; }
-            }
-            if !root.update-downloading: VerticalLayout {
-                spacing: 8px;
-                WideButton {
-                    text: root.update-error != "" ? "Try again"
-                        : root.update-size != "" ? "Download now • " + root.update-size : "Download now";
-                    primary: true;
-                    clicked => { root.install-update(); }
-                }
-                WideButton {
-                    text: "Remind me later";
-                    clicked => { root.update-dialog-open = false; }
-                }
-            }
-        }
     }
 
     // The setup screen: in place of the whole app while a step is due, so
@@ -13020,91 +11906,8 @@ export component AppWindow inherits Window {
         }
     }
 
-    // The choices of a setting, over the window, as a ChoiceSetting row
-    // opened it: its name, what it does, and a radio button for each
-    // choice. A click picks one and closes it; Cancel or a click outside
-    // leaves it as it was.
-    if Choice.open: choice-box := Overlay {
-        width: root.width;
-        height: root.height;
-        title: Choice.title;
-        about: Choice.about;
-        card-width: 440px;
+    if Choice.open: ChoiceBox {
         closed => { Choice.open = false; }
-        OverlayRow {
-            list-flick := Scroller {
-                // Every choice when they fit, else as many as leave room round
-                // the card, and it scrolls.
-                height: min(choices.preferred-height, root.height - (Choice.about == "" ? 240px : 340px));
-                content-height: choices.preferred-height;
-                choices := VerticalLayout {
-                    for option[i] in Choice.options: Rectangle {
-                        border-radius: 8px;
-                        background: (row.has-hover && !Scroll.active) ? Theme.hover : transparent;
-                        animate background { duration: Fade.hover; }
-                        // A radio button: a ring, filled in the middle when picked.
-                        Rectangle {
-                            x: Edge.row;
-                            y: 12px;
-                            width: 20px;
-                            height: 20px;
-                            border-radius: 10px;
-                            border-width: 2px;
-                            border-color: i == Choice.selected ? Theme.accent : Theme.dim;
-                            Rectangle {
-                                x: 5px;
-                                y: 5px;
-                                width: 10px;
-                                height: 10px;
-                                border-radius: 5px;
-                                background: Theme.accent;
-                                visible: i == Choice.selected;
-                            }
-                        }
-                        VerticalLayout {
-                            padding: 12px;
-                            padding-left: Edge.row + 20px + 16px;
-                            padding-right: Edge.row;
-                            Text {
-                                height: 20px;
-                                text: option;
-                                color: Theme.text;
-                                font-size: 15px;
-                                font-weight: i == Choice.selected ? 600 : 400;
-                                vertical-alignment: center;
-                                overflow: elide;
-                            }
-                            if i < Choice.option-abouts.length: Text {
-                                text: Choice.option-abouts[i];
-                                // Set outright: left to the layout, wrapped lines are under-counted.
-                                width: choice-box.card-width - 2 * Edge.overlay - 36px;
-                                height: self.preferred-height;
-                                color: Theme.dim;
-                                font-size: 13px;
-                                wrap: word-wrap;
-                            }
-                        }
-                        row := TouchArea {
-                            mouse-cursor: Scroll.active ? default : pointer;
-                            clicked => {
-                                Choice.selected = i;
-                                Choice.picked = i;
-                                Choice.open = false;
-                                Choice.picks += 1;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        HorizontalLayout {
-            padding-top: 6px;
-            alignment: end;
-            PillButton {
-                text: "Cancel";
-                clicked => { Choice.open = false; }
-            }
-        }
     }
 
     // Cools down a moment after the last tip hides, so the next waits again.
@@ -13579,118 +12382,30 @@ export component AppWindow inherits Window {
         }
     }
 
-    // A button's menu, opened by its `ButtonMenu`.
-    if button-menu-pop.shown: Overlay {
+    if button-menu-pop.shown: PickMenu {
         open: root.button-menu-open;
         pop: button-menu-pop.t;
-        width: root.width;
-        height: root.height;
-        anchored: true;
-        card-width: OpenMenu.width;
         holds: root.dialog-open;
         closed => { root.button-menu-open = false; }
-        for option[i] in OpenMenu.options: MenuRow {
-            text: option;
-            chosen: i == OpenMenu.chosen;
-            danger: i == OpenMenu.danger;
-            // Its half of the gaps beside it too, so nothing comes between
-            // two lines.
-            property <bool> under: Pointer.over(self.absolute-position.x, self.absolute-position.y - Menu.gap / 2, self.width, self.height + Menu.gap);
-            changed under => {
-                if self.under {
-                    OpenMenu.over = i;
-                } else if OpenMenu.over == i {
-                    OpenMenu.over = -1;
-                }
-            }
-            clicked => {
-                root.button-menu-open = false;
-                OpenMenu.picked = i;
-                OpenMenu.picks += 1;
-            }
-        }
     }
 
-    // The right click and more menu, opened by show-menu, over everything.
-    if context-pop.shown: Overlay {
+    if context-pop.shown: ContextMenu {
         open: root.context-open;
         pop: context-pop.t;
-        width: root.width;
-        height: root.height;
-        anchored: true;
-        card-width: Menu.width;
         holds: root.dialog-open;
         opened-on: root.menu-press;
         side: root.menu-side > 0 ? root.menu-lists[root.menu-side - 1].lines : [];
         side-y: root.menu-side-y;
         side-over => { root.menu-want = root.menu-side; }
         side-picked(action) => { root.pick-menu(action); }
+        buttons: root.menu-buttons;
+        entries: root.menu-entries;
+        want <=> root.menu-want;
+        pick(action) => { root.pick-menu(action); }
+        menu-side: root.menu-side;
+        want-y <=> root.menu-want-y;
+        open-side => { root.open-menu-side(); }
         closed => { root.context-open = false; }
-        if root.menu-buttons.length > 0: Rectangle {
-            height: root.menu-entries.length > 0 ? Menu.buttons : Menu.button;
-            property <length> each: (self.width - (root.menu-buttons.length - 1) * 4px) / root.menu-buttons.length;
-            for button[i] in root.menu-buttons: PillButton {
-                x: i * (parent.each + 4px);
-                y: 0;
-                width: parent.each;
-                stacked: true;
-                text: button.label;
-                glyph: button.icon;
-                on: button.on;
-                enabled: !button.greyed;
-                changed has-hover => {
-                    if self.has-hover { root.menu-want = 0; }
-                }
-                clicked => { root.pick-menu(button.action); }
-            }
-            if root.menu-entries.length > 0: Rectangle {
-                x: 0;
-                y: Menu.button + Menu.pad;
-                width: parent.width;
-                height: 1px;
-                background: Theme.line;
-            }
-        }
-        for entry[i] in root.menu-entries: Rectangle {
-            property <length> above: entry.divided ? Menu.parting : 0px;
-            height: self.above + line.height;
-            if entry.divided: Rectangle {
-                x: 0;
-                y: Menu.pad - Menu.gap;
-                width: parent.width;
-                height: 1px;
-                background: Theme.line;
-            }
-            line := MenuRow {
-                y: parent.above;
-                detail: entry.detail;
-                finding: entry.finding;
-                text: entry.label;
-                icon: entry.icon;
-                chosen: entry.chosen;
-                on: entry.on;
-                enabled: !entry.greyed;
-                heading: entry.heading;
-                parted: entry.heading && i > 0;
-                opens: entry.opens > 0;
-                open: entry.opens > 0 && entry.opens == root.menu-side;
-                changed over => {
-                    if self.over {
-                        root.menu-want = entry.opens;
-                        root.menu-want-y = parent.y + self.y;
-                    }
-                }
-                clicked => {
-                    if entry.opens > 0 {
-                        root.menu-want = entry.opens;
-                        root.menu-want-y = parent.y + self.y;
-                        root.open-menu-side();
-                    } else {
-                        root.pick-menu(entry.action);
-                    }
-                }
-            }
-        }
     }
 
     // Over everything, dialogs too, as a title bar's are. A fullscreen video

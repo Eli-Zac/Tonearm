@@ -30,15 +30,20 @@ Carousel: Cards in one row that scrolls sideways.
 CastLine: A line of the Devices panel: a device, or this computer, drawn from DeviceIcons (`kind` as there).
 Chip: One of a few choices, such as Home's moods or a period; the lit one is on.
 ChipRow: A row of chips that scrolls sideways, as Home's moods.
+ChoiceBox: The choices of a setting, over the window, as a ChoiceSetting row opened it: its name, what it does, and a radio button for each choice.
 ChoiceRow: A playlist in Add to playlist: its picture, name and, under it, its service's logo and name before the line, and a round tick at the end, filled in the accent colour when the song is in it.
 ChoiceSetting: A setting with a few choices, as YouTube Music has them: its title, the choice it has now on the line under it, and an arrow at the end.
 CloseButton: A round button with a cross, to close a panel.
+CollabInvite: An invite to collaborate, opened from a link: Join or Decline.
 CollabMemberRow: A member on the Collaborate panel: a shared ArtRow, their avatar, name and role.
+Collaborate: A collaborative playlist's Collaborate panel, as YouTube Music's: its two switches, the invite link, and who is in it.
 CollabSwitchRow: A switch on the Collaborate panel: its title and line on the left and the switch at the end, `side` in from its edges.
 ColumnRule: A divider between two column titles, shown while the header is hovered.
 ColumnTitle: "# Title  Album" above a track list.
 ComesIn: Whatever is in it fades in as Home does, in its turn by where it is.
 Coming: The place of a control still on its way: a Bone `across` in it, which the control, at `shown`, fades in over.
+ConfirmBox: Asks whether to go on: `yes` does it, `no` or a click off it doesn't.
+ContextMenu: The right click and more menu, opened by show-menu, over everything.
 Countdown: Counting down to a release not out yet, as Apple Music's pre-release pages do: the day in small capitals over four tiles, whose digits each keep a fixed width so nothing shifts as they tick.
 CoverHover: Over the cover in Now playing, while the pointer is over it, as YouTube Music's player: the Song/Video switch when the song has its other version, and the fullscreen button over a music video, side by side in the bottom right.
 CoverLine: The thin line every cover and face has just inside its edge, so a dark one still ends somewhere on a dark page.
@@ -58,6 +63,8 @@ Dropdown: A button showing the picked option that opens a list of the others.
 DropLine: Where a held row would drop: a thin line across the gap in the accent colour.
 EdgeFades: Fades at the ends of a scrolling strip, into the page's colour, where there is more to scroll to: content goes out softly, not cut off at the edge.
 EdgeHandle: The gap at a column's edge, dragged to resize the column: a thin line shows on hover and while dragging.
+EditPlaylist: Edit playlist, as YouTube Music's: title, description, visibility, and on a collaborative playlist who can vote; Collaborate opens its panel, and Delete asks first.
+EditProfile: Edit profile (docs/friends.md): what friends see.
 EpisodeRow: A podcast's episode on its show's page, as Spotify lays one out: its picture and title, two lines of its description, its date and length, then ⋮, download, Add to playlist and play at the bottom right, parted from the next by a line.
 EqualiserBands: The equaliser's six bands: a knob each to drag up or down, heard as it moves, on one line that shows the shape they make.
 Face: A person's picture in Friends, or the first letter of their name on a plain circle until there is one.
@@ -68,6 +75,7 @@ FloatingButton: A white button floating over the end of a list, as YouTube Music
 FrameButton: Minimise, maximise or close, a rounded square as every icon button.
 FrameButtons: Minimise, maximise and close, on Windows.
 FriendActivityLine: A friend in Friend activity: their picture (with a dot while they listen), name, and the song, which plays here when clicked.
+FriendLastfm: A friend's Last.fm stats, opened from their menu in Friend activity.
 FriendUserLine: Someone in Friends' search or requests, with the button their standing calls for (see FriendUser).
 FullButton: The fullscreen button in a corner of a music video.
 FullGlyph: A song in the queue panel.
@@ -86,6 +94,7 @@ Icon: Phosphor icons (phosphoricons.com), subset to the glyphs we use, in two we
 IconBeside: An icon in line with the words beside it.
 IconButton: Every button that is only an icon, with its tip, dot and hover.
 ItemLine: The dim line under an item's title, in a row or on a card: the service's logo, the pin, the mixed mark, a badge, the E, then the words, their links clickable.
+JoinParty: Asked of a guest before joining a Party, as Spotify asks before a Jam: who is in it, and where to listen.
 KeyCap: A key drawn as a small outlined cap, for the hints atop the search list.
 KeyChip: A song's key on the Camelot wheel, as its coloured chip: every row, the mix picture and the player bar draw it from here.
 LabList: One of Tonearm Lab's lists, with a button that ticks its songs or, once any is, clears them.
@@ -120,7 +129,11 @@ MixTempo: The status line's tempo and key while mixing, each digit turning.
 MixToggle: A switch on the right of a row in the mix editor.
 MixVocalsHandle: Where a song's singing stops or starts in the mix picture: a line down its half with a grip on it, dragged along the mix.
 MoreButton: A round button with three dots that opens a menu at itself.
+NamePrompt: Asks for a name, or with `confirm` only whether to go on.
 NavItem: A line of the side menu: icon and label.
+NewMenu: Library's New.
+NewPlaylist: New playlist, as YouTube Music asks: its title, who can see it, and Collaborate.
+NotMatched: Lossless files no song matched, with why.
 OdoDigit: One wheel of a number that turns as an odometer's does, at `turns` steps of its own digit (the last digit of the count).
 Overlay: A card over the window, framed the same way for every overlay: the page dimmed under it, the card's corners, border and shadow, the title, what it is about and the content (its children), all on `Edge.overlay`.
 OverlayAction: An overlay's row for making a new one, one of the rows of the list under it: a shared ArtRow with a plus on a tile where their pictures are.
@@ -135,6 +148,7 @@ PartyChoiceRow: One of the Party join card's two choices: an icon, a title and a
 PartyListenChoice: A choice of where a Party is heard: icon, title and a line.
 PartyViewLabel: A section's small grey heading in the Party's view, 12 pixels in, as an Overlay row's text sits.
 PeriodChips: The time some stats are over, as `Period::from_index` numbers them.
+PickMenu: A button's menu, opened by its `ButtonMenu`.
 PillButton: Every button with words: plain, `primary`, `small` or `danger`.
 PinnedItem: An entry in Quick access in the side menu: a shared ArtRow, its art and, while the menu is open, its name over a line saying what it is.
 PlayDisc: The round play button at the top of a page.
@@ -146,6 +160,7 @@ Pulse: The clock for a sweep that can run for minutes, such as a status line wai
 QueueRow: A song in the queue: a shared ArtRow with its artist and album links, and who added it in a Party at its end.
 RaisedCard: The frame of anything raised over the window, as every overlay's card and Edit order's bar are: its corners, border and shadow.
 ReleaseNotes: A release's notes as the phone draws them: headings with a red mark before them, bullet points with a red dot, the opening a little larger.
+ReportMix: Report last mix: the two songs of the mix just heard, so it is never mistaken for the one coming up, then what was off.
 ResumeCard: The song in the player at Home's top, on a card of its own to carry on with.
 RollChar: One character that rolls to its next, up or down, as a counter's digit turns.
 RowActions: Add to playlist and the menu, at the end of a song's row while the mouse is on it.
@@ -153,6 +168,8 @@ RunLine: A subtitle with links in it.
 SaveButton: Add to playlist: the mark in a button, ticked in the accent colour once the song is liked or in any playlist.
 SavedBadge: A song saved on this computer, or how far it has got.
 SaveMark: Add to playlist's mark, as Spotify's: a plus in a ring, or once saved a tick cut out of a filled circle.
+SaveMixMenu: A developer's Save menu, at the button's chevron.
+SaveToPlaylist: Add to playlist: the user's playlists, those the song is in ticked.
 Scroller: Every scroll area: the wheel, a touchpad and a finger scroll it, a mouse held down doesn't, as it drags what is under it.
 ScrollThumb: Every scroll bar.
 SearchBox: The search field. It keeps the keyboard while its list is showing.
@@ -168,6 +185,7 @@ SettingsHeading: A settings page's heading over a card of settings, with what th
 SettingsPageRow: A row on Settings' first page: a page's icon and name, nothing under it.
 SetupChoice: One way songs can flow on the setup screen: a small picture of two songs meeting, its name and what it does, and a tick when it is the one picked.
 SetupWave: A slider that stops only at each of `labels`, a dot marking each stop, and the label it is on at its right.
+ShareMixes: Share saved mixes: each mix saved so far, in or out of the correction library by its switch.
 SideHeading: A heading in the sidebar over a group of entries, such as Quick access.
 SideLit: What a row of the side menu wears while its page is the one open.
 SignInStrip: Library's sign in card (tile 4 Connect Spotify, 5 Sign in to YouTube Music): one short strip in the service's colour, its logo, the words and a button at the end, the big faint logo behind clipped to the strip.
@@ -180,11 +198,13 @@ SongDrop: Takes a dragged song in.
 SongGap: Over a list's row while a song is dragged: takes it in above or under the row, whichever is nearer, with a line there.
 SongGrid: Songs four to a column, up to three columns across, paging sideways.
 SongName: The name of a song that can be dragged: underlined while the mouse is on it.
+SongPeople: Who a playlist's song is from, as Spotify's card: its cover, the song, and each person with what they did; Dismiss under it.
 SongPickRow: A song offered in an overlay, the size of a list page's.
 SongRow: A song in a list, with the transition under it in a mix.
 SongSource: Makes what is in it a song that can be dragged, from anywhere on it: a press that stays put still clicks what is under it.
 SortButton: The sort's name and the view's icon, at the right of a list page's actions.
 Spinner: A small arc going round, for a button whose action is on its way.
+StartDj: Tonearm DJ's picker, from its card on Home.
 StatList: A top list on Listening stats.
 StatRow: A row of a top list: its place, the shared ArtRow, and how often it was played.
 StatsChart: Minutes heard as bars, a day, a month or a year each.
@@ -192,12 +212,15 @@ StatTile: A number and what it counts, on the profile page.
 StatusPlace: A part's place on the status line.
 StatusText: Words of the status line, with the light's middle at `light` across them.
 StatusWords: A part's words, its percentage turning.
+StealthMenu: The top bar's menu.
 StepSlider: A slider that stops at labelled steps, for settings.
 Strip: A row of cards, songs or videos that scrolls sideways, its place kept by its page.
 StripArrows: The arrows that turn a strip, in the heading over it.
 StudioSlot: A song's place in the Mix studio: a plus and whose place it is until one is picked.
+StudioSong: A song for the Mix studio (src/studio.rs).
 SubpageRow: A row on the settings page that opens a sub page.
 SuggestRow: One row in the search list: a completed search or an item.
+SwapSong: A song to take the place of one of yours in a Party (src/party/swap.rs).
 Switch: A choice in a menu with a line under it, as the New menu's: an icon (a font glyph, or a stroked 24 unit path), a title and its line.
 SwitchedSlider: A setting whose first choice is Off and the rest are amounts: a switch on its row, and, while it is on, a slider under it with a stop for each amount.
 SyllableHit: Where a syllable sits, as SyllableView lays it out, to be clicked.
@@ -213,11 +236,13 @@ TipSource: Put inside a button to give it a tooltip.
 TopResult: The first result of a search, as a large card: big art, the name, what it is and by whom, and a play button.
 TrackColumns: The heading over a list of songs: number, title, album, length.
 Unfolding: Room in a row for something `content` wide, 0 for nothing: what is around it slides as it comes, goes or changes size.
+UpdateDialog: Tells of a new version when the app opens, as the phone does: a header in the logo's red names it, with this version and when it came out under it; then what's new, from its release notes; then Download now or Remind me later.
 UpdatePill: A small rounded tag of plain facts in the new-version dialog, as "44.6 MB".
 VersionSwitch: Switch to video / Switch to audio on the cover's foot, which plays the other version from the same moment, as YouTube Music's app swaps a song for its music video and back.
 VideoButton: A button over a music video: the fullscreen one in a corner and the lyrics one on the controls share this box, its glyph their own.
 VideoCard: A music video as a wide card.
 VideoCarousel: A row of music videos, as YouTube Music shows "Music videos for you".
+VocalsPopup: How loud the singing is, over its button in the lyrics.
 VoteButton: A waiting song's votes in a Party, and the press that gives or takes back yours.
 WaitDots: The three dots of a long wait between lines, lighting up as it passes.
 WaitingSection: One service's plays on the Waiting to send page.

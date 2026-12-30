@@ -1,0 +1,228 @@
+// What opens from a button or a right click, each on the shared overlay.
+// The window opens and closes them (`closed`) and gives them what they show.
+
+import { PillButton, VocalsWord } from "controls.slint";
+import { MenuEntry, SaveChoice } from "data.slint";
+import { Icons } from "icons.slint";
+import { Edge, Menu, Pointer, Theme } from "look.slint";
+import { MenuRow, OpenMenu } from "menus.slint";
+import { ChoiceRow, Overlay, OverlayRow } from "overlays.slint";
+import { Bar } from "player.slint";
+
+// A developer's Save menu, at the button's chevron.
+export component SaveMixMenu inherits Overlay {
+    in property <[SaveChoice]> choices;
+    callback picked(int);
+    anchored: true;
+    card-width: 360px;
+    for choice[i] in root.choices: ChoiceRow {
+        icon: choice.act == 3 ? Icons.trash : choice.act == 0 ? Icons.check : Icons.seal-check;
+        fill: choice.act == 1 || choice.act == 2;
+        title: choice.title;
+        line: choice.line;
+        enabled: choice.enabled;
+        danger: choice.danger;
+        clicked => {
+            root.closed();
+            root.picked(choice.act);
+        }
+    }
+}
+
+// The top bar's menu.
+export component StealthMenu inherits Overlay {
+    in property <string> line;
+    in property <bool> on;
+    callback toggle();
+    callback settings();
+    anchored: true;
+    card-width: 360px;
+    ChoiceRow {
+        stroke: "M 5 20.5 V 11 A 7 7 0 0 1 19 11 V 20.5 L 16.67 18.75 L 14.33 20.5 L 12 18.75 L 9.67 20.5 L 7.33 18.75 Z M 9.5 10.5 V 12 M 14.5 10.5 V 12";
+        title: "Stealth mode";
+        line: root.line;
+        switch: true;
+        on: root.on;
+        clicked => { root.toggle(); }
+    }
+    ChoiceRow {
+        stroke: "M4 6.5H13 M17 6.5H20 M4 12H7 M11 12H20 M4 17.5H15 M19 17.5H20 M13 4.5V8.5 M7 10V14 M15 15.5V19.5";
+        title: "Stealth mode settings";
+        line: "What it hides, and when it turns off";
+        clicked => {
+            root.closed();
+            root.settings();
+        }
+    }
+}
+
+// How loud the singing is, over its button in the lyrics.
+export component VocalsPopup inherits Overlay {
+    in property <string> badge;
+    in property <float> level;
+    callback turn(level: float);
+    title: "Vocals";
+    tag-busy: VocalsWord.busy(root.badge);
+    tag-quiet: VocalsWord.quiet(root.badge);
+    anchored: true;
+    own-button: true;
+    Bar {
+        value: root.level;
+        live: true;
+        picked(v) => { root.turn(v); }
+    }
+}
+
+// Library's New. A greyed choice leaves it open, as on the phone.
+export component NewMenu inherits Overlay {
+    in property <bool> signed-in;
+    callback playlist();
+    callback collaborative();
+    callback mix();
+    title: "New";
+    anchored: true;
+    card-width: 320px;
+    OverlayRow {
+        ChoiceRow {
+            side: Edge.row;
+            stroke: "M3.5 6.5H15 M3.5 11H15 M3.5 15.5H9 M17.5 17V8.5L21 10.5 M12.5 17.2a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0";
+            title: "Playlist";
+            line: root.signed-in ? "Curate songs, videos, and podcasts" : "Sign in to YouTube Music first";
+            enabled: root.signed-in;
+            clicked => {
+                root.closed();
+                root.playlist();
+            }
+        }
+    }
+    OverlayRow {
+        ChoiceRow {
+            side: Edge.row;
+            stroke: "M6.2 8a3.8 3.8 0 1 0 7.6 0a3.8 3.8 0 1 0 -7.6 0 M3.5 20c0.6 -3.8 3.2 -5.8 6.5 -5.8c1.4 0 2.6 0.3 3.6 1 M18 14.5v6 M15 17.5h6";
+            title: "Collaborative playlist";
+            line: root.signed-in ? "Create a playlist with friends" : "Sign in to YouTube Music first";
+            enabled: root.signed-in;
+            clicked => {
+                root.closed();
+                root.collaborative();
+            }
+        }
+    }
+    OverlayRow {
+        ChoiceRow {
+            side: Edge.row;
+            icon: Icons.radio;
+            title: "Mix";
+            line: root.signed-in ? "Pick artists, we’ll create a mix" : "Sign in to YouTube Music first";
+            enabled: root.signed-in;
+            clicked => {
+                root.closed();
+                root.mix();
+            }
+        }
+    }
+}
+
+// A button's menu, opened by its `ButtonMenu`.
+export component PickMenu inherits Overlay {
+    anchored: true;
+    card-width: OpenMenu.width;
+    for option[i] in OpenMenu.options: MenuRow {
+        text: option;
+        chosen: i == OpenMenu.chosen;
+        danger: i == OpenMenu.danger;
+        // Its half of the gaps beside it too, so nothing comes between
+        // two lines.
+        property <bool> under: Pointer.over(self.absolute-position.x, self.absolute-position.y - Menu.gap / 2, self.width, self.height + Menu.gap);
+        changed under => {
+            if self.under {
+                OpenMenu.over = i;
+            } else if OpenMenu.over == i {
+                OpenMenu.over = -1;
+            }
+        }
+        clicked => {
+            root.closed();
+            OpenMenu.picked = i;
+            OpenMenu.picks += 1;
+        }
+    }
+}
+
+// The right click and more menu, opened by show-menu, over everything.
+export component ContextMenu inherits Overlay {
+    in property <[MenuEntry]> buttons;
+    in property <[MenuEntry]> entries;
+    in-out property <int> want;
+    in property <int> menu-side;
+    in-out property <length> want-y;
+    callback pick(action: int);
+    callback open-side();
+    anchored: true;
+    card-width: Menu.width;
+    if root.buttons.length > 0: Rectangle {
+        height: root.entries.length > 0 ? Menu.buttons : Menu.button;
+        property <length> each: (self.width - (root.buttons.length - 1) * 4px) / root.buttons.length;
+        for button[i] in root.buttons: PillButton {
+            x: i * (parent.each + 4px);
+            y: 0;
+            width: parent.each;
+            stacked: true;
+            text: button.label;
+            glyph: button.icon;
+            on: button.on;
+            enabled: !button.greyed;
+            changed has-hover => {
+                if self.has-hover { root.want = 0; }
+            }
+            clicked => { root.pick(button.action); }
+        }
+        if root.entries.length > 0: Rectangle {
+            x: 0;
+            y: Menu.button + Menu.pad;
+            width: parent.width;
+            height: 1px;
+            background: Theme.line;
+        }
+    }
+    for entry[i] in root.entries: Rectangle {
+        property <length> above: entry.divided ? Menu.parting : 0px;
+        height: self.above + line.height;
+        if entry.divided: Rectangle {
+            x: 0;
+            y: Menu.pad - Menu.gap;
+            width: parent.width;
+            height: 1px;
+            background: Theme.line;
+        }
+        line := MenuRow {
+            y: parent.above;
+            detail: entry.detail;
+            finding: entry.finding;
+            text: entry.label;
+            icon: entry.icon;
+            chosen: entry.chosen;
+            on: entry.on;
+            enabled: !entry.greyed;
+            heading: entry.heading;
+            parted: entry.heading && i > 0;
+            opens: entry.opens > 0;
+            open: entry.opens > 0 && entry.opens == root.menu-side;
+            changed over => {
+                if self.over {
+                    root.want = entry.opens;
+                    root.want-y = parent.y + self.y;
+                }
+            }
+            clicked => {
+                if entry.opens > 0 {
+                    root.want = entry.opens;
+                    root.want-y = parent.y + self.y;
+                    root.open-side();
+                } else {
+                    root.pick(entry.action);
+                }
+            }
+        }
+    }
+}

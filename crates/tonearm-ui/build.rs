@@ -291,6 +291,9 @@ fn check_components(ui: &Ui, list: &str) {
 /// growing out of it. And when a raised card is made anywhere but in it.
 fn check_overlays(ui: &Ui) {
     let text = ui.text.as_str();
+    // An `Overlay`, or a component that is one.
+    let made: Vec<&str> = text.lines().filter_map(|l| l.strip_prefix("component ")?.strip_suffix(" inherits Overlay {")).chain(["Overlay"]).collect();
+    let opens = |l: &str| l.strip_suffix(" {").and_then(|l| l.rsplit(' ').next()).is_some_and(|name| made.contains(&name));
     // `overlay-open` and, right after it, the `dialog-open` it includes.
     let start = text.find("property <bool> overlay-open:").expect("ui/app.slint has no overlay-open");
     let dialogs = start + text[start..].find("property <bool> dialog-open:").expect("ui/app.slint has no dialog-open");
@@ -299,7 +302,7 @@ fn check_overlays(ui: &Ui) {
     let missing: Vec<String> = text
         .lines()
         .enumerate()
-        .filter(|(_, l)| l.ends_with("Overlay {"))
+        .filter(|(_, l)| opens(l))
         .filter_map(|(i, l)| {
             let (condition, _) = l.trim_start().strip_prefix("if ")?.split_once(':')?;
             let open = match condition.strip_suffix("-pop.shown") {
@@ -328,8 +331,9 @@ fn check_overlays(ui: &Ui) {
     let mut i = 0;
     while i < lines.len() {
         let line = lines[i];
-        let is_use = line.ends_with("Overlay {") && line.trim_start().starts_with("if ");
-        if !is_use {
+        let is_use = opens(line) && line.trim_start().starts_with("if ");
+        let is_made = line.starts_with("component ") && line.ends_with(" inherits Overlay {");
+        if !is_use && !is_made {
             i += 1;
             continue;
         }
@@ -338,8 +342,12 @@ fn check_overlays(ui: &Ui) {
         while depth > 0 && j < lines.len() {
             let inner = lines[j].trim_start();
             if depth == 1 {
-                if inner.starts_with("anchored: ") && !line.contains("-pop.shown") {
-                    wrong.push(format!("  {}: opens from a button without a Pop to grow out of it by", ui.at(j + 1)));
+                if inner.starts_with("anchored: ") {
+                    let name = line.split(' ').nth(1).filter(|_| is_made);
+                    let popless = |l: &&str| l.trim_start().starts_with("if ") && name.is_none_or(|n| l.ends_with(&format!(": {n} {{"))) && !l.contains("-pop.shown");
+                    if if is_made { lines.iter().any(popless) } else { popless(&line) } {
+                        wrong.push(format!("  {}: opens from a button without a Pop to grow out of it by", ui.at(j + 1)));
+                    }
                 }
                 if inner.starts_with("inset: ") && inner != "inset: 0px;" {
                     wrong.push(format!("  {}: an edge of its own ({inner})", ui.at(j + 1)));

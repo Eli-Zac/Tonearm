@@ -1,0 +1,1355 @@
+// The boxes that open over the middle of the window, each on the shared overlay.
+// The window opens and closes them (`closed`) and gives them what they show.
+
+import { CoverLine, Face } from "art.slint";
+import { DjGenre } from "cards.slint";
+import {
+    Chip, PillButton, ReleaseNotes, ScrollThumb, StepSlider, Switch, TextButton, UpdatePill,
+    WideButton,
+} from "controls.slint";
+import {
+    CollabMember, ItemData, LastfmView, LocalMiss, NoteLine, PartyMember, ReportReason, SaveRow,
+    SharedMix, SongPerson,
+} from "data.slint";
+import { Scroller } from "dragging.slint";
+import { Icons } from "icons.slint";
+import { Blank, Bone, ProgressBar } from "loading.slint";
+import { CoverRows, Edge, Fade, Scroll, Theme } from "look.slint";
+import { Choice } from "menus.slint";
+import { Overlay, OverlayField, OverlayLinkRow, OverlayRow } from "overlays.slint";
+import {
+    ArtRow, CollabMemberRow, MixPair, PlaylistPickRow, SectionLabel, SongPickRow,
+} from "rows.slint";
+import { ChoiceSetting, CollabSwitchRow, PartyListenChoice, SettingRow } from "settings.slint";
+import { LastfmStatsBlock } from "stats.slint";
+
+// Asks whether to go on: `yes` does it, `no` or a click off it doesn't.
+export component ConfirmBox inherits Overlay {
+    in property <string> no: "Cancel";
+    in property <string> yes;
+    // For a `yes` that takes something away.
+    in property <bool> danger;
+    in property <bool> solid: true;
+    callback agreed();
+    HorizontalLayout {
+        alignment: end;
+        spacing: 10px;
+        PillButton {
+            text: root.no;
+            clicked => { root.closed(); }
+        }
+        PillButton {
+            text: root.yes;
+            primary: root.solid;
+            danger: root.danger;
+            clicked => { root.agreed(); }
+        }
+    }
+}
+
+// Edit profile (docs/friends.md): what friends see. The picture changes at
+// once; the name and username together, with Save.
+export component EditProfile inherits Overlay {
+    in property <image> picture;
+    in property <bool> has-picture;
+    in property <string> letter;
+    in-out property <string> name;
+    in-out property <string> username;
+    in property <string> error;
+    in property <string> username-note;
+    in property <bool> busy;
+    callback set-picture(bool);
+    callback save-profile(string, string);
+    title: "Edit profile";
+    // Wide enough for the picture, both picture buttons and their gaps
+    // (64 + 16 + ~231 + 8 + ~87, plus the insets) on one line.
+    card-width: 460px;
+    spacing: 18px;
+    HorizontalLayout {
+        spacing: 16px;
+        Face {
+            width: 64px;
+            picture: root.picture;
+            has-picture: root.has-picture;
+            letter: root.letter;
+        }
+        VerticalLayout {
+            alignment: center;
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                PillButton {
+                    text: "Use my YouTube Music picture";
+                    clicked => { root.set-picture(true); }
+                }
+                if root.has-picture: PillButton {
+                    text: "Remove";
+                    danger: true;
+                    clicked => { root.set-picture(false); }
+                }
+            }
+        }
+    }
+    VerticalLayout {
+        spacing: 8px;
+        Text {
+            text: "Name";
+            color: Theme.dim;
+            font-size: 13px;
+            font-weight: 600;
+        }
+        OverlayField {
+            placeholder: "Name";
+            text <=> root.name;
+            accepted => { root.save-profile(root.name, root.username); }
+        }
+    }
+    VerticalLayout {
+        spacing: 8px;
+        Text {
+            text: "Username";
+            color: Theme.dim;
+            font-size: 13px;
+            font-weight: 600;
+        }
+        OverlayField {
+            placeholder: "Username";
+            text <=> root.username;
+            accepted => { root.save-profile(root.name, root.username); }
+        }
+        // Why saving failed takes the note's line, so the card keeps its size.
+        Text {
+            text: root.error != "" ? root.error : root.username-note;
+            color: root.error != "" ? #ff8095 : Theme.dim;
+            font-size: 13px;
+            overflow: elide;
+        }
+    }
+    HorizontalLayout {
+        height: 36px;
+        alignment: end;
+        spacing: 10px;
+        PillButton {
+            text: "Cancel";
+            clicked => { root.closed(); }
+        }
+        PillButton {
+            text: root.busy ? "Saving…" : "Save";
+            primary: true;
+            clicked => {
+                if !root.busy {
+                    root.save-profile(root.name, root.username);
+                }
+            }
+        }
+    }
+}
+
+// Asks for a name, or with `confirm` only whether to go on.
+export component NamePrompt inherits Overlay {
+    in property <bool> confirm;
+    in property <string> hint;
+    in-out property <string> text;
+    in property <string> action-label;
+    callback done(string);
+    card-width: 380px;
+    spacing: 20px;
+    if !root.confirm: name := OverlayField {
+        placeholder: root.hint;
+        text <=> root.text;
+        init => { self.take-focus(); }
+        accepted(text) => {
+            if text != "" {
+                root.closed();
+                root.done(text);
+            }
+        }
+    }
+    HorizontalLayout {
+        height: 36px;
+        alignment: end;
+        spacing: 10px;
+        PillButton {
+            text: "Cancel";
+            clicked => { root.closed(); }
+        }
+        PillButton {
+            text: root.action-label;
+            primary: true;
+            danger: root.confirm;
+            clicked => {
+                if root.confirm || root.text != "" {
+                    root.closed();
+                    root.done(root.text);
+                }
+            }
+        }
+    }
+}
+
+// Share saved mixes: each mix saved so far, in or out of the correction
+// library by its switch.
+export component ShareMixes inherits Overlay {
+    in property <bool> loading;
+    in property <string> note;
+    in property <[SharedMix]> mixes;
+    callback toggle(int, bool);
+    callback all();
+    title: "Share saved mixes";
+    about: "Shared mixes play for everyone who hasn't saved their own mix of the same songs.";
+    card-width: 560px;
+    spacing: 12px;
+    if root.loading: VerticalLayout {
+        spacing: 8px;
+        for i in 4: Bone {
+            height: 56px;
+            corner: 10px;
+        }
+    }
+    if root.note != "": HorizontalLayout {
+        Text {
+            text: root.note;
+            color: Theme.dim;
+            font-size: 14px;
+            wrap: word-wrap;
+        }
+    }
+    for mix[i] in root.mixes: HorizontalLayout {
+        height: 56px;
+        spacing: 16px;
+        MixPair {
+            from: mix.from;
+            from-artist: mix.from-artist;
+            to: mix.to;
+            to-artist: mix.to-artist;
+        }
+        VerticalLayout {
+            alignment: center;
+            Switch {
+                on: mix.shared;
+                toggled(on) => { root.toggle(i, on); }
+            }
+        }
+    }
+    HorizontalLayout {
+        height: 36px;
+        alignment: end;
+        spacing: 10px;
+        if root.mixes.length > 0: PillButton {
+            text: "Share all";
+            clicked => { root.all(); }
+        }
+        PillButton {
+            text: "Done";
+            primary: true;
+            clicked => { root.closed(); }
+        }
+    }
+}
+
+// Report last mix: the two songs of the mix just heard, so it is never
+// mistaken for the one coming up, then what was off. Send is always on.
+export component ReportMix inherits Overlay {
+    in property <string> from;
+    in property <string> from-artist;
+    in property <image> from-art;
+    in property <string> to;
+    in property <string> to-artist;
+    in property <image> to-art;
+    in property <[ReportReason]> reasons;
+    in-out property <string> note;
+    in property <bool> busy;
+    callback toggle(int);
+    callback send();
+    title: "Report last mix";
+    card-width: 460px;
+    spacing: 16px;
+    Rectangle {
+        height: 64px;
+        border-radius: 10px;
+        background: #ffffff0e;
+        MixPair {
+            x: Edge.box;
+            width: parent.width - Edge.box * 2;
+            from: root.from;
+            from-artist: root.from-artist;
+            from-art: root.from-art;
+            to: root.to;
+            to-artist: root.to-artist;
+            to-art: root.to-art;
+        }
+    }
+    Text {
+        text: "What was off?";
+        color: Theme.text;
+        font-size: 14px;
+        font-weight: 700;
+    }
+    VerticalLayout {
+        spacing: 8px;
+        // Each chip carries its gap on its right, so the chips of other
+        // rows, hidden at no width, add none.
+        for line in 4: HorizontalLayout {
+            alignment: start;
+            for reason[i] in root.reasons: Rectangle {
+                visible: reason.row == line;
+                width: reason.row == line ? reason-label.preferred-width + 28px + 8px : 0px;
+                height: 32px;
+                Rectangle {
+                x: 0;
+                width: parent.width - 8px;
+                border-radius: 8px;
+                background: reason.picked ? Theme.text : reason-touch.has-hover ? #ffffff24 : #ffffff14;
+                animate background { duration: Fade.hover; }
+                accessible-role: checkbox;
+                accessible-checked: reason.picked;
+                accessible-label: reason.label;
+                reason-label := Text {
+                    text: reason.label;
+                    color: reason.picked ? #08080a : Theme.text;
+                    font-size: 14px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                reason-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.toggle(i); }
+                }
+                }
+            }
+        }
+    }
+    OverlayField {
+        placeholder: "Anything else? (optional)";
+        text <=> root.note;
+        accepted(text) => { if !root.busy { root.send(); } }
+    }
+    HorizontalLayout {
+        height: 36px;
+        alignment: end;
+        spacing: 10px;
+        PillButton {
+            text: "Cancel";
+            clicked => { root.closed(); }
+        }
+        PillButton {
+            text: root.busy ? "Sending…" : "Send";
+            primary: true;
+            clicked => { if !root.busy { root.send(); } }
+        }
+    }
+}
+
+// Asked of a guest before joining a Party, as Spotify asks before a
+// Jam: who is in it, and where to listen. Nothing is joined until Join;
+// Not now, Escape or a click outside closes it.
+export component JoinParty inherits Overlay {
+    in property <[PartyMember]> faces;
+    in property <string> host;
+    in-out property <bool> here;
+    in property <string> error;
+    in property <bool> busy;
+    callback join(bool);
+    // The members, overlapping, centred.
+    Rectangle {
+        height: 48px;
+        Rectangle {
+            width: (max(1, min(root.faces.length, 4)) - 1) * 30px + 48px;
+            x: (parent.width - self.width) / 2;
+            for face[index] in root.faces: Rectangle {
+                visible: index < 4;
+                x: index * 30px;
+                width: 48px;
+                height: 48px; // centred
+                border-radius: 24px;
+                border-width: 2px;
+                border-color: Theme.raised;
+                background: face.color;
+                Text {
+                    text: face.letter;
+                    color: #ffffff;
+                    font-size: 20px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+    Rectangle { height: 14px; }
+    Text {
+        height: 28px;
+        text: root.host == "" ? "Join this Party?" : "Join " + root.host + "'s Party?";
+        color: Theme.text;
+        font-size: 20px;
+        font-weight: 700;
+        horizontal-alignment: center;
+        overflow: elide;
+    }
+    Rectangle { height: 14px; }
+    PartyListenChoice {
+        icon: Icons.headphones;
+        title: "Play on this computer";
+        subtitle: "Choose if you're listening on your own";
+        selected: root.here;
+        picked => { root.here = true; }
+    }
+    Rectangle { height: 8px; }
+    PartyListenChoice {
+        icon: Icons.speaker-box;
+        title: root.host == "" ? "Play from the host's speaker" : "Play from " + root.host + "'s speaker";
+        subtitle: root.host == "" ? "Choose if you're with the host" : "Choose if you're with " + root.host;
+        selected: !root.here;
+        picked => { root.here = false; }
+    }
+    Rectangle { height: 14px; }
+    if root.error != "": Text {
+        height: 24px;
+        text: root.error;
+        color: #ff8095;
+        font-size: 13px;
+        horizontal-alignment: center;
+        overflow: elide;
+    }
+    // Accent filled, as the app's accent, not a white pill.
+    Rectangle {
+        height: 44px;
+        border-radius: self.height / 4;
+        background: join-touch.has-hover ? #ff6b85 : Theme.accent;
+        animate background { duration: Fade.hover; }
+        Text {
+            text: root.busy ? "Joining…" : "Join";
+            color: #ffffff;
+            font-size: 16px;
+            font-weight: 700;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        join-touch := TouchArea {
+            mouse-cursor: Scroll.active ? default : pointer;
+            clicked => {
+                if !root.busy { root.join(root.here); }
+            }
+        }
+    }
+    Rectangle { height: 4px; }
+    Rectangle {
+        height: 36px;
+        border-radius: self.height / 4;
+        background: not-now-touch.has-hover ? #ffffff14 : transparent;
+        animate background { duration: Fade.hover; }
+        Text {
+            text: "Not now";
+            color: Theme.text;
+            font-size: 15px;
+            font-weight: 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        not-now-touch := TouchArea {
+            mouse-cursor: Scroll.active ? default : pointer;
+            clicked => { root.closed(); }
+        }
+    }
+}
+
+// Add to playlist: the user's playlists, those the song is in ticked.
+export component SaveToPlaylist inherits Overlay {
+    in property <bool> loading;
+    in property <[SaveRow]> rows;
+    callback toggle(string);
+    title: "Add to playlist";
+    card-width: 360px;
+    // The phone's: room for the list kept as it loads and is narrowed.
+    body-height: 360px;
+    search-placeholder: "Find a playlist";
+    action-text: "New playlist";
+    secondary-text: "Cancel";
+    primary-text: "Done";
+    // A gap under the line, as over the footer's.
+    Rectangle { height: 6px; }
+    // As many stand-in rows as the list has room for.
+    for i in (root.loading ? 6 : 0): OverlayRow {
+        PlaylistPickRow {
+            bones: true;
+            title: Blank.item(i).title;
+            subline: "12 songs";
+        }
+    }
+    for row in root.rows: OverlayRow {
+        PlaylistPickRow {
+            title: row.title;
+            subline: row.line;
+            spotify: row.spotify;
+            art: row.art;
+            has-art: row.has-art;
+            on: row.on;
+            clicked => { root.toggle(row.id); }
+        }
+    }
+}
+
+// A song to take the place of one of yours in a Party (src/party/swap.rs).
+export component SwapSong inherits Overlay {
+    in property <bool> loading;
+    in property <[ItemData]> others;
+    in property <string> heading;
+    in property <[ItemData]> found;
+    in property <string> note;
+    callback choose(int);
+    title: "Swap song";
+    card-width: 440px;
+    body-height: 360px;
+    lines: true;
+    search-placeholder: "Find a song";
+    secondary-text: "Cancel";
+    secondary => { root.closed(); }
+    // A gap under the line, as over the footer's.
+    Rectangle { height: 6px; }
+    for i in (root.loading ? 6 : 0): OverlayRow {
+        SongPickRow { item: Blank.item(i); }
+    }
+    if root.others.length > 0: SectionLabel { text: "Your other picks"; }
+    for song in root.others: OverlayRow {
+        SongPickRow {
+            item: song;
+            clicked => { root.choose(song.id); }
+        }
+    }
+    if root.heading != "": SectionLabel { text: root.heading; }
+    if !root.loading && root.found.length + root.others.length == 0: HorizontalLayout {
+        Text {
+            text: root.note;
+            color: Theme.dim;
+            font-size: 14px;
+            wrap: word-wrap;
+        }
+    }
+    for song in root.found: OverlayRow {
+        SongPickRow {
+            item: song;
+            clicked => { root.choose(song.id); }
+        }
+    }
+}
+
+// A song for the Mix studio (src/studio.rs).
+export component StudioSong inherits Overlay {
+    in property <bool> loading;
+    in property <[ItemData]> found;
+    in property <string> note;
+    callback choose(int);
+    card-width: 440px;
+    body-height: 360px;
+    lines: true;
+    search-placeholder: "Find a song";
+    secondary-text: "Cancel";
+    secondary => { root.closed(); }
+    // A gap under the line, as over the footer's.
+    Rectangle { height: 6px; }
+    for i in (root.loading ? 6 : 0): OverlayRow {
+        SongPickRow { item: Blank.item(i); }
+    }
+    if !root.loading && root.found.length == 0: HorizontalLayout {
+        Text {
+            text: root.note;
+            color: Theme.dim;
+            font-size: 14px;
+            wrap: word-wrap;
+        }
+    }
+    for song in root.found: OverlayRow {
+        SongPickRow {
+            item: song;
+            clicked => { root.choose(song.id); }
+        }
+    }
+}
+
+// Tonearm DJ's picker, from its card on Home. Signed out it says what
+// it needs instead.
+export component StartDj inherits Overlay {
+    // To a Tonearm account.
+    in property <bool> signed-in;
+    in property <[DjGenre]> genres;
+    in property <bool> loading;
+    in property <string> wait;
+    in property <bool> online;
+    in property <float> gathered;
+    in-out property <int> discover;
+    callback begin();
+    callback sign-in();
+    callback toggle-genre(int);
+    title: "Tonearm DJ";
+    about: root.signed-in
+        ? "Picks songs you'll like and mixes them as it goes. Choose genres to keep to, or none for anything you like."
+        : "Picks songs you'll like and mixes them as it goes. Sign in to a Tonearm account to use it.";
+    card-width: 480px;
+    // Room for the genres before they come, so nothing moves.
+    body-height: root.signed-in ? 208px : 0px;
+    lines: false;
+    primary-text: root.signed-in ? "Start" : "Sign in";
+    secondary-text: "Cancel";
+    secondary => { root.closed(); }
+    primary => {
+        root.closed();
+        if root.signed-in {
+            root.begin();
+        } else {
+            root.sign-in();
+        }
+    }
+    if root.signed-in && root.genres.length == 0: HorizontalLayout {
+        height: 128px;
+        VerticalLayout {
+            alignment: start;
+            spacing: 16px;
+            // Two rows of genres to come, where they will be.
+            if root.loading: VerticalLayout {
+                spacing: 8px;
+                for row in 2: HorizontalLayout {
+                    alignment: start;
+                    spacing: 8px;
+                    for i in 4: Bone {
+                        width: 72px + mod((row * 4 + i) * 37, 60) * 1px;
+                        height: 32px;
+                        corner: 8px;
+                    }
+                }
+            }
+            if root.wait != "": VerticalLayout {
+                spacing: 10px;
+                Text {
+                    text: root.online || root.loading ? root.wait : "You're offline. Genres show once you're back online.";
+                    color: Theme.dim;
+                    font-size: 14px;
+                    wrap: word-wrap;
+                }
+                if root.loading: ProgressBar {
+                    value: root.gathered;
+                    glide: 1200ms;
+                }
+            }
+        }
+    }
+    if root.signed-in && root.genres.length > 0: HorizontalLayout {
+        height: 128px;
+        FlexboxLayout {
+            spacing: 8px;
+            cross-axis-line-alignment: start;
+            for genre[i] in root.genres: Chip {
+                text: genre.name;
+                on: genre.on;
+                clicked => { root.toggle-genre(i); }
+            }
+        }
+    }
+    if root.signed-in: HorizontalLayout {
+        height: 48px;
+        Text {
+            text: "New music";
+            color: Theme.text;
+            font-size: 15px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+    if root.signed-in: HorizontalLayout {
+        height: 32px;
+        StepSlider {
+            labels: ["Familiar", "Balanced", "Discover"];
+            value: root.discover;
+            picked(i) => { root.discover = i; }
+        }
+    }
+}
+
+// New playlist, as YouTube Music asks: its title, who can see it, and
+// Collaborate. A collaborative playlist can't be private: the dialog
+// says so, and hides the switch until the privacy changes.
+export component NewPlaylist inherits Overlay {
+    in-out property <bool> collab;
+    in-out property <int> privacy;
+    in-out property <string> name;
+    callback create(string, int, bool);
+    title: "New playlist";
+    spacing: 14px;
+    property <bool> refused: root.collab && root.privacy == 2;
+    property <bool> ready: root.name != "" && !self.refused;
+    OverlayField {
+        placeholder: "Title";
+        text <=> root.name;
+        init => { self.take-focus(); }
+        accepted(text) => {
+            if root.ready {
+                root.closed();
+                root.create(root.name, root.privacy, root.collab);
+            }
+        }
+    }
+    OverlayRow {
+        ChoiceSetting {
+            title: "Visibility";
+            about: "Who can see this playlist";
+            options: ["Public", "Unlisted", "Private"];
+            selected <=> root.privacy;
+            in-overlay: true;
+        }
+    }
+    // Keeps its room either way, so nothing under it moves.
+    Rectangle {
+        height: 24px;
+        if root.refused: Text {
+            x: 0;
+            width: parent.width;
+            text: "Change privacy to allow collaboration.";
+            color: #ff8095;
+            font-size: 13px;
+            vertical-alignment: center;
+        }
+        if !root.refused: SettingRow {
+            x: 0;
+            width: parent.width;
+            title: "Collaborate";
+            Switch {
+                on: root.collab;
+                toggled(on) => { root.collab = on; }
+            }
+        }
+    }
+    HorizontalLayout {
+        padding-top: 6px;
+        alignment: end;
+        spacing: 10px;
+        PillButton {
+            text: "Cancel";
+            clicked => { root.closed(); }
+        }
+        PillButton {
+            text: "Create";
+            primary: true;
+            opacity: root.ready ? 1 : 0.4;
+            clicked => {
+                if root.ready {
+                    root.closed();
+                    root.create(root.name, root.privacy, root.collab);
+                }
+            }
+        }
+    }
+}
+
+// Edit playlist, as YouTube Music's: title, description, visibility,
+// and on a collaborative playlist who can vote; Collaborate opens its
+// panel, and Delete asks first. Like New playlist, a collaborative
+// playlist can't be made private.
+export component EditPlaylist inherits Overlay {
+    in property <bool> collaborative;
+    in-out property <int> privacy;
+    in-out property <string> name;
+    in-out property <string> description;
+    in-out property <int> vote;
+    in property <bool> spotify;
+    in property <bool> can-collaborate;
+    callback save(string, string, int, int);
+    callback show-collaborate();
+    callback delete();
+    title: "Edit playlist";
+    spacing: 14px;
+    property <bool> refused: root.collaborative && root.privacy == 2;
+    property <bool> ready: root.name != "" && !self.refused;
+    OverlayField {
+        placeholder: "Title";
+        text <=> root.name;
+        init => { self.take-focus(); }
+        accepted => {
+            if root.ready {
+                root.closed();
+                root.save(root.name, root.description, root.privacy, root.vote);
+            }
+        }
+    }
+    OverlayField {
+        placeholder: "Description";
+        text <=> root.description;
+        accepted => {
+            if root.ready {
+                root.closed();
+                root.save(root.name, root.description, root.privacy, root.vote);
+            }
+        }
+    }
+    if !root.spotify: OverlayRow {
+        ChoiceSetting {
+            title: "Visibility";
+            about: "Who can see this playlist";
+            options: ["Public", "Unlisted", "Private"];
+            selected <=> root.privacy;
+            in-overlay: true;
+        }
+    }
+    if root.refused: Text {
+        height: 24px;
+        text: "Change privacy to allow collaboration.";
+        color: #ff8095;
+        font-size: 13px;
+        vertical-alignment: center;
+    }
+    if root.vote >= 0: OverlayRow {
+        ChoiceSetting {
+            title: "Voting";
+            about: "Who can vote on songs";
+            options: ["Everyone", "Collaborators only", "Voting off"];
+            selected <=> root.vote;
+            in-overlay: true;
+        }
+    }
+    if root.can-collaborate: OverlayRow {
+        OverlayLinkRow {
+            title: "Collaborate";
+            // Private can't be collaborative: this says so before the
+            // panel does.
+            line: root.privacy == 2 && !root.collaborative ? "Change privacy to allow collaboration." : "Invite people and choose who can add songs";
+            clicked => {
+                root.closed();
+                root.show-collaborate();
+            }
+        }
+    }
+    HorizontalLayout {
+        padding-top: 6px;
+        spacing: 10px;
+        PillButton {
+            text: "Delete";
+            danger: true;
+            clicked => {
+                root.closed();
+                root.delete();
+            }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        PillButton {
+            text: "Cancel";
+            clicked => { root.closed(); }
+        }
+        PillButton {
+            text: "Save";
+            primary: true;
+            opacity: root.ready ? 1 : 0.4;
+            clicked => {
+                if root.ready {
+                    root.closed();
+                    root.save(root.name, root.description, root.privacy, root.vote);
+                }
+            }
+        }
+    }
+}
+
+// Who a playlist's song is from, as Spotify's card: its cover, the
+// song, and each person with what they did; Dismiss under it.
+export component SongPeople inherits Overlay {
+    in property <image> picture;
+    in property <string> song;
+    in property <string> line;
+    in property <[SongPerson]> people;
+    card-width: 380px;
+    VerticalLayout {
+        spacing: 4px;
+        Rectangle {
+            height: self.width;
+            border-radius: Theme.cover-corner(self.height);
+            clip: true;
+            background: #2a2a30;
+            Image {
+                width: 100%;
+                height: 100%;
+                source: root.picture;
+                image-fit: cover;
+            }
+            CoverLine { border-radius: parent.border-radius; }
+        }
+        Text {
+            text: root.song;
+            color: #ffffff;
+            font-size: 20px;
+            font-weight: 800;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+            max-height: 56px;
+            overflow: elide;
+        }
+        Text {
+            text: root.line;
+            color: #ffffffa0;
+            font-size: 14px;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+        for person in root.people: ArtRow {
+            art-size: 52px;
+            art-x: 0px; // uneven: no box
+            height: 70px; // uneven: no box
+            links: false;
+            background: transparent;
+            item: { title: person.name, subtitle: person.note, art: person.face, has-art: true, round: true };
+        }
+        HorizontalLayout {
+            padding-top: 14px;
+            alignment: center;
+            TextButton {
+                text: "Dismiss";
+                clicked => { root.closed(); }
+            }
+        }
+    }
+}
+
+// A collaborative playlist's Collaborate panel, as YouTube Music's: its
+// two switches, the invite link, and who is in it.
+export component Collaborate inherits Overlay {
+    in property <bool> loading;
+    in property <bool> private;
+    in property <string> collaborate-line;
+    in property <bool> collaborate;
+    in property <string> allow-new-line;
+    in property <bool> allow-new;
+    in property <bool> has-link;
+    in property <[CollabMember]> members;
+    callback switch(int, bool);
+    callback invite();
+    callback member-channel(int);
+    callback member-action(int, int);
+    title: "Collaborate";
+    card-width: 460px;
+    // The panel's size while it loads, so nothing jumps once it comes.
+    if root.loading: Rectangle {
+        height: 252px;
+        for bar[i] in [0.6, 0.45, 0.7, 0.4]: Rectangle {
+            x: 0;
+            y: 18px + i * 56px;
+            width: parent.width * bar;
+            height: 12px;
+            border-radius: 6px;
+            background: #ffffff14;
+        }
+    }
+    if !root.loading: CollabSwitchRow {
+        side: 0px;
+        title: "Collaborate";
+        line: root.private ? "Change privacy to allow collaboration." : root.collaborate-line;
+        on: root.collaborate;
+        refused: root.private;
+        toggled(on) => { root.switch(0, on); }
+    }
+    if !root.loading && root.collaborate: CollabSwitchRow {
+        side: 0px;
+        title: "Allow new collaborators";
+        line: root.allow-new-line;
+        on: root.allow-new;
+        toggled(on) => { root.switch(1, on); }
+    }
+    if !root.loading && root.collaborate: HorizontalLayout {
+        padding-top: 12px;
+        padding-bottom: 12px;
+        alignment: start;
+        PillButton {
+            text: "Copy invite link";
+            opacity: root.has-link && root.allow-new ? 1 : 0.4;
+            clicked => {
+                if root.has-link && root.allow-new {
+                    root.invite();
+                }
+            }
+        }
+    }
+    if !root.loading: OverlayRow {
+        Scroller {
+            height: min(root.members.length, 5) * CoverRows.song;
+            content-height: root.members.length * CoverRows.song;
+            VerticalLayout {
+                for member[i] in root.members: CollabMemberRow {
+                    member: member;
+                    channel => { root.member-channel(i); }
+                    action(a) => { root.member-action(i, a); }
+                }
+            }
+        }
+    }
+    // As the pickers' foot. The switches act at once, so this only
+    // closes the panel.
+    HorizontalLayout {
+        padding-top: 6px;
+        alignment: end;
+        PillButton {
+            text: "Cancel";
+            clicked => { root.closed(); }
+        }
+    }
+}
+
+// Lossless files no song matched, with why.
+export component NotMatched inherits Overlay {
+    in property <[LocalMiss]> misses;
+    title: "Not matched";
+    about: "No YouTube Music song surely matched these files, so their songs still stream. Check their title, artist and duration tags, then scan again.";
+    card-width: 560px;
+    spacing: 10px;
+    for miss in root.misses: VerticalLayout {
+        spacing: 1px;
+        Text {
+            text: miss.name;
+            color: Theme.text;
+            font-size: 14px;
+            font-weight: 600;
+            overflow: elide;
+        }
+        Text {
+            text: miss.detail;
+            color: Theme.dim;
+            font-size: 12px;
+            overflow: elide;
+        }
+    }
+}
+
+// A friend's Last.fm stats, opened from their menu in Friend activity.
+export component FriendLastfm inherits Overlay {
+    in property <LastfmView> view;
+    in-out property <int> period;
+    callback period-changed(int);
+    card-width: 820px;
+    LastfmStatsBlock {
+        title: "On Last.fm";
+        view: root.view;
+        period <=> root.period;
+        period-changed(i) => { root.period-changed(i); }
+    }
+}
+
+// An invite to collaborate, opened from a link: Join or Decline.
+export component CollabInvite inherits Overlay {
+    in property <bool> has-avatar;
+    in property <image> avatar;
+    in property <string> decline-label;
+    in property <bool> busy;
+    in property <string> join-label;
+    callback join();
+    spacing: 18px;
+    if root.has-avatar: HorizontalLayout {
+        alignment: start;
+        Rectangle {
+            width: 56px;
+            height: 56px;
+            border-radius: 28px; // round: a picture
+            clip: true;
+            Image {
+                width: 100%;
+                height: 100%;
+                source: root.avatar;
+                image-fit: cover;
+            }
+            CoverLine { border-radius: parent.border-radius; }
+        }
+    }
+    HorizontalLayout {
+        alignment: end;
+        spacing: 10px;
+        PillButton {
+            text: root.decline-label;
+            clicked => { root.closed(); }
+        }
+        PillButton {
+            text: root.busy ? "Joining…" : root.join-label;
+            primary: true;
+            clicked => {
+                if !root.busy {
+                    root.join();
+                }
+            }
+        }
+    }
+}
+
+// Tells of a new version when the app opens, as the phone does: a
+// header in the logo's red names it, with this version and
+// when it came out under it; then what's new, from its release notes;
+// then Download now or Remind me later. Once the download starts its
+// progress shows in place of the buttons, and Tonearm restarts on the
+// new version when it is in.
+export component UpdateDialog inherits Overlay {
+    in property <string> version;
+    in property <string> app-version;
+    in property <string> date;
+    in property <[NoteLine]> notes;
+    in property <string> error;
+    in property <bool> downloading;
+    in property <float> progress;
+    in property <string> downloaded;
+    in property <string> size;
+    callback install();
+    card-width: 520px;
+    // Room for the longest notes and the buttons: only the notes scroll.
+    max-card-height: 800px;
+    inset: 0px;
+    // The header: a glow in the logo's red over the top of a record.
+    hero := Rectangle {
+        height: 156px;
+        border-top-left-radius: 16px;
+        border-top-right-radius: 16px;
+        clip: true;
+        // The red is a child, not the header's own background, so it is
+        // cut at the same edge as the fade over it; as the background it
+        // reached a sliver further, a red line along the bottom.
+        Rectangle {
+            background: @linear-gradient(135deg, #ec343a 0%, #8e1b3a 45%, Theme.raised 100%);
+        }
+        // A softer light from the top right corner.
+        Rectangle {
+            x: parent.width - 260px;
+            y: -260px;
+            width: 520px;
+            height: 520px;
+            background: @radial-gradient(circle, #ffffff40 0%, #ffffff00 70%);
+        }
+        // The record's grooves, its middle below the header so they
+        // arc up across it, faint, every ninth a track gap a touch
+        // brighter.
+        for i in 90: Rectangle {
+            property <length> r: hero.height * 0.55 + i * 5px + floor(i / 9) * 4px;
+            visible: self.r < hero.width * 0.95;
+            x: hero.width / 2 - self.r;
+            y: hero.height * 1.35 - self.r;
+            width: self.r * 2;
+            height: self.r * 2;
+            border-radius: self.r;
+            border-width: 1px;
+            border-color: mod(i, 9) == 8 ? #ffffff21 : #ffffff0d;
+        }
+        // Fades into the card below, so the header has no hard edge. It
+        // runs past the bottom, as a centred card's edge can fall part
+        // way through a pixel, and that last row showed the red as a line.
+        Rectangle {
+            y: parent.height - 40px;
+            height: 42px;
+            background: @linear-gradient(180deg, #00000000 0%, Theme.raised 100%);
+        }
+        Rectangle {
+            x: Edge.overlay;
+            y: parent.height - 14px - 56px;
+            width: 56px;
+            height: 56px;
+            border-radius: 16px;
+            background: #ffffff33;
+            border-width: 1px;
+            border-color: #ffffff40;
+            Image {
+                width: 30px; // centred
+                height: 30px; // centred
+                source: @image-url("tonearm-wave.svg");
+            }
+        }
+        VerticalLayout {
+            x: Edge.overlay + 56px + 16px;
+            y: parent.height - 14px - 56px;
+            width: parent.width - self.x - Edge.overlay;
+            height: 56px;
+            alignment: center;
+            Text {
+                text: "NEW VERSION";
+                color: #ffffffd9;
+                font-size: 12px;
+                font-weight: 700;
+                letter-spacing: 1.4px;
+            }
+            Text {
+                text: "Tonearm " + root.version;
+                color: #ffffff;
+                font-size: 26px;
+                font-weight: 800;
+                overflow: elide;
+            }
+        }
+    }
+    VerticalLayout {
+        padding-left: Edge.overlay;
+        padding-right: Edge.overlay;
+        padding-top: 16px;
+        padding-bottom: Edge.overlay - 8px;
+        spacing: 0px;
+        // What's here beside when it came out. The size is on the
+        // Download button.
+        HorizontalLayout {
+            alignment: start;
+            spacing: 8px;
+            UpdatePill { text: "You have " + root.app-version; }
+            if root.date != "": UpdatePill { text: "Released " + root.date; }
+        }
+        if root.notes.length > 0: VerticalLayout {
+            padding-top: 20px;
+            spacing: 10px;
+            Text {
+                text: "WHAT'S NEW";
+                color: Theme.dim;
+                font-size: 12px;
+                font-weight: 700;
+                letter-spacing: 1.2px;
+            }
+            Rectangle {
+                // What the window leaves beside the rest of the card, but
+                // never less than a few lines.
+                height: min(notes.preferred-height, max(80px, min(340px, root.height - (root.error != "" ? 500px : 440px))));
+                notes-flick := Scroller {
+                    content-height: notes.preferred-height;
+                    notes := ReleaseNotes {
+                        x: 0;
+                        width: notes-flick.width;
+                        lines: root.notes;
+                    }
+                }
+                // A fade at the bottom while more is below.
+                Rectangle {
+                    y: parent.height - self.height;
+                    height: 36px;
+                    visible: notes-flick.content-y > notes-flick.height - notes-flick.content-height + 1px;
+                    background: @linear-gradient(180deg, #00000000 0%, Theme.raised 100%);
+                }
+                // On the card's edge, past the notes' own.
+                ScrollThumb {
+                    x: parent.width + Edge.overlay - self.width;
+                    height: parent.height;
+                    y: 0;
+                    content-y <=> notes-flick.content-y;
+                    content-height: notes-flick.content-height;
+                    view-height: notes-flick.height;
+                    inset: 0px;
+                }
+            }
+        }
+        Rectangle { height: 20px; }
+        if root.downloading || root.error != "": VerticalLayout {
+            spacing: 10px;
+            padding-bottom: 18px;
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: root.error != "" ? root.error
+                        : root.progress >= 0 ? "Downloading Tonearm " + root.version + "… " + floor(root.progress * 100) + "%"
+                        : "Downloading Tonearm " + root.version + "…";
+                    color: Theme.dim;
+                    font-size: 14px;
+                    wrap: word-wrap;
+                    horizontal-stretch: 1;
+                }
+                if root.downloading && root.progress >= 0: Text {
+                    text: root.downloaded;
+                    color: Theme.dim;
+                    font-size: 13px;
+                }
+            }
+            if root.downloading: ProgressBar { value: root.progress; }
+        }
+        if root.downloading: WideButton {
+            text: "Hide";
+            clicked => { root.closed(); }
+        }
+        if !root.downloading: VerticalLayout {
+            spacing: 8px;
+            WideButton {
+                text: root.error != "" ? "Try again"
+                    : root.size != "" ? "Download now • " + root.size : "Download now";
+                primary: true;
+                clicked => { root.install(); }
+            }
+            WideButton {
+                text: "Remind me later";
+                clicked => { root.closed(); }
+            }
+        }
+    }
+}
+
+// The choices of a setting, over the window, as a ChoiceSetting row
+// opened it: its name, what it does, and a radio button for each
+// choice. A click picks one and closes it; Cancel or a click outside
+// leaves it as it was.
+export component ChoiceBox inherits Overlay {
+    title: Choice.title;
+    about: Choice.about;
+    card-width: 440px;
+    OverlayRow {
+        list-flick := Scroller {
+            // Every choice when they fit, else as many as leave room round
+            // the card, and it scrolls.
+            height: min(choices.preferred-height, root.height - (Choice.about == "" ? 240px : 340px));
+            content-height: choices.preferred-height;
+            choices := VerticalLayout {
+                for option[i] in Choice.options: Rectangle {
+                    border-radius: 8px;
+                    background: (row.has-hover && !Scroll.active) ? Theme.hover : transparent;
+                    animate background { duration: Fade.hover; }
+                    // A radio button: a ring, filled in the middle when picked.
+                    Rectangle {
+                        x: Edge.row;
+                        y: 12px;
+                        width: 20px;
+                        height: 20px;
+                        border-radius: 10px;
+                        border-width: 2px;
+                        border-color: i == Choice.selected ? Theme.accent : Theme.dim;
+                        Rectangle {
+                            x: 5px;
+                            y: 5px;
+                            width: 10px;
+                            height: 10px;
+                            border-radius: 5px;
+                            background: Theme.accent;
+                            visible: i == Choice.selected;
+                        }
+                    }
+                    VerticalLayout {
+                        padding: 12px;
+                        padding-left: Edge.row + 20px + 16px;
+                        padding-right: Edge.row;
+                        Text {
+                            height: 20px;
+                            text: option;
+                            color: Theme.text;
+                            font-size: 15px;
+                            font-weight: i == Choice.selected ? 600 : 400;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        if i < Choice.option-abouts.length: Text {
+                            text: Choice.option-abouts[i];
+                            // Set outright: left to the layout, wrapped lines are under-counted.
+                            width: root.card-width - 2 * Edge.overlay - 36px;
+                            height: self.preferred-height;
+                            color: Theme.dim;
+                            font-size: 13px;
+                            wrap: word-wrap;
+                        }
+                    }
+                    row := TouchArea {
+                        mouse-cursor: Scroll.active ? default : pointer;
+                        clicked => {
+                            Choice.selected = i;
+                            Choice.picked = i;
+                            root.closed();
+                            Choice.picks += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    HorizontalLayout {
+        padding-top: 6px;
+        alignment: end;
+        PillButton {
+            text: "Cancel";
+            clicked => { root.closed(); }
+        }
+    }
+}
