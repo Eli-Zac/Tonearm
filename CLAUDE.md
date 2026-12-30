@@ -16,20 +16,21 @@
 - Before building anything new, find the shared pieces it is made of, and build
   from those from the start, not merged in afterwards. The Windows build's are
   listed in crates/tonearm-ui/components.txt, and its build refuses a new one
-  that isn't there.
+  that isn't there. Each is in the ui file for its kind (ui/overlays.slint,
+  ui/rows.slint); ui/app.slint holds the windows alone.
 - A shared component that lacks a form (upright, opened on hover) gets it as a
   setting of its own, never a copy beside it. The same goes for functions.
 - A loading state never moves other elements on the page.
 - On Windows a page, row or card draws its own loading look: the real
   component with `bones` set, its made-up words laid out by `Words`
-  (src/bones.rs, `Blank` in ui/app.slint). The UI crate's build refuses a
+  (src/bones.rs, `Blank` in ui/loading.slint). The UI crate's build refuses a
   component made to stand in for another. A picture is a Bone until it shows,
   and every request for one ends in a picture or a stand-in.
 - Everything on a page lines up on one edge: text, art and filled boxes
   start exactly on it, and only a hover fill reaches past. A row's hover does
   so at the left only: at the right it ends on the edge, in line with the
   heading's buttons. On Windows, place page rows from the `Edge` global in
-  ui/app.slint (`row-x`, `row-width`), never with a number of their own; the
+  ui/look.slint (`row-x`, `row-width`), never with a number of their own; the
   UI crate's build refuses a row placed by hand.
 - An overlay has one edge, `Edge.overlay`, at both sides: its title, fields,
   art, words, ticks and buttons all start or end on it, and only a row's hover

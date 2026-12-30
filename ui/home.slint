@@ -1,0 +1,472 @@
+// Home's top: its sky, the greeting, the tiles and Resume.
+
+import { Icons } from "icons.slint";
+import { ItemData } from "data.slint";
+import { CoverRows, Fade, Scroll, Theme } from "look.slint";
+import { DriftClock } from "loading.slint";
+import { PillButton } from "controls.slint";
+import { Art } from "art.slint";
+import { LyricFont } from "lyrics.slint";
+import { ArtRow } from "rows.slint";
+
+// The sky behind Home's top, from Rust (`home_sky`): the photograph for the
+// time of day, part way to the next one as it changes. Its pictures are laid
+// out in units, `units` of them across, and all end at `foot`, where the
+// treeline is solid and the plain page begins.
+export global HomeSky {
+    in property <image> sky;
+    in property <image> trees;
+    in property <image> moon-picture;
+    in property <bool> ready;
+    // How far over the moon is, 0 to 1, and how much of it shows.
+    in property <float> moon;
+    in property <float> moonlight;
+    // The page rows' fade under the top edge, drawn of the sky as it is
+    // there: Slint fades no picture itself. Asked for with how far down the
+    // sky it starts, the page's width and how far it is scrolled, whenever
+    // they change.
+    in property <image> fade;
+    callback fade-at(length, length, length);
+    out property <length> foot: 299px;
+    out property <float> units: 1440;
+    // How far above the foot the treeline's picture starts, in units.
+    out property <float> trees-up: 120;
+    out property <length> moon-size: 120px;
+    // A unit's size: the sky as wide as the page, but always tall enough.
+    public pure function zoom(width: length) -> length {
+        return max(width / self.units, 0.75px);
+    }
+    public pure function moon-x(width: length) -> length {
+        return width * (0.58 + 0.3 * self.moon);
+    }
+    public pure function moon-y() -> length {
+        return 22px - 28px * sin(self.moon * 180deg);
+    }
+    // The page scrolled, the sky follows at half its speed, being far away,
+    // so the treeline rises over the mountains...
+    public pure function behind(scrolled: length) -> length {
+        return scrolled * 0.5;
+    }
+    // ...and its light goes, all of it before the last of the sky leaves.
+    public pure function light(scrolled: length) -> float {
+        return 1 - self.eased(clamp(scrolled / (self.foot * 0.85), 0, 1));
+    }
+    pure function eased(t: float) -> float {
+        return t * t * (3 - 2 * t);
+    }
+}
+
+// The greeting on its way in: its picture and size, the clear room around the
+// words, and how wide those are.
+export struct HelloFrame {
+    picture: image,
+    width: float,
+    height: float,
+    pad: float,
+    words: float,
+    text: string,
+}
+
+// Home's top (`home_top`): the greeting and Quick access's shortcuts.
+export global HomeTop {
+    in property <string> hello;
+    in property <string> hello-longest;
+    // The same without a name, for one too long even at `hello-least` of the size.
+    in property <string> hello-plain;
+    in property <string> hello-plain-longest;
+    out property <float> hello-least: 0.5;
+    // The page has room for the name, for Rust.
+    in-out property <bool> hello-named: true;
+    // Empty but while the greeting comes in.
+    in property <HelloFrame> hello-frame;
+    // It has all it shows, and comes in: once, as Tonearm starts.
+    in property <bool> here;
+    in property <[ItemData]> tiles;
+    callback tile-open(int);
+    callback tile-play(int);
+    // "3:50 left", from the player's two clocks.
+    pure callback left(string, string) -> string;
+    out property <length> hello-size: 50px;
+    // How far down the shortcuts start, and each row of them.
+    out property <length> tiles-y: 284px;
+    out property <length> tile-h: CoverRows.height;
+    out property <length> tile-gap: 12px;
+    // The height of Home's top (kind 22) with this many rows of shortcuts.
+    public pure function height(rows: int) -> length {
+        return self.tiles-y + 4px + rows * (self.tile-h + self.tile-gap);
+    }
+    // How many shortcuts fit side by side across `width`.
+    public pure function across(width: length) -> int {
+        return width >= 860px ? 4 : width >= 600px ? 3 : width >= 400px ? 2 : 1;
+    }
+    // One under another they take twice the rows, so as many show as in two
+    // columns, and this much more room than `height`.
+    public pure function more(width: length, rows: int) -> length {
+        return self.across(width) == 1 ? rows * (self.tile-h + self.tile-gap) : 0px;
+    }
+}
+
+// Home coming in as Tonearm opens (`tonearm_core::opening`), once: begun by
+// `HomeTop.here`, and over at once with a click, a scroll or another page.
+export global Opening {
+    // The milliseconds it takes, and how far in what is `across` and `down`
+    // the window is.
+    in property <float> whole: 1;
+    pure callback come(float, float, float) -> float;
+    in-out property <bool> over;
+    // The milliseconds since it began, kept by the window.
+    in-out property <float> now;
+    // The opacity of what is there in the window.
+    public pure function at(place: Point) -> float {
+        return self.over ? 1 : self.come(self.now, place.x / 1px, place.y / 1px);
+    }
+}
+
+// A row of a page. Home's `top` has parts that each take their own turn, as
+// has each card or chip of a row (`Opening.at`; the build refuses one without).
+export component PageRow inherits Rectangle {
+    in property <bool> top;
+    opacity: root.top ? 1 : Opening.at(self.absolute-position);
+}
+
+// Whatever is in it fades in as Home does, in its turn by where it is.
+export component ComesIn inherits Rectangle {
+    opacity: Opening.at(self.absolute-position);
+}
+
+// Holiday themes: whether Tonearm is dressed for Christmas
+// (`tonearm_core::season`), and whether snow falls over Home, for a moment
+// each time the app starts.
+export global Season {
+    in property <bool> christmas;
+    in-out property <bool> snow;
+}
+
+// A string of fairy lights across the width: one tile, repeated.
+export component FairyLights inherits Rectangle {
+    property <length> tile: 252px;
+    height: 28px;
+    clip: true;
+    for i in ceil(root.width / root.tile): Image {
+        x: i * root.tile;
+        y: 0;
+        width: root.tile;
+        height: root.height;
+        source: @image-url("fairy-lights.svg");
+    }
+}
+
+// Snow: falls for a while, then is gone for good, so nothing keeps drawing.
+export component Snowfall inherits Rectangle {
+    property <float> lasts: 14;
+    clock := DriftClock { running: true; }
+    property <float> secs: clock.secs;
+    property <bool> over: self.secs >= self.lasts;
+    changed over => { Season.snow = false; }
+    property <float> shown: clamp(min(self.secs / 1.5, (self.lasts - self.secs) / 3), 0, 1);
+    for i in 26: Rectangle {
+        // From 0 far away, small, slow and faint, to 1 close by.
+        property <float> near: mod(i * 0.618, 1);
+        property <float> down: mod(root.secs * (18 + 30 * self.near) / (root.height / 1px) + i * 0.569, 1);
+        x: mod(i * 0.755, 1) * root.width + sin(root.secs * 34deg + i * 57deg) * (6px + 10px * self.near);
+        y: self.down * root.height;
+        width: 2px + 3.6px * self.near;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: #ffffff;
+        opacity: root.shown * min(1, 2 * (1 - self.down)) * (0.2 + 0.45 * self.near);
+        transform-rotation: 0.01deg;
+    }
+}
+
+// The sky behind Home's top. Placed with its top where the page's top is; it
+// has no height of its own, so nothing moves when it comes or changes.
+export component HomeSkyView inherits Rectangle {
+    in property <length> scrolled;
+    height: 0px;
+    property <length> zoom: HomeSky.zoom(self.width);
+    Rectangle {
+        y: 0;
+        width: root.width;
+        height: HomeSky.foot + 30px * root.zoom / 1px;
+        opacity: HomeSky.ready ? 1 : 0;
+        visible: self.opacity > 0;
+        animate opacity { duration: 500ms; }
+        // Cut off at the foot, which the sky sinks past.
+        Rectangle {
+            y: 0;
+            width: parent.width;
+            height: HomeSky.foot;
+            clip: true;
+            property <float> light: HomeSky.light(root.scrolled);
+            property <length> behind: HomeSky.behind(root.scrolled);
+            Image {
+                x: 0;
+                y: HomeSky.foot - self.height + parent.behind;
+                width: HomeSky.units * root.zoom;
+                height: self.width * self.source.height / max(1, self.source.width);
+                source: HomeSky.sky;
+                opacity: parent.light;
+                // Drawn between pixels: half the page's speed would step.
+                transform-rotation: 0.01deg;
+            }
+            Image {
+                x: HomeSky.moon-x(root.width);
+                y: HomeSky.moon-y() + parent.behind;
+                width: HomeSky.moon-size;
+                height: self.width;
+                source: HomeSky.moon-picture;
+                opacity: HomeSky.moonlight * parent.light;
+                visible: self.opacity > 0;
+                transform-rotation: 0.01deg;
+            }
+        }
+        Image {
+            x: 0;
+            y: HomeSky.foot - HomeSky.trees-up * root.zoom;
+            width: HomeSky.units * root.zoom;
+            height: self.width * self.source.height / max(1, self.source.width);
+            source: HomeSky.trees;
+        }
+    }
+    if Season.christmas: FairyLights {
+        y: 0;
+        width: root.width;
+    }
+    if Season.christmas && Season.snow: Snowfall {
+        y: 0;
+        width: root.width;
+        height: HomeSky.foot;
+    }
+}
+
+// The greeting, smaller where the longest of the day has no room. Coming in,
+// it is a picture `home_top` draws, laid over where its words will be.
+export component HelloLine inherits Rectangle {
+    longest := Text {
+        text: HomeTop.hello-longest;
+        font-family: "Figtree";
+        font-size: HomeTop.hello-size;
+        font-weight: 700;
+        visible: false;
+    }
+    plain-longest := Text {
+        text: HomeTop.hello-plain-longest;
+        font-family: "Figtree";
+        font-size: HomeTop.hello-size;
+        font-weight: 700;
+        visible: false;
+    }
+    words := Text {
+        text: root.moving ? root.frame.text : "";
+        font-family: "Figtree";
+        font-size: HomeTop.hello-size;
+        font-weight: 700;
+        visible: false;
+    }
+    init => { HomeTop.hello-named = self.named; }
+    changed named => { HomeTop.hello-named = self.named; }
+    property <bool> named: longest.preferred-width * HomeTop.hello-least <= root.width;
+    property <float> fit: clamp(root.width / max(1px, root.named ? longest.preferred-width : plain-longest.preferred-width), HomeTop.hello-least, 1);
+    property <HelloFrame> frame: HomeTop.hello-frame;
+    property <bool> moving: root.frame.width > 0;
+    if !root.moving: Text {
+        width: 100%;
+        height: 100%;
+        text: root.named ? HomeTop.hello : HomeTop.hello-plain;
+        color: #ffffff;
+        font-family: LyricFont.of(self.font-size, "Figtree");
+        font-size: HomeTop.hello-size * root.fit;
+        font-weight: 700;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    if root.moving: Image {
+        // As wide as the window lays the words out, a hair from Rust's own.
+        property <float> stretch: root.fit * words.preferred-width / max(1px, root.frame.words * 1px);
+        x: -root.frame.pad * 1px * self.stretch;
+        y: round((root.height - self.height) / 2 / 1phx) * 1phx;
+        width: root.frame.width * 1px * self.stretch;
+        height: root.frame.height * 1px * root.fit;
+        source: root.frame.picture;
+        image-fit: fill;
+    }
+}
+
+// A shortcut at Home's top: a shared row in a box of its own.
+export component HomeTile inherits ArtRow {
+    callback clicked();
+    playable: true;
+    play-button: true;
+    hovered: (touch.has-hover || root.art-hovered || root.link-hovered) && !Scroll.active;
+    background: root.hovered ? #ffffff24 : #ffffff14;
+    animate background { duration: Fade.hover; }
+    touch := TouchArea {
+        mouse-cursor: Scroll.active ? default : pointer;
+        clicked => { root.clicked(); }
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                root.menu();
+            }
+        }
+    }
+}
+
+// The song in the player at Home's top, on a card of its own to carry on with.
+export component ResumeCard inherits Rectangle {
+    in property <string> title;
+    in property <string> artist;
+    in property <string> left;
+    in property <bool> playing;
+    in property <image> art;
+    in property <bool> has-art;
+    in property <int> song;
+    callback toggle-play();
+    property <length> pad: 16px;
+    property <length> words-x: root.pad + cover.width + 14px;
+    property <length> words-w: root.width - root.words-x - root.pad;
+    height: 116px;
+    border-radius: Theme.radius;
+    background: #111217b8;
+    border-width: 1px;
+    border-color: #ffffff17;
+    cover := Art {
+        x: root.pad;
+        y: root.pad;
+        width: 84px;
+        height: 84px;
+        source: root.art;
+        has: root.has-art;
+        fades: true;
+        song: root.song;
+    }
+    Text {
+        x: root.words-x;
+        y: root.pad;
+        width: root.words-w;
+        height: 22px;
+        text: root.title;
+        color: Theme.text;
+        font-size: 16px;
+        font-weight: 600;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    Text {
+        x: root.words-x;
+        y: root.pad + 22px;
+        width: root.words-w;
+        height: 20px;
+        text: root.artist;
+        color: Theme.soft;
+        font-size: 14px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    button := PillButton {
+        x: root.words-x;
+        y: root.height - root.pad - self.height;
+        primary: true;
+        // As wide either way, so nothing beside it moves.
+        width: 114px;
+        text: root.playing ? "Pause" : "Resume";
+        glyph: root.playing ? Icons.pause : Icons.play;
+        glyph-fill: true;
+        clicked => { root.toggle-play(); }
+    }
+    Text {
+        x: button.x + button.width + 12px;
+        y: button.y;
+        width: root.width - self.x - root.pad;
+        height: button.height;
+        text: root.playing ? "" : root.left;
+        color: Theme.soft;
+        font-size: 14px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+// Home's top, over the sky: the greeting, the song to carry on with across
+// from it or, with no room there, under it, and Quick access's shortcuts,
+// two rows of as many as fit, or four in one column. All but the greeting goes
+// in a `ComesIn`; the build refuses it bare.
+export component HomeTopRow inherits Rectangle {
+    // The song in the player, if there is one.
+    in property <string> title;
+    in property <string> artist;
+    in property <string> left;
+    in property <bool> playing;
+    in property <image> art;
+    in property <bool> has-art;
+    in property <int> song-id;
+    in property <int> rows;
+    callback toggle-play();
+    callback menu(int);
+    callback open(string);
+    property <bool> song: root.title != "";
+    property <int> across: HomeTop.across(root.width);
+    property <length> tile-w: (root.width - (root.across - 1) * HomeTop.tile-gap) / root.across;
+    property <bool> beside: root.width >= 780px;
+    property <length> card-w: min(root.width, 340px);
+    // Beside the card the greeting's middle is the card's.
+    property <length> hello-y: root.beside ? 108px : 52px;
+    HelloLine {
+        x: 0;
+        y: root.hello-y;
+        width: root.beside && root.song ? root.width - root.card-w - 24px : root.width;
+        height: 64px;
+    }
+    if !root.song: ComesIn {
+        x: 0;
+        y: root.hello-y + 67px;
+        width: root.width;
+        height: 22px;
+        Text {
+            width: 100%;
+            height: 100%;
+            text: "Search for a song, or pick a mood below";
+            color: #fffffff2;
+            font-size: 16px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+    if root.song: ComesIn {
+        x: root.beside ? root.width - self.width : 0px;
+        y: root.beside ? 82px : 132px;
+        width: root.card-w;
+        height: card.height;
+        card := ResumeCard {
+            x: 0;
+            y: 0;
+            width: 100%;
+            title: root.title;
+            artist: root.artist;
+            left: root.left;
+            playing: root.playing;
+            art: root.art;
+            has-art: root.has-art;
+            song: root.song-id;
+            toggle-play => { root.toggle-play(); }
+        }
+    }
+    for tile[i] in HomeTop.tiles: ComesIn {
+        x: mod(i, root.across) * (root.tile-w + HomeTop.tile-gap);
+        y: HomeTop.tiles-y + floor(i / root.across) * (HomeTop.tile-h + HomeTop.tile-gap);
+        width: root.tile-w;
+        height: HomeTop.tile-h;
+        visible: i < max(2, root.across) * root.rows;
+        HomeTile {
+            x: 0;
+            y: 0;
+            width: 100%;
+            item: tile;
+            song-source: 12;
+            clicked => { HomeTop.tile-open(i); }
+            play => { HomeTop.tile-play(i); }
+            open(b) => { root.open(b); }
+            menu => { root.menu(i); }
+        }
+    }
+}

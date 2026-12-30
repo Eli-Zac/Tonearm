@@ -1,0 +1,594 @@
+// The seek bar with its mix band, and Now playing's big buttons.
+
+import { IconColor, IconRole, IconSize, IconTone } from "icons.slint";
+import { PageHeader } from "data.slint";
+import { Edge, Fade, Icon, Pointer, Scroll, Theme } from "look.slint";
+import { Coming, DownloadRing, Pulse, Words } from "loading.slint";
+import { FullButton, PillButton, TipSource } from "controls.slint";
+import { PlayDisc } from "art.slint";
+import { Hero } from "backdrop.slint";
+import { OdoDigit } from "status.slint";
+
+// The play button and title at the top of a page: what a page's header
+// scrolls into, and all the header one with no cover has (`PageHeader.slim`).
+export component BarHeader inherits Rectangle {
+    in property <PageHeader> data;
+    // Kept free at the right end.
+    in property <length> spare;
+    callback play();
+    height: Hero.bar;
+    if root.data.can-play: disc := Coming {
+        bones: root.data.bones;
+        x: Edge.page;
+        y: (root.height - self.height) / 2;
+        width: Hero.disc;
+        height: self.width;
+        corner: self.width / 2;
+        PlayDisc {
+            opacity: disc.shown;
+            size: Hero.disc;
+            mixed: root.data.mixing;
+            tip: self.face == 3 ? "Pause" : "Play";
+            clicked => { root.play(); }
+        }
+    }
+    Words {
+        bones: root.data.bones;
+        x: Edge.page + (root.data.can-play ? Hero.disc + 12px : 0px);
+        y: 0;
+        width: root.width - self.x - Edge.page - root.spare;
+        height: root.height;
+        text: root.data.title;
+        tone: Theme.text;
+        font-size: 24px;
+        font-weight: 800;
+        overflow: elide;
+        vertical-alignment: center;
+    }
+}
+
+// An icon on its own in the row under a page's title: dim, white under the
+// mouse, in the accent colour when on.
+export component HeroIcon inherits Rectangle {
+    in property <string> icon;
+    in property <bool> fill;
+    in property <bool> on;
+    // A small dot under it while on, for a mode like mix.
+    in property <bool> dot;
+    in property <IconRole> role: IconRole.page;
+    in property <string> tip;
+    // Its tone at rest: soft, as it is on the header's colour.
+    in property <IconTone> rest: IconTone.soft;
+    out property <bool> hovered: (touch.has-hover && !Scroll.active);
+    out property <IconTone> tone: root.on ? IconTone.on : (touch.has-hover && !Scroll.active) ? IconTone.strong : root.rest;
+    // Wider by this at the right, the icon staying where it is.
+    in property <length> stretch;
+    callback clicked;
+    out property <length> side: max(40px, IconSize.of(root.role) + 13px);
+    width: root.side + root.stretch;
+    height: root.side;
+    if root.icon != "": Icon {
+        x: 0;
+        width: root.side;
+        text: root.icon;
+        fill: root.fill;
+        tone: root.tone;
+        role: root.role;
+    }
+    @children
+    if root.dot && root.on: Rectangle {
+        x: (root.side - 4px) / 2;
+        y: parent.height - 3px;
+        width: 4px;
+        height: 4px;
+        border-radius: 2px;
+        background: IconColor.of(root.tone);
+        animate background { duration: Fade.hover; }
+    }
+    TipSource {
+        tip: root.tip;
+        hovered: (touch.has-hover && !Scroll.active);
+        pressed: touch.pressed;
+    }
+    touch := TouchArea {
+        mouse-cursor: Scroll.active ? default : pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// A HeroIcon for something that takes a while. While it is on its way the
+// icon's own circle stretches into a pill, saying what it does inside and
+// how far it is round the edge, and closes into the icon filled in once
+// done. It takes
+// at most `room` of its row: the short words where the full ones don't
+// fit, and stays a ring where neither does.
+export component HeroProgress inherits HeroIcon {
+    in property <string> glyph;
+    in property <bool> busy;
+    in property <bool> done;
+    in property <float> progress;
+    in property <string> label;
+    in property <string> short;
+    // -1 for none.
+    in property <int> percent: -1;
+    in property <length> room;
+    on: root.done;
+
+    property <length> font: 13px;
+    property <string> widest: root.percent >= 0 ? "00%" : "";
+    label-measure := Text {
+        visible: false;
+        text: root.label + (root.label != "" && root.percent >= 0 ? " " : "") + root.widest;
+        font-size: root.font;
+        font-weight: 500;
+    }
+    short-measure := Text {
+        visible: false;
+        text: root.short + (root.short != "" && root.percent >= 0 ? " " : "") + root.widest;
+        font-size: root.font;
+        font-weight: 500;
+    }
+    property <bool> label-fits: label-measure.preferred-width + 1px <= root.room;
+    property <bool> short-fits: short-measure.preferred-width + 1px <= root.room;
+
+    // What it last said, kept while it closes.
+    property <string> said;
+    property <int> said-percent: -1;
+    function say() {
+        if root.busy {
+            root.said = root.label-fits ? root.label : root.short;
+            root.said-percent = root.percent;
+        }
+    }
+    init => { root.say(); }
+    changed busy => { root.say(); }
+    changed label => { root.say(); }
+    changed percent => { root.say(); }
+    changed label-fits => { root.say(); }
+
+    // The words fill the pill's straight part exactly, end to end, so they
+    // are in its middle.
+    property <length> open: root.busy && (root.label-fits || root.short-fits) ? ceil(words.preferred-width / 1px) * 1px : 0px;
+    // Done, the ring fills before it closes.
+    animate open { duration: 320ms; delay: root.busy ? 0ms : 220ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    property <float> far: root.busy ? root.progress : root.done ? 1 : 0;
+    animate far { duration: 220ms; easing: ease-out; }
+    property <bool> ringed: root.busy || root.open > 0.5px;
+    stretch: min(root.open, max(0px, root.room));
+
+    Icon {
+        x: 0;
+        width: root.side;
+        text: root.glyph;
+        fill: root.done;
+        role: root.role;
+        tone: root.tone;
+        opacity: root.ringed ? 0 : 1;
+        animate opacity { duration: 120ms; }
+    }
+    if root.ringed: DownloadRing {
+        x: (root.side - IconSize.of(root.role)) / 2;
+        y: (root.side - self.height) / 2;
+        role: root.role;
+        progress: root.far;
+        stretch: root.stretch;
+    }
+    // As tall as the pill inside, so a turning digit stays in it, in whole
+    // pixels each side of its middle.
+    Rectangle {
+        x: root.side / 2;
+        y: (root.side - self.height) / 2;
+        width: root.stretch;
+        height: floor(IconSize.of(root.role) * 96 / 256 / 1px) * 2px;
+        clip: true;
+        opacity: root.busy ? 1 : 0;
+        animate opacity { duration: 160ms; delay: root.busy ? 100ms : 0ms; }
+        words := HorizontalLayout {
+            x: max(0px, (parent.width - self.width) / 2);
+            y: 0;
+            width: self.preferred-width;
+            height: parent.height;
+            // An empty text is still a space wide.
+            if root.said != "": Text {
+                text: root.said;
+                color: Theme.text;
+                font-size: root.font;
+                font-weight: 500;
+                vertical-alignment: center;
+            }
+            // A space, as wide as the font's.
+            if root.said != "" && root.said-percent >= 0: Rectangle { width: root.font * 0.244; }
+            if root.said-percent >= 10: OdoDigit { turns: floor(root.said-percent / 10); tint: Theme.text; font-size: root.font; }
+            if root.said-percent >= 0: OdoDigit { turns: root.said-percent; tint: Theme.text; font-size: root.font; }
+            if root.said-percent >= 0: Text {
+                text: "%";
+                color: Theme.text;
+                font-size: root.font;
+                font-weight: 500;
+                vertical-alignment: center;
+            }
+        }
+    }
+}
+
+// Switch to video / Switch to audio on the cover's foot, which plays the
+// other version from the same moment, as YouTube Music's app swaps a song
+// for its music video and back. Its outline icon says what a click brings:
+// a screen with a play mark, or a note.
+export component VersionSwitch inherits PillButton {
+    in property <bool> is-video;
+    callback switch;
+    small: true;
+    over-picture: true;
+    text: root.is-video ? "Switch to audio" : "Switch to video";
+    icon: root.is-video
+        ? "M9 18 V6 L20 4 V16 M9 18 A3 3 0 1 1 6 15 A3 3 0 0 1 9 18 Z M20 16 A3 3 0 1 1 17 13 A3 3 0 0 1 20 16 Z"
+        : "M4 5 H20 A1 1 0 0 1 21 6 V18 A1 1 0 0 1 20 19 H4 A1 1 0 0 1 3 18 V6 A1 1 0 0 1 4 5 Z M10 9 L15 12 L10 15 Z";
+    clicked => { root.switch(); }
+}
+
+// Over the cover in Now playing, while the pointer is over it, as YouTube
+// Music's player: the Song/Video switch when the song has its other
+// version, and the fullscreen button over a music video, side by side in
+// the bottom right.
+export component CoverHover inherits Rectangle {
+    // Room left under the buttons, for what sits along the cover's foot.
+    in property <length> foot: 12px;
+    // A music video shows: fullscreen is offered.
+    in property <bool> video;
+    // The other version was found: the switch shows.
+    in property <bool> other;
+    // What plays is the video version.
+    in property <bool> is-video;
+    callback full;
+    callback switch;
+    // Where the switch starts, on the line the title starts on.
+    in property <length> left: 20px;
+    // Off while something else, such as a mix, is drawn where the cover was.
+    in property <bool> masked: true;
+    // The mouse is in the part of the window the cover shows in. A cover
+    // cut off at a panel's foot goes on under what is below it.
+    in property <bool> within: true;
+    hover := TouchArea { }
+    // Over the cover, whatever link or button is drawn on it: those take the
+    // mouse from the TouchArea above, which would hide these buttons the
+    // moment the pointer reached one.
+    // Copied on change, so the window is drawn when this flips and not on
+    // every move of the mouse.
+    property <bool> over: root.within && Pointer.over(self.absolute-position.x, self.absolute-position.y, self.width, self.height);
+    property <bool> on;
+    changed over => { self.on = self.over; }
+    init => { self.on = self.over; }
+    // The cover darkens while the buttons show, so they stand out on any
+    // picture, as on the phone. It eases off again at the very foot, where
+    // the cover fades into the panel, so it leaves no edge there.
+    Rectangle {
+        opacity: root.on && root.masked && (root.video || root.other) ? 1 : 0;
+        animate opacity { duration: 150ms; }
+        background: @linear-gradient(180deg, #00000033 0%, #00000066 55%, #00000066 75%, #00000000 100%);
+    }
+    // At the cover's foot on the left, over the title, while the pointer is
+    // over the cover.
+    pick := VersionSwitch {
+        x: root.left;
+        y: parent.height - 40px - root.foot + (40px - self.height) / 2;
+        visible: root.other;
+        opacity: root.on ? 1 : 0;
+        animate opacity { duration: 150ms; }
+        is-video: root.is-video;
+        switch => { root.switch(); }
+    }
+    HorizontalLayout {
+        x: parent.width - self.preferred-width - 12px;
+        y: parent.height - 40px - root.foot;
+        height: 40px;
+        spacing: 8px;
+        opacity: root.on ? 1 : 0;
+        animate opacity { duration: 150ms; }
+        full-button := FullButton {
+            visible: root.video;
+            width: root.video ? 40px : 0px;
+            clicked => { root.full(); }
+        }
+    }
+}
+
+// One band of light on the seek bar over a mix, soft at both ends like the
+// loading sweep, with a faint glow round it. Never narrower than `least`,
+// so a short mix still shows. It fades in and out with `on`, staying where
+// it is as it fades; with `glide` it moves smoothly, without, it jumps
+// (while hidden, to where it will fade in).
+export component MixBand inherits Rectangle {
+    in property <float> zone-from: 1;
+    in property <float> zone-to: 1;
+    in property <bool> on;
+    in property <bool> glide;
+    in property <length> bar-width;
+    // The track's height, which grows under the mouse.
+    in property <length> thick: 4px;
+    property <length> least: 28px;
+    // Parts of the bar rather than pixels glide, so the band stays put on a
+    // bar that changes width.
+    property <float> glide-from: root.zone-from;
+    property <float> glide-to: max(root.zone-to, root.zone-from);
+    animate glide-from, glide-to { duration: root.glide ? 300ms : 0ms; easing: linear; }
+    property <length> from: clamp(root.bar-width * root.glide-from, 0px, root.bar-width);
+    property <length> to: clamp(root.bar-width * root.glide-to, 0px, root.bar-width);
+    property <length> span: max(self.to - self.from, self.least);
+    x: clamp((self.from + self.to - self.span) / 2, 0px, max(0px, root.bar-width - self.span));
+    width: min(self.span, root.bar-width);
+    y: 2px;
+    height: 12px;
+    opacity: self.on ? 1 : 0;
+    animate opacity { duration: 500ms; easing: ease-out; }
+    // The glow round it.
+    Rectangle {
+        border-radius: 6px;
+        background: @linear-gradient(90deg, #ffffff00 0%, #ffffff30 30%, #ffffff30 70%, #ffffff00 100%);
+    }
+    // The band itself, on the track.
+    Rectangle {
+        y: (parent.height - self.height) / 2;
+        height: root.thick;
+        border-radius: self.height / 2;
+        transform-rotation: root.thick > 4px && root.thick < 8px ? 0.01deg : 0deg;
+        background: @linear-gradient(90deg, #ffffff00 0%, #ffffff 30%, #ffffff 70%, #ffffff00 100%);
+    }
+}
+
+export component Bar inherits Rectangle {
+    in property <float> value;
+    in property <bool> live;
+    // Stands on end, full at the top, as tall and wide as it is given. No
+    // mix or loading shows on it.
+    in property <bool> upright;
+    out property <bool> held-down: touch.pressed;
+    // How far along it the mouse is.
+    pure function under(x: length, y: length) -> float {
+        return clamp(root.upright ? 1 - y / root.height : x / root.width, 0, 1);
+    }
+    // Where the next song mixes in, 0 to 1 along the bar, from `zone-from`
+    // to `zone-to`: a still band of light covers it. 1 or more for none.
+    in property <float> zone-from: 1;
+    in property <float> zone-to: 1;
+    // Off: greyed out, and takes no clicks.
+    in property <bool> enabled: true;
+    // Only shows the place, for a Party guest who can't seek.
+    in property <bool> fixed;
+    // The song's audio on its way. A band of light runs along the bar in
+    // the fill's place, as on the phone's seek bar: only once it has taken
+    // 200 ms, so a song found at once doesn't flash, and not while dragged.
+    in property <bool> loading;
+    // Over the mix band: a hint, and a right click passes out as
+    // `mix-menu`. Empty for a bar with no mix.
+    in property <string> mix-tip;
+    callback mix-menu();
+    callback picked(float);
+    // A jump the listener didn't make, as a preview starting just before
+    // its mix or a new song at 0, glides there: the fill shows the value
+    // plus what is left of the gap, which eases away over 450 ms while the
+    // value goes on moving. Picks and drags go straight to where they are.
+    property <float> last-value;
+    property <float> shift;
+    property <duration> glide-start;
+    property <float> glide-t: root.shift == 0 ? 1 : clamp((animation-tick() - root.glide-start) / 450ms, 0, 1);
+    property <float> left: root.shift * (1 - root.glide-t) * (1 - root.glide-t) * (1 - root.glide-t);
+    // Picked: the fill stays where it was picked, moving on with the time
+    // since, until the value catches up there, so the old place reported
+    // meanwhile never shows. Given up on after 3 s. -1 when nothing is.
+    property <float> held: -1;
+    property <duration> held-start;
+    // How fast the value moves, from the last steps seen, so a held fill
+    // keeps pace with the song.
+    property <float> rate;
+    property <duration> last-step;
+    property <float> held-now: root.held < 0 ? -1 : clamp(root.held + root.rate * ((animation-tick() - root.held-start) / 1s), 0, 1);
+    changed value => {
+        if self.held >= 0 {
+            if abs(self.value - self.held-now) < 0.015 {
+                self.held = -1;
+            }
+        } else if abs(self.value - self.last-value) > 0.03 && !touch.pressed {
+            self.shift = self.last-value + self.left - self.value;
+            self.glide-start = animation-tick();
+        } else if self.value > self.last-value && animation-tick() > self.last-step {
+            self.rate = (self.value - self.last-value) / ((animation-tick() - self.last-step) / 1s);
+        }
+        self.last-step = animation-tick();
+        self.last-value = self.value;
+    }
+    Timer {
+        interval: 100ms;
+        running: root.shift != 0;
+        triggered => {
+            if animation-tick() - root.glide-start >= 450ms { root.shift = 0; }
+        }
+    }
+    Timer {
+        interval: 3s;
+        running: root.held >= 0;
+        triggered => { root.held = -1; }
+    }
+    property <float> shown: touch.pressed ? root.under(touch.mouse-x, touch.mouse-y)
+        : root.held >= 0 ? root.held-now
+        : clamp(value + root.left, 0, 1);
+    // The band's stretch of the bar, as wide as MixBand draws it at least,
+    // with a little to spare either side for the mouse.
+    property <length> band-from: clamp(root.width * root.zone-from, 0px, root.width);
+    property <length> band-to: max(root.width * min(max(root.zone-to, root.zone-from), 1), self.band-from + 28px);
+    property <bool> over-mix: root.mix-tip != "" && root.zone-from < 1 && touch.has-hover
+        && touch.mouse-x >= self.band-from - 6px && touch.mouse-x <= self.band-to + 6px;
+    // Right clicked: the hint goes, not to lie behind the menu.
+    property <bool> menu-pressed;
+    changed over-mix => {
+        if !self.over-mix { self.menu-pressed = false; }
+    }
+    property <bool> waiting;
+    changed loading => {
+        if (!self.loading) {
+            self.waiting = false;
+        }
+    }
+    Timer {
+        interval: 200ms;
+        running: root.loading && !root.waiting;
+        triggered => { root.waiting = true; }
+    }
+    property <bool> sweeping: root.waiting && !touch.pressed;
+    // How far the band has got through its 1.1 s pass, eased, timed from
+    // when the sweep began, so loading that stops and starts again can't
+    // make a pass run fast.
+    sweep-clock := Pulse { running: root.sweeping; period: 1100ms; }
+    property <float> pass: root.sweeping ? sweep-clock.phase : 0;
+    property <float> at: root.pass * root.pass * (3 - 2 * root.pass);
+    height: 16px;
+    opacity: enabled ? 1 : 0.35;
+    animate opacity { duration: Fade.hover; }
+    property <bool> hot: !root.fixed && ((touch.has-hover && !Scroll.active) || touch.pressed);
+    // Twice as tall under the mouse, within the bar's own room, so nothing
+    // round it moves: up quickly, down a little softer, on the curve of the
+    // phone's spring, which sets off gently rather than with a jump.
+    property <length> thick: root.hot ? 8px : 4px;
+    animate thick { duration: root.hot ? 360ms : 480ms; easing: cubic-bezier(0.2, 0.2, 0.2, 1); }
+    track := Rectangle {
+        // Turned the least bit while it grows, it draws between pixels
+        // rather than stepping.
+        transform-rotation: root.thick > 4px && root.thick < 8px ? 0.01deg : 0deg;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: root.upright ? root.thick : parent.width;
+        height: root.upright ? parent.height : root.thick;
+        border-radius: root.thick / 2;
+        background: #ffffff24;
+        clip: true;
+        Rectangle {
+            x: 0;
+            y: parent.height - self.height;
+            width: root.upright ? parent.width : parent.width * root.shown;
+            height: root.upright ? parent.height * root.shown : parent.height;
+            border-radius: root.thick / 2;
+            visible: !root.sweeping;
+            background: Theme.text;
+        }
+        // In the fill's own place, so nothing moves. From just off one end
+        // to just off the other.
+        if root.sweeping: Rectangle {
+            property <length> band: parent.width * 0.4;
+            x: root.at * (parent.width + self.band) - self.band;
+            width: self.band;
+            background: @linear-gradient(90deg, Theme.text.with-alpha(0) 0%, Theme.text 50%, Theme.text.with-alpha(0) 100%);
+        }
+    }
+    // The mix: a band of light over the stretch the two songs overlap. Two
+    // of them take turns, so a band that starts somewhere else crossfades
+    // rather than racing across the bar: when the next song takes over mid
+    // mix, the old song's band fades out where it stood at the end while
+    // the new song's, what is left of the mix at its start, fades in; and
+    // once that has run out, it fades over to the mix out of the new song.
+    // A band that moves a little (the plan moved, the playhead eats into
+    // it) glides.
+    property <int> slot;
+    property <float> a-from: 1;
+    property <float> a-to: 1;
+    property <bool> a-on;
+    property <bool> a-glide;
+    property <float> b-from: 1;
+    property <float> b-to: 1;
+    property <bool> b-on;
+    property <bool> b-glide;
+    function place() {
+        if (root.zone-from >= 1) {
+            root.a-on = false;
+            root.b-on = false;
+            return;
+        }
+        if (root.slot == 0) {
+            if (root.a-on && abs(root.zone-from - root.a-from) <= 0.25) {
+                root.a-glide = true;
+            } else {
+                root.a-on = false;
+                root.slot = 1;
+                root.b-glide = false;
+                root.b-on = true;
+            }
+        } else {
+            if (root.b-on && abs(root.zone-from - root.b-from) <= 0.25) {
+                root.b-glide = true;
+            } else {
+                root.b-on = false;
+                root.slot = 0;
+                root.a-glide = false;
+                root.a-on = true;
+            }
+        }
+        if (root.slot == 0) {
+            root.a-from = root.zone-from;
+            root.a-to = root.zone-to;
+        } else {
+            root.b-from = root.zone-from;
+            root.b-to = root.zone-to;
+        }
+    }
+    init => { self.place(); }
+    changed zone-from => { self.place(); }
+    changed zone-to => { self.place(); }
+    MixBand {
+        zone-from: root.a-from;
+        zone-to: root.a-to;
+        on: root.a-on;
+        glide: root.a-glide;
+        bar-width: root.width;
+        thick: root.thick;
+    }
+    MixBand {
+        zone-from: root.b-from;
+        zone-to: root.b-to;
+        on: root.b-on;
+        glide: root.b-glide;
+        bar-width: root.width;
+        thick: root.thick;
+    }
+    if root.mix-tip != "": TipSource {
+        x: root.band-from;
+        width: root.band-to - root.band-from;
+        tip: root.mix-tip;
+        hovered: root.over-mix && !Scroll.active;
+        pressed: touch.pressed || root.menu-pressed;
+    }
+    touch := TouchArea {
+        enabled: root.enabled && !root.fixed;
+        mouse-cursor: self.enabled && !Scroll.active ? pointer : default;
+        moved => {
+            if (root.live && self.pressed) {
+                root.picked(root.under(self.mouse-x, self.mouse-y));
+            }
+        }
+        // A live bar, as volume, follows the wheel: a notch (60 px, as
+        // wheel.rs sends it in steps) moves it 5%, up for up.
+        scroll-event(event) => {
+            if !root.live || event.delta-y == 0 {
+                return reject;
+            }
+            root.picked(clamp(root.value + event.delta-y / 1200px, 0, 1));
+            accept
+        }
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.up && event.button == PointerEventButton.left) {
+                // Where it was picked is where it already shows: no glide,
+                // and held there till the value gets there too. A live bar,
+                // as volume, sets its value as it goes and needs no hold.
+                root.last-value = root.under(self.mouse-x, self.mouse-y);
+                root.shift = 0;
+                if !root.live {
+                    root.held = root.under(self.mouse-x, self.mouse-y);
+                    root.held-start = animation-tick();
+                }
+                root.picked(root.under(self.mouse-x, self.mouse-y));
+            }
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right && root.over-mix) {
+                root.menu-pressed = true;
+                root.mix-menu();
+            }
+        }
+    }
+}

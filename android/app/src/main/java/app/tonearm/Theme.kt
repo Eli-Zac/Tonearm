@@ -19,7 +19,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 
-/** The desktop app's look, from `Theme` in ui/app.slint. The base colours
+/** The desktop app's look, from `Theme` in ui/look.slint. The base colours
  *  come from assets/icons/icons.json (Palette), which both apps read; keep
  *  the rest the same as the desktop's. */
 object Tonearm {

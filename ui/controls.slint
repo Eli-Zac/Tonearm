@@ -1,0 +1,1457 @@
+// Buttons, fields, switches, sliders' steps, tips and headings.
+
+import { IconColor, IconRole, IconSize, IconTone, Icons } from "icons.slint";
+import { NoteLine } from "data.slint";
+import { Arriving, Edge, Fade, Icon, Menu, Opener, Pointer, Scroll, Theme } from "look.slint";
+import { Bars, Bone, IconBeside, Spinner, Words } from "loading.slint";
+import { LinkText } from "words.slint";
+
+// A line of text that scrolls when it is too long to fit, instead of
+// being cut short. It rests at the start, slides left until its end shows,
+// rests there, then slides back, and so on. An edge fades where the text
+// runs past it: at the start only the right, at the end only the left,
+// and both in between. Text that fits stays put.
+export component Marquee inherits Rectangle {
+    in property <string> text;
+    in property <color> text-color: Theme.text;
+    in property <length> font-size: 14px;
+    in property <int> font-weight: 400;
+    property <bool> long: label.preferred-width > self.width + 0.5px;
+    // How far the text slides to show its end.
+    property <length> travel: max(0px, label.preferred-width - self.width);
+    property <bool> at-end;
+    // Jump instead of slide, as a new line starts over at the start.
+    property <bool> snap;
+    // A steady 32 pixels a second, however long the text.
+    property <duration> glide: self.travel / 32px * 1s;
+    // How wide each fade is, at its fullest.
+    property <length> fade: 28px;
+    height: label.preferred-height;
+    horizontal-stretch: 1;
+    min-width: 0px;
+    clip: true;
+    changed text => {
+        self.snap = true;
+        self.at-end = false;
+        pace.restart();
+    }
+    // Widened until it fits: back to the start, not stuck at the end.
+    changed long => {
+        if !self.long {
+            self.snap = true;
+            self.at-end = false;
+        }
+    }
+    label := Text {
+        x: root.at-end ? -root.travel : 0px;
+        width: self.preferred-width;
+        text: root.text;
+        font-size: root.font-size;
+        font-weight: root.font-weight;
+        // How much of each fade shows: none with the text's own end at
+        // that edge, all of it once a fade's width of text is past it.
+        property <float> left-fade: max(0, min(1, -self.x / root.fade));
+        property <float> right-fade: max(0, min(1, (self.width + self.x - root.width) / root.fade));
+        // The window's edges in the text's own span, from 0 to 1.
+        property <float> from: -self.x / max(1px, self.width);
+        property <float> to: (root.width - self.x) / max(1px, self.width);
+        property <float> band: root.fade / max(1px, self.width);
+        property <float> inner-from: self.from + self.band;
+        property <float> inner-to: self.to - self.band;
+        color: root.long
+            ? @linear-gradient(90deg,
+                root.text-color.transparentize(self.left-fade) self.from * 100%,
+                root.text-color self.inner-from * 100%,
+                root.text-color self.inner-to * 100%,
+                root.text-color.transparentize(self.right-fade) self.to * 100%)
+            : root.text-color;
+        animate x { duration: root.snap ? 0ms : root.glide; easing: ease-in-out; }
+    }
+    // Each turn is the slide plus a rest at the end it reaches.
+    pace := Timer {
+        interval: root.glide + 2.5s;
+        running: root.long;
+        triggered => {
+            root.snap = false;
+            root.at-end = !root.at-end;
+        }
+    }
+}
+
+// The one tooltip, drawn over the window by AppWindow. A TipSource in a
+// button fills it in when the mouse rests there.
+export global Tip {
+    // The TipSource showing, 0 for none.
+    in-out property <int> owner;
+    in-out property <string> text;
+    // The button's box, in window coordinates.
+    in-out property <length> x;
+    in-out property <length> y;
+    in-out property <length> width;
+    in-out property <length> height;
+    // A tip showed a moment ago, so the next one shows at once, as moving
+    // along a row of buttons reads each one.
+    in-out property <bool> warm;
+    // Show it to the right of the button, as for a column of buttons where
+    // above or under would cover the next one.
+    in-out property <bool> beside;
+    // Hands each TipSource its own number.
+    in-out property <int> count;
+    // Kept true by the TipSource showing, so a tip whose button is gone,
+    // such as a carousel arrow at the end of its row, goes too.
+    in-out property <bool> alive;
+}
+
+// Put inside a button to give it a tooltip. It fills the button and takes
+// no input: pass it the button's hover and press. A Rectangle with nothing
+// drawn, as a bare component would be sized nothing and sit at the
+// button's centre, putting the tip half a button too close.
+export component TipSource inherits Rectangle {
+    in property <string> tip;
+    // To the right of the button rather than over it: see Tip.beside.
+    in property <bool> beside;
+    in property <bool> hovered;
+    in property <bool> pressed;
+    property <int> id;
+    // Clicked: no tip again until the mouse leaves and comes back.
+    property <bool> spent;
+    init => {
+        Tip.count += 1;
+        self.id = Tip.count;
+    }
+    changed hovered => {
+        if !self.hovered {
+            self.spent = false;
+            if Tip.owner == self.id { Tip.owner = 0; }
+        }
+    }
+    changed pressed => {
+        if self.pressed {
+            self.spent = true;
+            if Tip.owner == self.id { Tip.owner = 0; }
+        }
+    }
+    // The page moving under a tip leaves it pointing at nothing.
+    property <bool> scrolling: Scroll.active;
+    changed scrolling => {
+        if self.scrolling && Tip.owner == self.id { Tip.owner = 0; }
+    }
+    // Play turning to Pause under the mouse, say.
+    changed tip => {
+        if Tip.owner == self.id { Tip.text = self.tip; }
+    }
+    Timer {
+        interval: Tip.warm ? 40ms : 650ms;
+        running: root.hovered && !root.spent && !Scroll.active && root.tip != "" && Tip.owner != root.id;
+        triggered => {
+            Tip.text = root.tip;
+            Tip.x = root.absolute-position.x;
+            Tip.y = root.absolute-position.y;
+            Tip.width = root.width;
+            Tip.height = root.height;
+            Tip.beside = root.beside;
+            Tip.owner = root.id;
+            Tip.warm = true;
+            Tip.alive = true;
+        }
+    }
+    Timer {
+        interval: 100ms;
+        running: Tip.owner == root.id;
+        triggered => { Tip.alive = true; }
+    }
+}
+
+export component IconButton inherits Rectangle {
+    in property <string> icon;
+    // A filled path in a 24 unit box (or `shape-box`), drawn instead of `icon`.
+    in property <string> shape;
+    in property <float> shape-box: 24;
+    // An outline in a 24 unit box (DeviceIcons), drawn instead of `icon`
+    // at the icon font's line weight.
+    in property <string> line;
+    // `shape`'s inner parts cut out of it, as a tick from its circle.
+    in property <bool> cut-out;
+    // Draw the icon from the fill weight.
+    in property <bool> fill;
+    // A small dot under the icon, for a toggle that is on.
+    in property <bool> dot;
+    in property <IconRole> role: IconRole.control;
+    // The icon's size, for the paths drawn instead of a glyph too.
+    property <length> size: IconSize.of(root.role);
+    in property <IconTone> tone: IconTone.strong;
+    // A white round button, with the icon in black.
+    in property <bool> filled;
+    // Says what the button does, when the mouse rests on it.
+    in property <string> tip;
+    // Off: greyed out, and takes no clicks.
+    in property <bool> enabled: true;
+    // The left button going down on it, before `clicked`.
+    callback pressed();
+    callback right-clicked();
+    // The icon turned half round: the back arrow pointing forward. The
+    // icon font is cut down to the icons used, and has no right arrow.
+    in property <bool> turned;
+    // Stays lit while the mouse is over it, from where the mouse is rather
+    // than this button's events: for a button whose own menu opens, which
+    // takes those events though the mouse has not left. Copied on change,
+    // so the window is drawn when this flips and not on every mouse move.
+    in property <bool> follow-pointer;
+    property <bool> pointer-over: root.follow-pointer && Pointer.over(self.absolute-position.x, self.absolute-position.y, self.width, self.height);
+    property <bool> lit;
+    changed pointer-over => { self.lit = self.pointer-over; }
+    init => { self.lit = self.pointer-over; }
+    out property <bool> hovered: (touch.has-hover && !Scroll.active) || root.lit || Opener.lights(root.absolute-position.x, root.absolute-position.y);
+    callback clicked;
+    width: 36px;
+    height: 36px;
+    property <float> shade: enabled ? 1 : 0.35;
+    animate shade { duration: Fade.hover; }
+    // An idle or soft icon lights up under the mouse, as CloseButton's X does;
+    // on the white fill it is dark. Out, for an icon drawn as a child to take.
+    out property <IconTone> shown-tone: root.filled ? IconTone.dark : (root.tone == IconTone.idle || root.tone == IconTone.soft) && root.hovered ? IconTone.strong : root.tone;
+    out property <color> shown-tint: IconColor.of(root.shown-tone);
+    // Greyed out inside, so the button's own opacity is its caller's alone
+    // and follows a panel's fade exactly.
+    look := Rectangle {
+        opacity: root.shade;
+        // A rounded square, corners a quarter of its size, the same family
+        // as every button and chip, filled (the carousel arrows) or not.
+        border-radius: root.height / 4;
+        background: filled ? (touch.pressed ? #d0d0d6 : root.hovered ? #ffffff : #f0f0f3) : (touch.pressed ? #ffffff24 : root.hovered ? Theme.hover : transparent);
+        animate background { duration: Fade.hover; }
+        if line != "": Path {
+            x: (parent.width - size) / 2;
+            y: (parent.height - size) / 2;
+            width: size;
+            height: size;
+            viewbox-width: 24;
+            viewbox-height: 24;
+            commands: line;
+            fill: transparent;
+            stroke: root.shown-tint;
+            // The icon font's regular weight: 1.5 units of 24.
+            stroke-width: size * 1.5 / 24;
+            stroke-line-cap: round;
+            animate stroke { duration: Fade.hover; }
+        }
+        if shape == "" && line == "": Icon {
+            text: icon;
+            fill: root.fill;
+            role: root.role;
+            tone: root.shown-tone;
+            transform-rotation: root.turned ? 180deg : 0deg;
+        }
+        if shape != "": Path {
+            x: (parent.width - size) / 2;
+            y: (parent.height - size) / 2;
+            width: size;
+            height: size;
+            viewbox-width: root.shape-box;
+            viewbox-height: root.shape-box;
+            commands: shape;
+            fill-rule: root.cut-out ? FillRule.evenodd : FillRule.nonzero;
+            fill: root.shown-tint;
+            animate fill { duration: Fade.hover; }
+        }
+        if dot: Rectangle {
+            x: (parent.width - 4px) / 2;
+            y: parent.height - 6px;
+            width: 4px;
+            height: 4px;
+            border-radius: 2px;
+            background: IconColor.of(root.tone);
+            animate background { duration: Fade.hover; }
+        }
+        // An icon drawn rather than set by `icon`, `shape` or `line`.
+        @children
+    }
+    TipSource {
+        tip: root.tip;
+        hovered: (touch.has-hover && !Scroll.active);
+        pressed: touch.pressed;
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? (Scroll.active ? default : pointer) : default;
+        clicked => { root.clicked(); }
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                Opener.note(root.absolute-position.x, root.absolute-position.y, root.width, root.height);
+                if event.button == PointerEventButton.left {
+                    root.pressed();
+                } else if event.button == PointerEventButton.right {
+                    root.right-clicked();
+                }
+            }
+        }
+    }
+}
+
+// A word or two in a small filled chip.
+export component Tag inherits Rectangle {
+    in-out property <string> text;
+    in property <color> fill;
+    // A spinner after the words, while what they say goes on.
+    in-out property <bool> busy;
+    // Grey, for what there is less to say about, and one to click.
+    in-out property <bool> quiet;
+    in property <bool> action;
+    // How much of what it says shows.
+    in property <float> said: 1;
+    callback clicked();
+    property <color> ink: root.quiet ? Theme.text : #101014;
+    width: tag-text.preferred-width + 10px + (root.busy ? 15px : 0px);
+    height: 20px;
+    border-radius: 5px;
+    background: root.quiet ? Theme.faint.with-alpha(touch.has-hover ? 0.36 : 0.18) : root.fill;
+    animate background { duration: Fade.hover; }
+    touch := TouchArea {
+        enabled: root.action;
+        mouse-cursor: root.action ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+    tag-text := Text {
+        x: 5px;
+        y: 0px;
+        width: self.preferred-width;
+        height: parent.height;
+        text: root.text;
+        color: root.ink;
+        opacity: root.said;
+        font-size: 12px;
+        font-weight: 700;
+        vertical-alignment: center;
+    }
+    if root.busy: Spinner {
+        opacity: root.said;
+        x: parent.width - 5px - self.width;
+        y: (parent.height - self.height) / 2;
+        width: 10px;
+        height: 10px;
+        tint: root.ink;
+    }
+}
+
+// A Tag whose words change while it shows: it grows or shrinks to the new
+// ones as they take the old ones' place. Fades out when it `says` nothing.
+export component LiveTag inherits Tag {
+    in property <string> says;
+    in property <bool> says-busy;
+    in property <bool> says-quiet;
+    property <bool> swapping;
+    function swap() {
+        if root.says != "" {
+            root.text = root.says;
+            root.busy = root.says-busy;
+            root.quiet = root.says-quiet;
+        }
+        root.swapping = false;
+    }
+    init => { root.swap(); }
+    changed says => {
+        if root.opacity == 0 {
+            root.swap();
+        } else if root.says != "" && root.says != root.text {
+            root.swapping = true;
+        }
+    }
+    said: root.swapping ? 0 : 1;
+    animate said { duration: 120ms; easing: ease-out; }
+    changed said => {
+        if root.said == 0 {
+            root.swap();
+        }
+    }
+    clip: true;
+    width: root.says == "" ? kept.preferred-width + 10px + (root.busy ? 15px : 0px)
+        : next.preferred-width + 10px + (root.says-busy ? 15px : 0px);
+    animate width { duration: root.opacity == 0 ? 0ms : 280ms; easing: cubic-bezier(0.3, 0, 0.1, 1); }
+    opacity: root.says == "" ? 0 : 1;
+    animate opacity { duration: 300ms; easing: ease-out; }
+    next := Text {
+        visible: false;
+        text: root.says;
+        font-size: 12px;
+        font-weight: 700;
+    }
+    kept := Text {
+        visible: false;
+        text: root.text;
+        font-size: 12px;
+        font-weight: 700;
+    }
+}
+
+// How the singing card says a song's vocals sound: "Enhanced" stands out,
+// "Enhancing" spins, and any other word is quiet.
+export global VocalsWord {
+    public pure function busy(word: string) -> bool {
+        return word == "Enhancing";
+    }
+    public pure function quiet(word: string) -> bool {
+        return word != "Enhancing" && word != "Enhanced";
+    }
+}
+
+// Add to playlist's mark, as Spotify's: a plus in a ring, or once saved a
+// tick cut out of a filled circle. `SaveButton` on the player bar and Now
+// playing, a page's Save.
+export component SaveMark inherits Icon {
+    in property <bool> saved;
+    text: root.saved ? Icons.check-circle : Icons.add-circle;
+    fill: root.saved;
+}
+
+// Add to playlist: the mark in a button, ticked in the accent colour once
+// the song is liked or in any playlist.
+export component SaveButton inherits IconButton {
+    in property <bool> saved;
+    tone: root.saved ? IconTone.on : IconTone.idle;
+    tip: root.saved ? "Saved: change playlists" : "Add to playlist";
+    SaveMark {
+        saved: root.saved;
+        role: root.role;
+        tone: root.shown-tone;
+    }
+}
+
+// A round button with a cross, to close a panel. As tall as a PillButton,
+// to sit beside one.
+export component CloseButton inherits Rectangle {
+    in property <string> tip: "Close";
+    in property <IconTone> rest: IconTone.idle;
+    callback clicked;
+    width: 36px;
+    height: 36px;
+    // The hover square only on hover, the same as IconButton's.
+    border-radius: self.height / 4;
+    background: touch.pressed ? #ffffff24 : (touch.has-hover && !Scroll.active) ? Theme.hover : transparent;
+    animate background { duration: Fade.hover; }
+    Icon {
+        text: Icons.close;
+        tone: (touch.has-hover && !Scroll.active) ? IconTone.strong : root.rest;
+    }
+    TipSource {
+        tip: root.tip;
+        hovered: (touch.has-hover && !Scroll.active);
+        pressed: touch.pressed;
+    }
+    touch := TouchArea {
+        mouse-cursor: Scroll.active ? default : pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component PillButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary;
+    // For actions that undo something, like unlinking an account: a soft
+    // red, or with `primary`, a card's last word on it, a solid one.
+    in property <bool> danger;
+    // Bars before the label, for the Play button of what is playing.
+    in property <bool> bars;
+    in property <bool> bars-running;
+    // Spotify's toolbar size: 32 px tall, a little smaller text.
+    in property <bool> small;
+    // On a card, which is a box already: the words alone, their box coming
+    // under the mouse as far out as a row's hover there. Small, words only.
+    in property <bool> quiet;
+    // An outline icon before the label: path commands in a 24-unit box.
+    in property <string> icon;
+    // Or one from the icon font.
+    in property <string> glyph;
+    // Filled, as play and pause are everywhere.
+    in property <bool> glyph-fill;
+    // Over a picture: the see-through grey of the fullscreen button, so it
+    // reads on a dark picture and a light one.
+    in property <bool> over-picture;
+    // The glyph over the label, for a row of big buttons, as a menu's. `on`:
+    // it is so already, as saved, the glyph filled in the accent.
+    in property <bool> stacked;
+    in property <bool> on;
+    // Greyed out and not pressable, as Continue before a sign in is done.
+    in property <bool> enabled: true;
+    out property <bool> has-hover: touch.has-hover;
+    callback clicked;
+    // A chevron after the label for a menu of more choices, which is the
+    // click on it: `menu-clicked`.
+    in property <bool> split;
+    // The menu can open though the label's part cannot (Save, with a
+    // verified mix to remove and nothing to save).
+    in property <bool> menu-enabled: root.enabled;
+    callback menu-clicked();
+    property <length> chevron: root.split ? IconSize.control + 20px : 0px;
+    property <bool> hot: ((touch.has-hover || chevron-touch.has-hover) && !Scroll.active) || (root.split && Opener.lights(root.absolute-position.x + root.width - root.chevron, root.absolute-position.y));
+    property <length> start: root.bars ? 38px : root.icon != "" || root.glyph != "" ? (root.small ? 38px : 42px) : root.end;
+    property <length> end: root.quiet ? Edge.row : root.small ? 14px : 18px;
+    height: stacked ? Menu.button : quiet ? 28px : small ? 32px : 36px;
+    // As wide as its words need; given another width, they stay in its middle.
+    out property <length> natural: label.preferred-width + root.start + root.end + root.chevron;
+    width: root.natural;
+    property <length> slack: (root.width - root.natural) / 2;
+    // Stacked, as round as a button of the usual height beside it.
+    border-radius: stacked ? 9px : self.height / 4;
+    background: !root.enabled && !(root.split && root.menu-enabled) ? #ffffff0a
+        : !root.enabled ? (root.hot ? #ffffff24 : #ffffff14)
+        : primary && danger ? (touch.pressed ? #c8102a : root.hot ? #ff2a40 : #e91429)
+        : primary ? (root.hot ? #ffffff : #f0f0f3)
+        : danger ? (root.hot ? #ff4f6d33 : #ff4f6d1a)
+        : over-picture ? (touch.has-hover ? #747474b3 : #5c5c5c99)
+        : quiet && !root.hot ? #ffffff00
+        : (root.hot ? #ffffff24 : #ffffff14);
+    border-width: over-picture ? 1px : 0px;
+    border-color: #ffffff1a;
+    animate background { duration: Fade.hover; }
+    if root.icon != "": Path {
+        x: root.slack + (root.small ? 14px : 18px);
+        y: (parent.height - self.height) / 2;
+        width: 16px;
+        height: 16px;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: root.icon;
+        fill: transparent;
+        stroke: root.primary ? #08080a : Theme.text;
+        stroke-width: 1.8px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+    if root.stacked: Icon {
+        x: 0;
+        y: 9px;
+        width: parent.width;
+        height: IconSize.control;
+        text: root.glyph;
+        fill: root.on;
+        tone: !root.enabled ? IconTone.off : root.on ? IconTone.on : IconTone.strong;
+    }
+    if root.glyph != "" && !root.stacked: IconBeside {
+        x: root.slack + (root.small ? 12px : 16px);
+        label-size: root.small ? 13px : 14px;
+        text: root.glyph;
+        fill: root.glyph-fill;
+        role: IconRole.small;
+        tone: root.primary ? IconTone.dark : IconTone.strong;
+    }
+    if root.bars: Bars {
+        x: root.slack + 16px;
+        y: (parent.height - self.height) / 2;
+        height: 12px;
+        running: root.bars-running;
+        tint: root.primary ? #08080a : Theme.text;
+    }
+    label := Text {
+        x: root.stacked ? 0px : root.slack + root.start;
+        y: root.stacked ? 32px : 0px;
+        width: root.stacked ? root.width : self.preferred-width;
+        height: root.stacked ? 16px : root.height;
+        text: root.text;
+        color: !root.enabled ? Theme.faint : primary && danger ? #ffffff : primary ? #08080a : danger ? #ff8095 : quiet && !root.hot ? Theme.dim : Theme.text;
+        animate color { duration: Fade.hover; }
+        font-size: root.stacked ? 12px : root.small ? 13px : 14px;
+        font-weight: 600;
+        overflow: root.stacked ? elide : clip;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    // The chevron's own part, parted from the label by a line.
+    if root.split: Rectangle {
+        x: parent.width - root.chevron;
+        y: 7px;
+        width: 1px;
+        height: parent.height - 14px;
+        background: root.primary ? #00000026 : #ffffff1f;
+    }
+    if root.split: IconBeside {
+        x: parent.width - root.chevron + (root.chevron - IconSize.control) / 2;
+        height: parent.height;
+        label-size: 13px;
+        text: Icons.down;
+        role: IconRole.control;
+        tone: !root.menu-enabled ? IconTone.off : root.primary && root.enabled ? IconTone.dark : IconTone.strong;
+    }
+    touch := TouchArea {
+        x: 0;
+        y: 0;
+        width: parent.width - root.chevron;
+        height: parent.height;
+        enabled: root.enabled;
+        mouse-cursor: Scroll.active || !root.enabled ? default : pointer;
+        clicked => { root.clicked(); }
+    }
+    chevron-touch := TouchArea {
+        x: parent.width - root.chevron;
+        y: 0;
+        width: root.chevron;
+        height: parent.height;
+        enabled: root.menu-enabled && root.split;
+        mouse-cursor: Scroll.active || !root.menu-enabled ? default : pointer;
+        clicked => {
+            Opener.note(root.absolute-position.x + root.width - root.chevron, root.absolute-position.y, root.chevron, root.height);
+            root.menu-clicked();
+        }
+    }
+}
+
+// A white button floating over the end of a list, as YouTube Music's
+// "+ New": a plus and a label. `compact` (while the list scrolls down), it
+// folds to a round plus. The phone's FloatingButton is the same.
+export component FloatingButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> compact;
+    callback clicked;
+    property <bool> hot: (touch.has-hover && !Scroll.active) || Opener.lights(root.absolute-position.x, root.absolute-position.y);
+    height: 48px;
+    width: compact ? self.height : 16px + 16px + 10px + label.preferred-width + 4px + 16px;
+    animate width { duration: 200ms; easing: ease-out; }
+    border-radius: self.height / 4;
+    clip: true;
+    background: touch.pressed ? #d0d0d6 : root.hot ? #ffffff : #f0f0f3;
+    animate background { duration: Fade.hover; }
+    Path {
+        x: 16px;
+        y: (parent.height - 16px) / 2;
+        width: 16px;
+        height: 16px;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        commands: "M 1 8 L 15 8 M 8 1 L 8 15";
+        stroke: #08080a;
+        stroke-width: 2px;
+        stroke-line-cap: round;
+    }
+    label := Text {
+        x: 42px;
+        width: self.preferred-width;
+        text: root.text;
+        color: #08080a;
+        font-size: 15px;
+        font-weight: 700;
+        vertical-alignment: center;
+        opacity: root.compact ? 0 : 1;
+        animate opacity { duration: 150ms; }
+    }
+    // Folded, its name shows when the mouse rests on it.
+    TipSource {
+        tip: root.compact ? root.text : "";
+        hovered: (touch.has-hover && !Scroll.active);
+        pressed: touch.pressed;
+    }
+    touch := TouchArea {
+        mouse-cursor: Scroll.active ? default : pointer;
+        clicked => {
+            Opener.note(root.absolute-position.x, root.absolute-position.y, root.width, root.height);
+            root.clicked();
+        }
+    }
+}
+
+export component ScrollThumb inherits Rectangle {
+    in-out property <length> content-y;
+    in property <length> content-height;
+    in property <length> view-height;
+    // The height `content-y` is measured against. A ListView's is its
+    // guess, from the rows it has made, and `content-y` moves with it as
+    // the guess changes; `content-height` may be the true height, which
+    // sizes the thumb without it changing as the guess does. Placing the
+    // thumb by the true height with the guess's `content-y` made it jump.
+    in property <length> scroll-height: root.content-height;
+    // Where the content is scrolled to against `content-height`, for the
+    // thumb's place, when that is known better than `content-y` (see
+    // the page list's `page-scroll`).
+    in property <length> shown-y: root.content-y;
+    // Placed with its right side on its panel's edge (`parent.width -
+    // self.width` in the panel), never in from it by a list's padding, so
+    // every thumb sits the same distance in.
+    // Space kept free at each end, so a rounded corner never cuts it.
+    in property <length> inset: 10px;
+    property <length> track: max(1px, root.height - root.inset * 2);
+    // `content-y`'s range, for clicks and drags to move it by.
+    property <length> range: max(0px, root.scroll-height - root.view-height);
+    // `shown-y`'s, for the thumb's place.
+    property <length> shown-range: max(0px, root.content-height - root.view-height);
+    property <length> thumb: root.range > 0 ? max(40px, root.track * min(1, root.view-height / root.content-height)) : 0px;
+    property <length> travel: max(1px, root.track - root.thumb);
+    property <length> at: root.shown-range > 0 ? max(0px, min(root.travel, -root.shown-y / root.shown-range * root.travel)) : 0px;
+    // While dragged, the thumb follows the mouse, and the content follows
+    // the thumb. Placed by the content instead, it shook: a ListView moves
+    // `content-y` as it makes new rows and guesses its height again, so
+    // the content never lands exactly where the mouse asked.
+    property <length> grab-at;
+    property <length> drag-at;
+    width: 14px;
+    visible: root.range > 1px;
+    // Thin and close to the edge, clear of the content beside it; wider
+    // while the mouse is on it, to grab.
+    property <bool> hot: touch.pressed || (touch.has-hover && !Scroll.active);
+    Rectangle {
+        x: parent.width - self.width - Edge.thumb-gap;
+        y: root.inset + (touch.pressed ? root.drag-at : root.at);
+        width: root.hot ? Edge.thumb-bar + 2px : Edge.thumb-bar;
+        animate width { duration: Fade.hover; }
+        height: root.thumb;
+        border-radius: self.width / 2;
+        background: touch.pressed ? #ffffff8c : root.hot ? #ffffff66 : #ffffff40;
+        animate background { duration: Fade.hover; }
+    }
+    touch := TouchArea {
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                // Off the thumb: it jumps there, centred on the click.
+                if self.mouse-y < root.inset + root.at || self.mouse-y > root.inset + root.at + root.thumb {
+                    root.grab-at = max(0px, min(root.travel, self.mouse-y - root.inset - root.thumb / 2));
+                    root.content-y = -root.grab-at / root.travel * root.range;
+                } else {
+                    root.grab-at = root.at;
+                }
+                root.drag-at = root.grab-at;
+            }
+        }
+        // The content moves by the thumb's own distance, in exact pixels,
+        // from where it was when grabbed: never by the list's guess at its
+        // height, so it stays with the thumb, and nothing jumps on letting
+        // go. (Moved to the guess's place, it went by the wrong amount, and
+        // putting that right on letting go jumped the page.)
+        // Step by step, from where the content is now: a ListView moves
+        // `content-y` itself as it guesses its height again, so a place
+        // worked out from where the drag began went wrong by as much.
+        moved => {
+            if self.pressed {
+                let was = root.drag-at;
+                root.drag-at = max(0px, min(root.travel, root.grab-at + self.mouse-y - self.pressed-y));
+                root.content-y = max(-root.range, min(0px, root.content-y - (root.drag-at - was) / root.travel * root.shown-range));
+            }
+        }
+    }
+}
+
+// A small rounded tag of plain facts in the new-version dialog, as "44.6 MB".
+export component UpdatePill inherits Rectangle {
+    in property <string> text;
+    width: label.preferred-width + 20px;
+    height: 24px;
+    border-radius: self.height / 4;
+    background: #ffffff14;
+    label := Text {
+        text: root.text;
+        color: Theme.dim;
+        font-size: 12px;
+        font-weight: 500;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+// A button as wide as its column, 44 pixels tall: the new-version dialog's
+// Download now (`primary`, white) and Remind me later.
+export component WideButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary;
+    callback clicked;
+    height: 44px;
+    border-radius: self.height / 4;
+    background: primary ? ((touch.has-hover && !Scroll.active) ? #ffffff : #f0f0f3)
+        : ((touch.has-hover && !Scroll.active) ? #ffffff24 : #ffffff14);
+    animate background { duration: Fade.hover; }
+    Text {
+        text: root.text;
+        color: root.primary ? #08080a : Theme.text;
+        font-size: 15px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    touch := TouchArea {
+        mouse-cursor: Scroll.active ? default : pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// A release's notes as the phone draws them: headings with a red mark
+// before them, bullet points with a red dot, the opening a little larger.
+// Each text's width is set outright: left to the layout, wrapped lines
+// were measured too short and the notes stopped scrolling part way.
+export component ReleaseNotes inherits VerticalLayout {
+    in property <[NoteLine]> lines;
+    spacing: 10px;
+    for line[i] in root.lines: VerticalLayout {
+        padding-top: line.kind == 1 && i > 0 ? 10px : 0px;
+        if line.kind == 1: HorizontalLayout {
+            spacing: 10px;
+            Rectangle {
+                width: 4px;
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        height: 18px;
+                        border-radius: 2px;
+                        background: Theme.accent;
+                    }
+                }
+            }
+            StyledText {
+                width: root.width - 14px;
+                text: line.text;
+                default-color: Theme.text;
+                default-font-size: 17px;
+            }
+        }
+        if line.kind == 2: HorizontalLayout {
+            spacing: 12px;
+            Rectangle {
+                width: 6px;
+                Rectangle {
+                    y: 7px;
+                    width: 6px; // centred
+                    height: 6px;
+                    border-radius: 3px;
+                    background: Theme.accent;
+                }
+            }
+            StyledText {
+                width: root.width - 18px;
+                text: line.text;
+                default-color: Theme.dim;
+                default-font-size: 14px;
+            }
+        }
+        if line.kind == 0 || line.kind == 3: StyledText {
+            width: root.width;
+            text: line.text;
+            default-color: line.kind == 0 ? Theme.text : Theme.dim;
+            default-font-size: line.kind == 0 ? 15px : 14px;
+        }
+    }
+}
+
+// A switch, as the Mix sheet's: the knob slides to the end and the track
+// takes the accent when on. The phone's ToggleSwitch.
+export component Switch inherits Rectangle {
+    in property <bool> on;
+    // Off, it is greyed and takes no clicks.
+    in property <bool> enabled: true;
+    callback toggled(bool);
+    width: 42px;
+    height: 24px;
+    border-radius: 12px;
+    opacity: root.enabled ? 1 : 0.38;
+    background: root.on ? Theme.accent : (root.enabled && touch.has-hover && !Scroll.active) ? #ffffff40 : #ffffff30;
+    animate background { duration: Fade.hover; }
+    Rectangle {
+        x: root.on ? parent.width - self.width - 3px : 3px;
+        animate x { duration: 150ms; easing: ease-out; }
+        width: 18px;
+        height: 18px; // centred
+        border-radius: 9px;
+        background: #ffffff;
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? (Scroll.active ? default : pointer) : default;
+        clicked => { root.toggled(!root.on); }
+    }
+}
+
+export component Field inherits Rectangle {
+    in property <string> placeholder;
+    in property <string> icon;
+    in property <bool> secret;
+    in-out property <string> text <=> input.text;
+    out property <bool> focused: input.has-focus;
+    callback accepted(string);
+    callback edited(string);
+    public function blur() { input.clear-focus(); }
+    public function take-focus() { input.focus(); }
+    // Taller, with a larger icon and text, as search is in the top bar.
+    in property <bool> large;
+    // An X at the end while something is typed, which empties the box and
+    // leaves the cursor in it.
+    in property <bool> clearable;
+    // No box while it is empty and the cursor is elsewhere: just its icon.
+    in property <bool> bare;
+    // The tone of its icon, X and placeholder: soft on a cover's colour.
+    in property <IconTone> rest: IconTone.idle;
+    property <bool> boxed: !root.bare || input.has-focus || input.text != "";
+    property <bool> clear-shown: root.clearable && input.text != "";
+    property <length> end-room: root.clear-shown ? (root.large ? 48px : 40px) : 18px;
+    height: root.large ? 48px : 40px;
+    border-radius: self.height / 4;
+    background: input.has-focus ? #ffffff1c : root.boxed ? #ffffff10 : transparent;
+    border-width: 1px;
+    border-color: input.has-focus ? #ffffff40 : transparent;
+    animate background, border-color { duration: 150ms; }
+    if root.icon != "": IconBeside {
+        x: root.large ? 16px : Edge.box;
+        label-size: root.large ? 16px : 14px;
+        width: root.large ? 22px : 18px;
+        text: root.icon;
+        tone: root.rest;
+        role: root.large ? IconRole.nav : IconRole.small;
+    }
+    // The words: after the icon, else a box's room in.
+    property <length> words-x: root.icon == "" ? Edge.box : root.large ? 50px : Edge.box + 18px + 10px;
+    Text {
+        x: root.words-x;
+        width: parent.width - self.x - root.end-room;
+        text: input.text == "" && root.boxed ? root.placeholder : "";
+        color: IconColor.of(root.rest); // instant: only shown in an open box, whose tone stays
+        font-size: root.large ? 16px : 14px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    Rectangle {
+        x: root.words-x;
+        width: parent.width - self.x - root.end-room;
+        clip: true;
+        input := TextInput {
+            width: 100%;
+            color: Theme.text;
+            font-size: root.large ? 16px : 14px;
+            single-line: true;
+            vertical-alignment: center;
+            input-type: root.secret ? InputType.password : InputType.text;
+            selection-background-color: #ffffff40;
+            accepted => { root.accepted(self.text); }
+            edited => { root.edited(self.text); }
+        }
+    }
+    if root.clear-shown: CloseButton {
+        x: parent.width - self.width - (root.large ? 6px : 2px);
+        y: (parent.height - self.height) / 2;
+        tip: "Clear";
+        rest: root.rest;
+        clicked => {
+            input.text = "";
+            input.focus();
+            root.edited("");
+        }
+    }
+}
+
+// One group of settings on a card: a title, an optional status beside it,
+// a line about what it does, then whatever controls the group needs.
+// The tile a settings row or heading leads with: a logo, an icon or a
+// line drawing, white on its brand colour, or an icon on a faint tile
+// when it has none. One size everywhere, so a logo opened from the
+// Connections list stays the same size on its page.
+export component LogoTile inherits Rectangle {
+    in property <image> logo;
+    // An icon from the icon font, instead of a logo.
+    in property <string> glyph;
+    // A line drawing in a 24 unit box, instead of a logo.
+    in property <string> stroke;
+    in property <color> brand;
+    width: 36px;
+    height: 36px;
+    border-radius: self.height / 4;
+    background: root.brand != transparent ? root.brand : #ffffff14;
+    if root.glyph != "": Icon {
+        text: root.glyph;
+        tone: root.brand != transparent ? IconTone.art : IconTone.strong;
+        role: IconRole.control;
+    }
+    if root.glyph == "" && root.stroke != "": Path {
+        x: (parent.width - IconSize.control) / 2;
+        y: (parent.height - IconSize.control) / 2;
+        width: IconSize.control;
+        height: IconSize.control;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: root.stroke;
+        stroke: Theme.text;
+        // The icon font's regular weight: 1.5 units of 24.
+        stroke-width: self.width * 1.5 / 24;
+        stroke-line-cap: round;
+    }
+    if root.glyph == "" && root.stroke == "": Image {
+        width: 20px; // centred
+        height: 20px; // centred
+        source: root.logo;
+        colorize: #ffffff;
+    }
+}
+
+export component Section inherits Rectangle {
+    in property <string> title;
+    in property <string> status;
+    in property <string> about;
+    // An optional logo, drawn white on a tile of the brand colour.
+    in property <image> logo;
+    // Or an icon from the icon font, drawn white on the tile instead.
+    in property <string> glyph;
+    in property <color> brand;
+    max-width: 880px;
+    border-radius: Theme.radius;
+    background: #ffffff0a;
+    VerticalLayout {
+        padding: 20px;
+        spacing: 10px;
+        HorizontalLayout {
+            spacing: 14px;
+            if root.brand != transparent: VerticalLayout {
+                alignment: center;
+                LogoTile {
+                    brand: root.brand;
+                    logo: root.logo;
+                    glyph: root.glyph;
+                }
+            }
+            Text {
+                text: root.title;
+                color: Theme.text;
+                font-size: 16px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: root.status;
+                color: Theme.accent;
+                font-size: 14px;
+                vertical-alignment: center;
+                horizontal-alignment: right;
+                overflow: elide;
+            }
+        }
+        if root.about != "": Text {
+            text: root.about;
+            color: Theme.dim;
+            font-size: 14px;
+            wrap: word-wrap;
+        }
+        @children
+    }
+}
+
+// A heading's words, in one of two sizes: a page's, or `small`, a side
+// panel's or a part of a part's.
+export component HeadingText inherits Words {
+    in property <bool> small;
+    font-size: root.small ? 16px : 24px;
+    font-weight: 700;
+    vertical-alignment: center;
+    overflow: elide;
+}
+
+// A heading with its buttons at the right, ending on its right edge: small
+// `PillButton`s, whichever size the heading is.
+export component Heading inherits HorizontalLayout {
+    in property <string> title;
+    in property <bool> small;
+    in property <bool> bones;
+    out property <float> shown: words.shown;
+    height: 32px;
+    spacing: 8px;
+    words := HeadingText {
+        horizontal-stretch: 1;
+        text: root.title;
+        small: root.small;
+        bones: root.bones;
+    }
+    @children
+}
+
+// One of a few choices, such as Home's moods or a period; the lit one is on.
+export component Chip inherits Rectangle {
+    in property <string> text;
+    in property <bool> on;
+    in property <bool> bones;
+    callback clicked;
+    height: 32px;
+    width: label.preferred-width + 28px;
+    border-radius: 8px;
+    property <bool> made;
+    init => { root.made = root.shown <= 1; }
+    property <float> shown: root.bones || (!root.made && Arriving.now) ? 0 : 1;
+    animate shown { duration: root.bones ? 0ms : Fade.arrive; easing: ease-out; }
+    background: root.shown < 0.01 ? transparent : root.on ? Theme.text : (touch.has-hover && !Scroll.active) ? #ffffff24 : #ffffff14;
+    animate background { duration: Fade.hover; }
+    label := Text {
+        text: root.text;
+        color: root.on ? #08080a : Theme.text;
+        opacity: root.shown;
+        font-size: 14px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    if root.shown < 1: Bone {
+        corner: root.border-radius;
+        opacity: 1 - root.shown;
+    }
+    touch := TouchArea {
+        mouse-cursor: Scroll.active ? default : pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// The time some stats are over, as `Period::from_index` numbers them.
+export component PeriodChips inherits HorizontalLayout {
+    in-out property <int> period;
+    callback changed(int);
+    alignment: start;
+    spacing: 8px;
+    for label[i] in ["Week", "Month", "Year", "All time"]: Chip {
+        text: label;
+        on: i == root.period;
+        clicked => {
+            if !self.on {
+                root.period = i;
+                root.changed(i);
+            }
+        }
+    }
+}
+
+// A button that is only its word in the accent colour, a pill showing on
+// hover: Cancel at the foot of a picker or panel.
+export component TextButton inherits Rectangle {
+    in property <string> text;
+    callback clicked;
+    width: label.preferred-width + 28px;
+    height: 36px;
+    border-radius: self.height / 4;
+    background: (touch.has-hover && !Scroll.active) ? Theme.hover : transparent;
+    animate background { duration: Fade.hover; }
+    label := Text {
+        text: root.text;
+        color: Theme.accent;
+        font-size: 15px;
+        font-weight: 600;
+        vertical-alignment: center;
+        horizontal-alignment: center;
+    }
+    touch := TouchArea {
+        mouse-cursor: Scroll.active ? default : pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component StepSlider inherits HorizontalLayout {
+    in property <[string]> labels;
+    // Index into labels.
+    in property <int> value;
+    callback picked(int);
+    property <int> steps: max(1, root.labels.length - 1);
+    property <int> dragged;
+    property <int> shown: touch.pressed ? root.dragged : root.value;
+    // The knob's radius: the stops sit this far in from each end.
+    property <length> radius: 9px;
+    pure function stop-at(x: length, width: length) -> int {
+        clamp(round((x - root.radius) / max(1px, width - 2 * root.radius) * root.steps), 0, root.steps)
+    }
+    spacing: 16px;
+    track := Rectangle {
+        horizontal-stretch: 1;
+        height: 32px;
+        property <length> span: self.width - 2 * root.radius;
+        // Under the pointer while held, so it keeps up; on its stop otherwise.
+        property <length> at: touch.pressed
+            ? clamp(touch.mouse-x, root.radius, root.radius + self.span)
+            : root.radius + self.span * root.value / root.steps;
+        Rectangle {
+            x: root.radius;
+            y: (parent.height - self.height) / 2;
+            width: track.span;
+            height: 4px;
+            border-radius: 2px;
+            background: #ffffff24;
+        }
+        fill := Rectangle {
+            x: root.radius;
+            y: (parent.height - self.height) / 2;
+            width: track.at - root.radius;
+            animate width { duration: touch.pressed ? 0ms : 150ms; easing: ease-out; }
+            height: 4px;
+            border-radius: 2px;
+            background: Theme.accent;
+        }
+        for label[i] in root.labels: Rectangle {
+            x: root.radius + track.span * i / root.steps - 2px;
+            y: (parent.height - self.height) / 2;
+            width: 4px;
+            height: 4px;
+            border-radius: 2px;
+            background: root.radius + track.span * i / root.steps <= track.at + 0.5px ? #ffffffb0 : #ffffff50;
+        }
+        Rectangle {
+            x: track.at - root.radius;
+            animate x { duration: touch.pressed ? 0ms : 150ms; easing: ease-out; }
+            y: (parent.height - self.height) / 2;
+            width: 2 * root.radius;
+            height: 2 * root.radius;
+            border-radius: root.radius;
+            background: #ffffff;
+            drop-shadow-blur: 6px;
+            drop-shadow-color: #00000060;
+        }
+        touch := TouchArea {
+            mouse-cursor: Scroll.active ? default : pointer;
+            pointer-event(event) => {
+                if event.button == PointerEventButton.left {
+                    if event.kind == PointerEventKind.down {
+                        root.dragged = root.stop-at(self.mouse-x, self.width);
+                    } else if event.kind == PointerEventKind.up {
+                        if root.dragged != root.value {
+                            root.picked(root.dragged);
+                        }
+                    }
+                }
+            }
+            moved => {
+                if self.pressed {
+                    root.dragged = root.stop-at(self.mouse-x, self.width);
+                }
+            }
+        }
+    }
+    Text {
+        width: 80px;
+        text: root.labels[root.shown];
+        color: Theme.text;
+        font-size: 14px;
+        font-weight: 600;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+    }
+}
+
+// The top line of a Now playing card: its title, and a button at the right.
+export component CardHeader inherits Rectangle {
+    in property <string> title;
+    in property <string> action;
+    callback acted;
+    height: 42px;
+    Heading {
+        x: 2 * Edge.row;
+        y: Edge.row;
+        // The button's words end as far in as the title starts.
+        width: parent.width - 3 * Edge.row;
+        height: 28px;
+        title: root.title;
+        small: true;
+        if root.action != "": PillButton {
+            small: true;
+            quiet: true;
+            text: root.action;
+            clicked => { root.acted(); }
+        }
+    }
+}
+
+// A side panel's title, at its top left, no wider than `most`. A link
+// when it carries a browse id.
+export component PanelTitle inherits LinkText {
+    in property <length> most: 100000px;
+    width: min(self.preferred-width, root.most);
+    height: 32px;
+    rest-color: Theme.text;
+    font-size: 16px;
+    font-weight: 700;
+    // A longer one fades out at its end.
+    property <float> fade-from: 1 - 32px / max(33px, self.width);
+    overflow: clip;
+    color: self.preferred-width > root.most + 0.5px
+        ? @linear-gradient(90deg, root.rest-color 0%, root.rest-color root.fade-from * 100%, root.rest-color.transparentize(1) 100%)
+        : root.rest-color;
+}
+
+// The round tick at a row's end or start: an empty ring until it is on, then
+// the same tick as `SaveMark`'s. As wide as the ring itself, so that it is
+// the ring which meets a row's edge.
+export component Tick inherits Rectangle {
+    in property <bool> on;
+    width: IconSize.nav * 0.8125;
+    height: self.width;
+    Icon {
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        width: IconSize.nav;
+        height: IconSize.nav;
+        text: root.on ? Icons.check-circle : Icons.circle;
+        fill: root.on;
+        role: IconRole.nav;
+        tone: root.on ? IconTone.on : IconTone.idle;
+    }
+}
+
+// A song in the queue panel. Click plays it, a right click opens its menu,
+// and a press that moves more than a few pixels drags it to a new place.
+// While one row is dragged it rides on the pointer, and the rows it passes
+// slide aside to open the gap it will drop into.
+// Four corners: pointing out to go fullscreen, in to come back. Drawn, as
+// the icon font has no such glyph.
+export component FullGlyph inherits Rectangle {
+    in property <bool> exit;
+    width: 18px;
+    height: 18px;
+    if !root.exit: Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 18;
+        viewbox-height: 18;
+        commands: "M 1 6 L 1 1 L 6 1 M 12 1 L 17 1 L 17 6 M 17 12 L 17 17 L 12 17 M 6 17 L 1 17 L 1 12";
+        stroke: #ffffff;
+        stroke-width: 2px;
+    }
+    if root.exit: Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 18;
+        viewbox-height: 18;
+        commands: "M 6 1 L 6 6 L 1 6 M 12 1 L 12 6 L 17 6 M 17 12 L 12 12 L 12 17 M 1 12 L 6 12 L 6 17";
+        stroke: #ffffff;
+        stroke-width: 2px;
+    }
+}
+
+// A button over a music video: the fullscreen one in a corner and the
+// lyrics one on the controls share this box, its glyph their own.
+export component VideoButton inherits Rectangle {
+    in property <string> tip;
+    out property <bool> has-hover: video-touch.has-hover;
+    callback clicked;
+    width: 40px;
+    height: 40px;
+    border-radius: self.height / 4;
+    // A see-through grey: lighter than a dark picture, as the chips are on
+    // a page, and still there on a white one.
+    background: video-touch.has-hover || Opener.lights(root.absolute-position.x, root.absolute-position.y) ? #747474b3 : #5c5c5c99;
+    border-width: 1px;
+    border-color: #ffffff1a;
+    animate background { duration: Fade.hover; }
+    @children
+    TipSource {
+        tip: root.tip;
+        hovered: video-touch.has-hover;
+        pressed: video-touch.pressed;
+    }
+    video-touch := TouchArea {
+        mouse-cursor: Scroll.active ? default : pointer;
+        clicked => {
+            Opener.note(root.absolute-position.x, root.absolute-position.y, root.width, root.height);
+            root.clicked();
+        }
+    }
+}
+
+// The fullscreen button in a corner of a music video.
+export component FullButton inherits VideoButton {
+    in property <bool> exit;
+    tip: root.exit ? "Exit full screen" : "Full screen";
+    FullGlyph {
+        exit: root.exit;
+    }
+}
+
+// A key drawn as a small outlined cap, for the hints atop the search list.
+// arrow 1 draws an up arrow, 2 a down arrow, 0 shows the label.
+export component KeyCap inherits Rectangle {
+    in property <string> label;
+    in property <int> arrow;
+    width: arrow != 0 ? 18px : name.preferred-width + 10px;
+    height: 18px;
+    border-radius: 4px;
+    border-width: 1px;
+    border-color: #ffffff40;
+    name := Text {
+        text: root.arrow != 0 ? "" : root.label;
+        color: Theme.dim;
+        font-size: 10px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    if root.arrow != 0: Icon {
+        text: root.arrow == 1 ? Icons.arrow-up : Icons.arrow-down;
+        tone: IconTone.idle;
+        role: IconRole.mark;
+    }
+}
+
+// A round button with three dots that opens a menu at itself.
+export component MoreButton inherits Rectangle {
+    callback clicked();
+    // Just the dots, dim until the mouse is on them.
+    in property <bool> bare;
+    in property <IconTone> rest: IconTone.idle;
+    in property <IconRole> role: root.bare ? IconRole.nav : IconRole.control;
+    in property <string> tip: "More options";
+    property <bool> hot: (touch.has-hover && !Scroll.active) || Opener.lights(root.absolute-position.x, root.absolute-position.y);
+    width: bare ? max(40px, IconSize.of(root.role) + 13px) : 36px;
+    height: self.width;
+    border-radius: self.height / 4;
+    background: bare ? transparent : root.hot ? #ffffff24 : #ffffff14;
+    animate background { duration: Fade.hover; }
+    Icon {
+        text: Icons.dots;
+        fill: true;
+        role: root.role;
+        tone: !root.bare || root.hot ? IconTone.strong : root.rest;
+    }
+    TipSource {
+        tip: root.tip;
+        hovered: (touch.has-hover && !Scroll.active);
+        pressed: touch.pressed;
+    }
+    touch := TouchArea {
+        mouse-cursor: Scroll.active ? default : pointer;
+        clicked => {
+            Opener.note(root.absolute-position.x, root.absolute-position.y, root.width, root.height);
+            root.clicked();
+        }
+    }
+}
+
+// Every mouse press in the window, counted by Rust (src/wheel.rs): what
+// closes when clicked off hears of presses that never reach it.
+export global Presses {
+    in-out property <int> count;
+    // The number of the last press, already as it goes down: `count` only
+    // gets there once the press has done what it does.
+    in-out property <int> begun;
+}
+
+// The gap at a column's edge, dragged to resize the column: a thin line
+// shows on hover and while dragging. `dragged` gives how far the mouse has
+// moved since the press, in the window, so it holds as the edge moves.
+export component EdgeHandle inherits Rectangle {
+    in-out property <bool> resizing;
+    in-out property <length> start;
+    callback start-drag;
+    callback dragged(length);
+    callback done;
+    property <length> from;
+    // Only along the straight part of the edges, not past their round corners.
+    Rectangle {
+        x: (parent.width - 2px) / 2;
+        y: Theme.radius;
+        width: 2px;
+        height: parent.height - Theme.radius * 2;
+        border-radius: 1px;
+        background: touch.pressed || touch.has-hover ? Theme.dim : transparent;
+        animate background { duration: Fade.hover; }
+    }
+    touch := TouchArea {
+        mouse-cursor: col-resize;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                root.from = self.absolute-position.x + self.mouse-x;
+                root.start-drag();
+                root.resizing = true;
+            }
+        }
+        moved => {
+            if self.pressed {
+                root.dragged(self.absolute-position.x + self.mouse-x - root.from);
+            }
+        }
+        changed pressed => {
+            if !self.pressed && root.resizing {
+                root.resizing = false;
+                root.done();
+            }
+        }
+    }
+}

@@ -1,0 +1,1020 @@
+// A list page: its header, its columns and their titles, and its tools.
+
+import { IconRole, IconSize, IconTone, Icons } from "icons.slint";
+import { PageHeader, ServiceBadge } from "data.slint";
+import { ArtGlyph, Edge, Fade, Icon, ListColumns, Opener, Scroll, SongColumns, Theme } from "look.slint";
+import { Bone, Coming, DriftClock, IconBeside, Spinner, Words } from "loading.slint";
+import { LinkText } from "words.slint";
+import { Field, MoreButton, PillButton, Presses, SaveMark, TipSource } from "controls.slint";
+import { Art, CoverLine, PlayDisc } from "art.slint";
+import { MixedMark } from "rows.slint";
+import { ArtistLinks, LinkRow } from "artist.slint";
+import { Countdown, Hero, HeroBanner, Melt } from "backdrop.slint";
+import { HeroIcon, HeroProgress } from "player.slint";
+
+// "# Title  Album" above a track list. The offsets match SongRow's columns.
+// One column title in a track list. A click sorts the list by it.
+export component ColumnTitle inherits Rectangle {
+    in property <string> text;
+    // An icon in place of the words, such as the length column's clock.
+    in property <string> icon;
+    in property <string> tip;
+    in property <bool> centred;
+    // Against the column's right edge, as a length is.
+    in property <bool> right;
+    // 0 not sorted by this column, 1 rising, 2 falling.
+    in property <int> order;
+    // Off for a column nothing sorts by, and for all while Edit order is
+    // open: a click does nothing, so it isn't lit under the mouse.
+    in property <bool> sorts: true;
+    callback clicked;
+    property <bool> lit: root.order > 0 || (root.sorts && touch.has-hover && !Scroll.active);
+    HorizontalLayout {
+        alignment: root.centred ? center : root.right ? end : start;
+        spacing: 4px;
+        if root.order > 0 && root.right: IconBeside {
+            text: root.order == 1 ? Icons.arrow-up : Icons.arrow-down;
+            label-size: 14px;
+            tone: IconTone.on;
+            role: IconRole.mark;
+        }
+        if root.icon != "": Icon {
+            text: root.icon;
+            tone: root.lit ? IconTone.strong : IconTone.off;
+            role: IconRole.small;
+        }
+        if root.icon == "": Text {
+            text: root.text;
+            color: root.lit ? Theme.text : Theme.faint;
+            animate color { duration: Fade.hover; }
+            font-size: 14px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+        if root.order > 0 && !root.right: IconBeside {
+            text: root.order == 1 ? Icons.arrow-up : Icons.arrow-down;
+            label-size: 14px;
+            tone: IconTone.on;
+            role: IconRole.mark;
+        }
+    }
+    if root.tip != "": TipSource {
+        tip: root.tip;
+        hovered: touch.has-hover && !Scroll.active;
+        pressed: touch.pressed;
+    }
+    touch := TouchArea {
+        mouse-cursor: Scroll.active || !root.sorts ? default : pointer;
+        clicked => {
+            if root.sorts {
+                root.clicked();
+            }
+        }
+    }
+}
+
+// A divider between two column titles, shown while the header is hovered.
+export component ColumnRule inherits Rectangle {
+    y: (32px - self.height) / 2;
+    width: 1px;
+    height: 16px;
+    background: #ffffff2e;
+}
+
+export component TrackColumns inherits Rectangle {
+    in property <bool> show-art;
+    // A chart: the number column is wider, as in SongRow.
+    in property <bool> wide-number;
+    property <length> num-w: root.wide-number ? 46px : 28px;
+    // The same the rows under it have.
+    in property <SongColumns> columns;
+    property <length> plays-w: root.columns.plays ? ListColumns.plays + 12px : 0px;
+    // The Compact view: the artist in a column of its own, as SongRow has.
+    in property <bool> dense;
+    property <length> added-w: root.columns.added-by ? ListColumns.added-by + 12px : 0px;
+    property <length> votes-w: root.columns.votes ? ListColumns.votes + 12px : 0px;
+    // Edit order: the rows' "was 4" and handle, with their gaps, at the
+    // right, and where the other columns end before them.
+    in property <bool> editing;
+    property <length> right: root.width - (root.editing ? 12px + 56px + 12px + 22px : root.columns.actions ? 12px + ListColumns.actions : 0px);
+    // Where the BPM and key columns start: before the collaborative ones
+    // and the album, or before the length.
+    property <length> key-x: root.right - 14px - 40px - 12px - (root.columns.album ? root.width * ListColumns.album + 12px : 0px) - root.plays-w - root.votes-w - root.added-w - ListColumns.key;
+    // The artist's column ends before the tempo, or where the key would, or
+    // on its way between them.
+    property <length> artist-end: root.key-x + ListColumns.key - ListColumns.tempo-room(root.columns.tempo);
+    // The column the list is sorted by: 0 #, 1 title, 2 album, 5 length,
+    // 6 artist (the title column's second click pair, or its own column).
+    in property <int> sort-column;
+    in property <bool> sort-descending;
+    callback sort(int);
+    property <length> artist-x: root.artist-end - ListColumns.artist * root.width;
+    property <length> bpm-x: root.key-x - 12px - ListColumns.tempo;
+    property <length> votes-x: root.key-x + ListColumns.key + 12px;
+    // padding, length and the gap between them.
+    property <length> album-x: root.right - 14px - 40px - 12px - root.added-w - root.width * ListColumns.album;
+    property <length> added-x: root.right - 14px - 40px - 12px - ListColumns.added-by;
+    property <length> plays-x: root.album-x - root.plays-w + (root.columns.album ? 0px : root.width * ListColumns.album + 12px);
+    property <length> length-x: root.right - 14px - 40px;
+    pure function order(column: int) -> int {
+        return root.sort-column == column ? (root.sort-descending ? 2 : 1) : 0;
+    }
+    height: 32px;
+    // While the mouse is over the titles, a divider in the gap before each
+    // column after the title.
+    property <bool> hot: area.has-hover && !Scroll.active;
+    if root.hot && root.dense: ColumnRule { x: root.artist-x - 6px; }
+    if root.hot && root.columns.tempo >= 1: ColumnRule { x: root.bpm-x - 6px; }
+    if root.hot && root.columns.tempo >= 1: ColumnRule { x: root.key-x - 6px; }
+    if root.hot && root.columns.votes: ColumnRule { x: root.votes-x - 6px; }
+    if root.hot && root.columns.plays: ColumnRule { x: root.plays-x - 6px; }
+    if root.hot && root.columns.album: ColumnRule { x: root.album-x - 6px; }
+    if root.hot && root.columns.added-by: ColumnRule { x: root.added-x - 6px; }
+    if root.hot: ColumnRule { x: root.length-x - 6px; }
+    // Holds the titles, so it keeps the mouse while they have it.
+    area := TouchArea {
+        ColumnTitle {
+            x: 8px;
+            width: root.num-w;
+            height: parent.height;
+            text: "#";
+            centred: true;
+            sorts: !root.editing;
+            // The list's own order is the usual one, so it is not marked.
+            order: root.sort-column == 0 && root.sort-descending ? 2 : 0;
+            clicked => { root.sort(0); }
+        }
+        ColumnTitle {
+            x: root.show-art ? 8px + root.num-w + 12px + 40px + 12px : 8px + root.num-w + 12px;
+            width: 160px;
+            height: parent.height;
+            text: root.sort-column == 6 && !root.dense ? "Artist" : "Title";
+            sorts: !root.editing;
+            order: root.dense ? root.order(1) : max(root.order(1), root.order(6));
+            clicked => { root.sort(1); }
+        }
+        if root.dense: ColumnTitle {
+            x: root.artist-x;
+            width: 160px;
+            height: parent.height;
+            text: "Artist";
+            sorts: !root.editing;
+            order: root.order(6);
+            clicked => { root.sort(6); }
+        }
+        // Shown only while the list mixes.
+        if root.columns.tempo > 0: ColumnTitle {
+            opacity: root.columns.tempo * root.columns.tempo;
+            x: root.bpm-x;
+            width: ListColumns.tempo;
+            height: parent.height;
+            text: "BPM";
+            sorts: false;
+        }
+        if root.columns.tempo > 0: ColumnTitle {
+            opacity: root.columns.tempo * root.columns.tempo;
+            x: root.key-x;
+            width: ListColumns.key;
+            height: parent.height;
+            text: "Key";
+            sorts: false;
+        }
+        if root.columns.votes: ColumnTitle {
+            x: root.votes-x;
+            width: ListColumns.votes;
+            height: parent.height;
+            text: "Votes";
+            centred: true;
+            sorts: false;
+        }
+        if root.columns.plays: ColumnTitle {
+            x: root.plays-x;
+            width: ListColumns.plays;
+            height: parent.height;
+            text: "Plays";
+            sorts: false;
+        }
+        if root.columns.album: ColumnTitle {
+            x: root.album-x;
+            width: 160px;
+            height: parent.height;
+            text: "Album";
+            sorts: !root.editing;
+            order: root.order(2);
+            clicked => { root.sort(2); }
+        }
+        if root.columns.added-by: ColumnTitle {
+            x: root.added-x;
+            width: ListColumns.added-by;
+            height: parent.height;
+            text: "Added by";
+            sorts: false;
+        }
+        // The length, as Spotify marks it: a clock over the column.
+        ColumnTitle {
+            x: root.length-x;
+            width: 40px;
+            height: parent.height;
+            icon: Icons.clock;
+            tip: "Duration";
+            right: true;
+            sorts: !root.editing;
+            order: root.order(5);
+            clicked => { root.sort(5); }
+        }
+    }
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.line;
+    }
+}
+
+// The search in a list page: the glass at the right of its actions, which
+// opens leftwards into a field and leaves out the songs that don't match.
+// Esc closes it, and so does a click off it while it is empty; with words
+// in it, a click off only lets go of the keys.
+export component PageFind inherits Rectangle {
+    in property <string> placeholder;
+    in property <length> open-width: 220px;
+    in-out property <string> text <=> field.text;
+    callback edited(string);
+    property <bool> opened: field.text != "";
+    // The glass alone: the field's own icon, centred in its left end.
+    property <length> closed-width: Edge.box * 2 + 18px;
+    width: root.opened ? root.open-width : root.closed-width;
+    animate width { duration: 240ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    height: 40px;
+    function close() {
+        field.text = "";
+        root.edited("");
+        field.blur();
+        root.opened = false;
+    }
+    // Emptied from outside, as a page opened over this one does.
+    property <bool> empty: field.text == "";
+    changed empty => {
+        root.opened = !self.empty || field.focused;
+    }
+    property <int> presses: Presses.count;
+    changed presses => {
+        if root.opened && !area.has-hover {
+            if field.text == "" {
+                root.close();
+            } else {
+                field.blur();
+            }
+        }
+    }
+    // Under the field, only to know whether a press was on it.
+    area := TouchArea {
+        FocusScope {
+            focus-on-click: false;
+            key-pressed(event) => {
+                if event.text == Key.Escape {
+                    root.close();
+                    return accept;
+                }
+                reject
+            }
+            // As wide as the box as it opens, so its edge and corners
+            // stay whole.
+            field := Field {
+                x: 0;
+                width: root.width;
+                icon: Icons.search;
+                placeholder: root.placeholder;
+                clearable: true;
+                bare: true;
+                rest: root.opened ? IconTone.soft : glass.tone;
+                edited(text) => { root.edited(text); }
+                changed focused => {
+                    if !self.focused && self.text == "" {
+                        root.opened = false;
+                    }
+                }
+            }
+        }
+    }
+    // Closed, a button as the ones beside it, whose icon the field draws.
+    glass := HeroIcon {
+        visible: !root.opened;
+        role: IconRole.small;
+        tip: root.placeholder;
+        clicked => {
+            root.opened = true;
+            field.take-focus();
+        }
+    }
+}
+
+// The sort's name and the view's icon, at the right of a list page's
+// actions. A click opens the menu of sorts and views under it.
+export component SortButton inherits Rectangle {
+    in property <bool> bones;
+    in property <string> text;
+    // The Compact view, one line per song, rather than the List.
+    in property <bool> dense;
+    // Narrow, the icon alone.
+    in property <bool> label-shown: true;
+    // The order picked is still being worked out.
+    in property <bool> busy;
+    callback clicked();
+    property <bool> hot: (touch.has-hover && !Scroll.active) || Opener.lights(root.absolute-position.x, root.absolute-position.y);
+    width: row.preferred-width;
+    height: 40px;
+    border-radius: self.height / 4;
+    row := HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 10px;
+        if root.label-shown: Words {
+            bones: root.bones;
+            text: root.text;
+            tone: root.hot ? Theme.text : Theme.soft;
+            font-size: 14px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+        icon-room := Coming {
+            bones: root.bones;
+            width: IconSize.of(IconRole.control);
+            corner: 5px;
+            IconBeside {
+                opacity: icon-room.shown;
+                text: root.busy ? "" : root.dense ? Icons.list : Icons.view-list;
+                label-size: 14px;
+                role: IconRole.control;
+                tone: root.hot ? IconTone.strong : IconTone.soft;
+                if root.busy: Spinner {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                }
+            }
+        }
+    }
+    TipSource {
+        tip: "Sort and view";
+        hovered: root.hot;
+        pressed: touch.pressed;
+    }
+    touch := TouchArea {
+        mouse-cursor: Scroll.active ? default : pointer;
+        clicked => {
+            Opener.note(root.absolute-position.x, root.absolute-position.y, root.width, root.height);
+            root.clicked();
+        }
+    }
+}
+
+// A list page's search and sort, at the right of its header's actions. The
+// page draws them over the list rather than in the header, so that they stop
+// in the bar at the top as the header scrolls away under it: one set, whose
+// search keeps its words and the keys wherever the page is.
+export component ListTools inherits Rectangle {
+    in property <bool> shown;
+    in property <bool> bones;
+    in property <bool> album;
+    in property <bool> compact;
+    // The list's sort, by name, and whether it shows in the Compact view.
+    in property <string> sort-name;
+    // The sort picked is still being worked out.
+    in property <bool> sorting;
+    in property <bool> dense;
+    // What the search in the page has typed.
+    in-out property <string> find;
+    callback find-edited(string);
+    callback sort-menu();
+    width: root.shown ? row.preferred-width : 0px;
+    height: 40px;
+    row := HorizontalLayout {
+        spacing: 8px;
+        if root.shown: find-room := Coming {
+            bones: root.bones;
+            width: page-find.width;
+            // As the actions' at the header's other end.
+            across: 36px;
+            page-find := PageFind {
+                opacity: find-room.shown;
+                placeholder: root.album ? "Search in album" : "Search in playlist";
+                open-width: root.compact ? 180px : 220px;
+                text <=> root.find;
+                edited(text) => { root.find-edited(text); }
+            }
+        }
+        if root.shown: SortButton {
+            bones: root.bones;
+            text: root.sort-name;
+            busy: root.sorting;
+            dense: root.dense;
+            label-shown: !root.compact;
+            clicked => { root.sort-menu(); }
+        }
+    }
+    // Nothing to search or sort yet.
+    if root.bones: TouchArea { }
+}
+
+// The room of a page's action, a HeroIcon.
+export component HeroIconRoom inherits Coming {
+    width: Hero.icon;
+    height: self.width;
+    // As tall as a PillButton beside it.
+    across: 36px;
+}
+
+// The top of an artist, album or playlist page. It is the first row of the
+// list, so it scrolls away with it. Everything inside is placed by hand in
+// bands of fixed height (see Hero), so the row never feeds back into the
+// layout.
+export component DetailHeader inherits Rectangle {
+    in property <PageHeader> data;
+    in property <color> tint: #2b2440;
+    in property <bool> compact;
+    // Pulled down past the page's top: the page draws the banner behind the
+    // list, where it stays while the list moves, so it leaves its own.
+    in property <bool> lifted;
+    // An album's moving cover or an artist's moving picture, faded in over
+    // the still art once it plays.
+    in property <image> motion;
+    in property <bool> motion-on;
+    // The room the page's `ListTools` take at the right of the actions.
+    in property <length> tools-room;
+    callback play();
+    callback shuffle();
+    callback mix();
+    callback download();
+    callback follow();
+    callback like();
+    callback byline-clicked();
+    // A collaborative playlist's members were clicked.
+    callback members-clicked();
+    callback open-link(string);
+    // A right click or the dots button.
+    callback menu();
+    callback add-songs();
+    callback edit-details();
+    property <length> top: Hero.top(root.data, root.compact);
+    property <length> art-size: Hero.art(root.compact);
+    property <length> disc: Hero.disc;
+    property <bool> banner: root.data.banner;
+    property <bool> side-art: !root.banner && root.data.kind != 7;
+    property <length> text-x: root.side-art ? Edge.page * 2 + root.art-size : Edge.page;
+
+    // The title as large as fits on one line: the largest of its steps
+    // that does, else the smallest, cut short. Measured once, at the
+    // largest, as it narrows in step with its size.
+    property <bool> side-countdown: root.data.countdown-day != "" && !root.compact;
+    property <length> words-w: root.width - root.text-x - Edge.page - (root.side-countdown ? 340px : 0px);
+    title-measure := Text {
+        visible: false;
+        text: root.data.title;
+        font-size: 96px;
+        font-weight: 800;
+        letter-spacing: -0.035 * 96px;
+    }
+    property <float> title-fits: (root.words-w - 4px) / max(1px, title-measure.preferred-width);
+    property <length> title-size: root.compact
+        ? (root.title-fits >= 0.5 ? 48px : root.title-fits >= 0.375 ? 36px : 28px)
+        : (root.title-fits >= 1 ? 96px : root.title-fits >= 0.75 ? 72px : root.title-fits >= 0.5 ? 48px : 32px);
+
+    // The buttons after Play, left to right, each shown only while the
+    // band has room for it and for the dots at the end, before the search
+    // and sort. The rest go into the dots menu, which Rust fills, so `fit`
+    // tells it how many still show: shuffle, mix, follow, save, download.
+    property <length> room: root.width - Edge.page * 2 - (root.tools-room > 0 ? root.tools-room + 16px : 0px);
+    property <length> step: 48px + 8px;
+    property <length> play-w: root.data.can-play ? root.disc + 16px : 0px;
+    property <length> w1: root.data.can-shuffle ? root.step : 0px;
+    property <length> w2: root.data.can-mix && !root.data.mix-locked ? root.step : 0px;
+    property <length> w3: root.data.can-follow ? 126px : 0px;
+    property <length> w4: root.data.can-like ? root.step : 0px;
+    property <length> w5: root.data.download.step != 0 ? root.step : 0px;
+    property <length> used: root.play-w + 48px;
+    property <bool> show1: root.used + root.w1 <= root.room;
+    property <bool> show2: root.show1 && root.used + root.w1 + root.w2 <= root.room;
+    property <bool> show3: root.show2 && root.used + root.w1 + root.w2 + root.w3 <= root.room;
+    property <bool> show4: root.show3 && root.used + root.w1 + root.w2 + root.w3 + root.w4 <= root.room;
+    property <bool> show5: root.show4 && root.used + root.w1 + root.w2 + root.w3 + root.w4 + root.w5 <= root.room;
+    out property <int> fit: !root.show1 ? 0 : !root.show2 ? 1 : !root.show3 ? 2 : !root.show4 ? 3 : !root.show5 ? 4 : 5;
+    border-radius: 0px;
+
+    TouchArea {
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                root.menu();
+            }
+        }
+    }
+
+    // The art and words on the page's colour, then the band under them
+    // fading on out into the list. A banner melts into the plain page instead.
+    if !root.banner: Rectangle {
+        y: 0;
+        height: root.top;
+        background: @linear-gradient(180deg, root.tint.with-alpha(0.78) 0%, root.tint.with-alpha(0.40) 100%);
+    }
+    if !root.banner: Rectangle {
+        y: root.top;
+        height: root.height - root.top;
+        // On from where the top ends, so they meet without a seam.
+        background: @linear-gradient(180deg, root.tint.with-alpha(0.40) 0%, root.tint.with-alpha(0) 100%);
+    }
+
+    // The banner fades in over its Bone.
+    property <float> come: root.data.has-art ? 1 : 0;
+    animate come { duration: 220ms; easing: ease-out; }
+    if root.banner && root.come < 1 && !root.data.art-missing: Rectangle {
+        y: 0;
+        height: root.top;
+        Bone { corner: 0; }
+        Melt { }
+    }
+    if root.banner && root.data.has-art && !root.lifted: HeroBanner {
+        y: 0;
+        opacity: root.come;
+        height: root.top;
+        source: root.data.art;
+        motion: root.motion;
+        motion-on: root.motion-on;
+        links-up: root.links-up;
+    }
+
+    // The square or round art, with a soft shadow under it, which comes with
+    // the art: its Bone is see-through, and the shadow would smudge it.
+    if root.side-art: Rectangle {
+        property <float> solid: root.data.has-art || root.data.icon-tile || root.data.art-missing || root.data.dj ? 1 : 0;
+        animate solid { duration: root.data.bones ? 0ms : Fade.arrive; easing: ease-out; }
+        x: Edge.page;
+        y: Edge.page;
+        width: root.art-size;
+        height: root.art-size;
+        border-radius: Theme.art-corner(self.height, root.data.round);
+        background: #000000.with-alpha(0.25 * self.solid);
+        drop-shadow-blur: 24px;
+        drop-shadow-color: #000000.with-alpha(0.44 * self.solid);
+        drop-shadow-offset-y: 8px;
+        if !root.data.icon-tile: Art {
+            width: 100%;
+            height: 100%;
+            source: root.data.art;
+            has: root.data.has-art;
+            round: root.data.round;
+        }
+        if !root.data.icon-tile && !root.data.round: Rectangle {
+            border-radius: Theme.cover-corner(self.height);
+            clip: true;
+            opacity: root.motion-on ? 1 : 0;
+            animate opacity { duration: 450ms; }
+            Image {
+                width: 100%;
+                height: 100%;
+                source: root.motion;
+                image-fit: cover;
+            }
+            CoverLine { border-radius: parent.border-radius; }
+        }
+        // Mix mode: a light on the art's top edge. It drifts in from the
+        // left brightening as mix mode turns on, and back out fading as it
+        // turns off; between, it holds still. Sized from the art, so it
+        // stays within its edges at every size.
+        if root.data.has-art && !root.data.round: Rectangle {
+            property <float> glow: root.data.mixing ? 1 : 0;
+            animate glow { duration: 900ms; easing: ease-out; }
+            x: root.art-size * (0.72 - 0.12 * (1 - self.glow)) - self.width / 2;
+            y: -self.height / 2;
+            width: root.art-size * 0.5;
+            height: self.width;
+            opacity: self.glow;
+            visible: self.glow > 0;
+            transform-scale-y: 0.16;
+            background: @radial-gradient(circle, #ffffffd8 0%, #ffffff70 14%, #ffffff18 32%, transparent 50%);
+            // The bright core.
+            Rectangle {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: parent.width * 0.28;
+                height: self.width;
+                transform-scale-x: 3.4;
+                background: @radial-gradient(circle, #ffffff 0%, #ffffffb0 30%, transparent 50%);
+            }
+        }
+        // A Tonearm mix's strips, each drifting up and down without
+        // ever pausing, all the same way at the same pace, each 1.6 s
+        // behind the one before, 7 s each way, started part way through.
+        if root.data.dj && root.data.dj-strips.length >= 3: Rectangle {
+            border-radius: Theme.cover-corner(self.height);
+            clip: true;
+            background: root.data.dj-deep;
+            clock := DriftClock { running: root.data.dj-moving; }
+            property <float> secs: root.data.dj-moving ? clock.secs : 0;
+            property <length> gap: self.width * 6 / 640;
+            property <length> strip-w: (self.width - 2 * self.gap) / 3;
+            for strip[n] in root.data.dj-strips: Rectangle {
+                visible: n < 3;
+                x: n * (parent.strip-w + parent.gap);
+                width: parent.strip-w;
+                height: parent.height;
+                clip: true;
+                // -1 at the top of its swing to 1 at the bottom, eased in
+                // and out at each end.
+                property <float> swing: root.data.dj-moving ? -cos((parent.secs + 3.2 - 1.6 * n) * 180deg / 7) : 0;
+                Image {
+                    width: 100%;
+                    height: parent.height * 1.15;
+                    y: (parent.height - self.height) / 2 + parent.swing * 0.07 * parent.height;
+                    source: strip;
+                    image-fit: cover;
+                    // Moved only, the renderer puts it on whole pixels, so a
+                    // slow drift steps a pixel at a time; turned the least
+                    // bit, it's drawn where it is, between them.
+                    transform-rotation: 0.01deg;
+                }
+            }
+            Text {
+                x: parent.width - self.width - parent.width * 0.06;
+                y: parent.width * 0.05;
+                text: root.data.dj-number;
+                color: #ffffff;
+                font-size: root.data.dj-number == "Radio" ? parent.width * 0.16 : parent.width * 0.27;
+                font-weight: 800;
+                letter-spacing: -2px;
+            }
+        }
+        if root.data.icon-tile: Rectangle {
+            border-radius: Theme.cover-corner(self.height);
+            background: @linear-gradient(135deg, #ff4f6d 0%, #8a3ffc 100%);
+            ArtGlyph {
+                text: Icons.download;
+                tone: IconTone.art;
+                box: parent.width;
+            }
+        }
+    }
+
+    // A release not out yet on a wide page: its countdown at the header's
+    // right, level with the foot of the words.
+    if root.side-countdown: Countdown {
+        // Its own size: out of a layout, it would fill the header.
+        width: self.preferred-width;
+        height: self.preferred-height;
+        x: root.width - self.width - Edge.page;
+        y: root.top - self.height - Edge.page;
+        day: root.data.countdown-day;
+        values: root.data.countdown;
+    }
+
+    // The words, their foot level with the art's.
+    Rectangle {
+        x: root.text-x;
+        y: root.side-art ? Edge.page : 0px;
+        width: root.words-w;
+        height: root.top - Edge.page - self.y;
+        VerticalLayout {
+            alignment: end;
+            spacing: 8px;
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                if root.data.service > 0: ServiceBadge {
+                    size: 18px;
+                    y: (parent.height - self.height) / 2;
+                    service: root.data.service;
+                }
+                // A Tonearm mix's line: the Tonearm bars, then the
+                // scene in small spaced capitals.
+                if root.data.dj: Image {
+                    width: 15px;
+                    height: 14px;
+                    y: (parent.height - self.height) / 2;
+                    source: @image-url("tonearm-wave.svg");
+                    colorize: #ffffff;
+                }
+                Words {
+                    bones: root.data.bones;
+                    text: root.data.label;
+                    tone: Theme.soft;
+                    font-size: root.data.dj ? 12px : 14px;
+                    letter-spacing: root.data.dj ? 1.6px : 0px;
+                    font-weight: 700;
+                    overflow: elide;
+                    vertical-alignment: center;
+                }
+            }
+            // A line of Figtree is 1.2 of its size, its capitals in the
+            // middle: kept to 1.1 here, so the words under it sit close.
+            Words {
+                bones: root.data.bones;
+                height: root.title-size * 1.1 + 4px;
+                text: root.data.title;
+                tone: #ffffff;
+                font-size: root.title-size;
+                font-weight: 800;
+                letter-spacing: -0.035 * root.title-size;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            if root.data.description != "": Words {
+                text: root.data.description;
+                tone: Theme.soft;
+                font-size: 14px;
+                overflow: elide;
+            }
+            // Who it is by or for, then what it holds, on one line.
+            HorizontalLayout {
+                alignment: start;
+                height: 26px;
+                spacing: 6px;
+                // A Blend or Taste match: who it is for, overlapping.
+                if !root.data.collaborative && root.data.listeners.length > 0: Rectangle {
+                    property <int> shown: min(root.data.listeners.length, 5);
+                    width: (self.shown - 1) * 16px + 24px + 2px;
+                    // Each a circle with a thin dark ring round it, the
+                    // picture inside the ring rather than under it, which
+                    // cut off its edge.
+                    for face[i] in root.data.listeners: Rectangle {
+                        visible: i < 5;
+                        x: i * 16px;
+                        y: (parent.height - self.height) / 2;
+                        width: 24px;
+                        height: 24px;
+                        border-radius: 12px;
+                        background: #00000060;
+                        Rectangle {
+                            width: parent.width - 4px; // centred
+                            height: self.width; // centred
+                            border-radius: self.width / 2; // round: a face, not a button
+                            background: #404047;
+                            clip: true;
+                            Image {
+                                width: 100%;
+                                height: 100%;
+                                source: face;
+                                image-fit: cover;
+                            }
+                            CoverLine { border-radius: parent.border-radius; }
+                        }
+                    }
+                }
+                // A collaborative playlist's members, overlapping, then the
+                // dots YouTube Music draws after them. A click opens
+                // Collaborate.
+                if root.data.collaborative: Rectangle {
+                    property <int> shown: min(root.data.members.length, 5);
+                    width: self.shown * 18px + 26px + 2px;
+                    for face[i] in root.data.members: Rectangle {
+                        visible: i < 5;
+                        x: i * 18px;
+                        width: 26px;
+                        height: 26px; // centred
+                        border-radius: 13px;
+                        border-width: 2px;
+                        border-color: #00000060;
+                        clip: true;
+                        Image {
+                            width: 100%;
+                            height: 100%;
+                            source: face;
+                            image-fit: cover;
+                        }
+                    }
+                    Rectangle {
+                        x: parent.shown * 18px;
+                        width: 26px;
+                        height: 26px; // centred
+                        border-radius: 13px; // round: the members, as pictures
+                        border-width: 2px;
+                        border-color: #00000060;
+                        // Solid, as it overlaps the last member.
+                        background: members-touch.has-hover ? #55555c : #404047;
+                        animate background { duration: Fade.hover; }
+                        Icon {
+                            text: Icons.dots;
+                            // Only the fill weight has the dots.
+                            fill: true;
+                            role: IconRole.small;
+                            tone: IconTone.strong;
+                        }
+                    }
+                    members-touch := TouchArea {
+                        mouse-cursor: Scroll.active ? default : pointer;
+                        clicked => { root.members-clicked(); }
+                    }
+                }
+                if root.data.byline != "": LinkText {
+                    text: root.data.byline;
+                    browse: root.data.byline-browsable ? "byline" : "";
+                    rest-color: #ffffff;
+                    font-size: 14px;
+                    font-weight: 700;
+                    open => { root.byline-clicked(); }
+                    menu => { root.menu(); }
+                }
+                if root.data.meta != "": Words {
+                    bones: root.data.bones;
+                    text: root.data.byline != "" ? "\u{2022} " + root.data.meta : root.data.meta;
+                    tone: Theme.soft;
+                    font-size: 14px;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                }
+            }
+            // Counting down to a release not out yet, as Apple Music's
+            // pre-release pages do: here on a narrow page, and at the
+            // header's right otherwise (above).
+            if root.data.countdown-day != "" && root.compact: HorizontalLayout {
+                alignment: start;
+                padding-top: 8px;
+                Countdown {
+                    day: root.data.countdown-day;
+                    values: root.data.countdown;
+                }
+            }
+        }
+    }
+
+    // An artist's links, at the right of the line about their audience, or
+    // where the page is too narrow for both, in the header's top corner.
+    // Which goes by the longest that line gets, so they don't move once its
+    // own words are known.
+    meta-measure := Text {
+        visible: false;
+        text: root.data.meta;
+        font-size: 14px;
+    }
+    longest-meta := Text {
+        visible: false;
+        text: "88.8M subscribers • 88.8M monthly audience";
+        font-size: 14px;
+    }
+    property <bool> has-links: root.data.links-coming || root.data.links.length > 0;
+    out property <bool> links-up: root.has-links
+        && max(longest-meta.preferred-width, meta-measure.preferred-width) + 24px + LinkRow.most * LinkRow.step > root.words-w;
+    // The room between the logos and the picture's foot (or its top): they
+    // keep the same beside the scroll bar, which would crowd them if they
+    // stood on the page's edge.
+    property <length> links-clear: Edge.page + 13px - LinkRow.ink / 2;
+    if root.has-links: ArtistLinks {
+        coming: root.data.links-coming;
+        most: root.words-w;
+        x: root.width - self.width - root.links-clear - Edge.thumb-room;
+        // Centred on that line, 26px high at the foot of the words.
+        y: root.links-up ? Edge.page + 13px - self.height / 2 : root.top - Edge.page - 13px - self.height / 2;
+        links: root.data.links;
+        open(url) => { root.open-link(url); }
+    }
+
+    // The band: the big round play button, then the page's actions as
+    // icons alone, and at the right end the list's search and sort.
+    HorizontalLayout {
+        x: Edge.page;
+        y: root.top + Edge.page - (self.height - root.disc) / 2;
+        width: root.room;
+        height: Hero.actions;
+        spacing: 8px;
+        alignment: start;
+        if root.data.can-play: VerticalLayout {
+            alignment: center;
+            padding-right: 8px;
+            disc-room := Coming {
+                bones: root.data.bones;
+                width: root.disc;
+                height: root.disc;
+                corner: root.disc / 2;
+                PlayDisc {
+                    opacity: disc-room.shown;
+                    size: root.disc;
+                    mixed: root.data.mixing;
+                    tip: self.face == 3 ? "Pause" : "Play";
+                    clicked => { root.play(); }
+                }
+            }
+        }
+        if root.data.can-shuffle && root.show1: VerticalLayout {
+            alignment: center;
+            shuffle-room := HeroIconRoom {
+                bones: root.data.bones;
+                HeroIcon {
+                    opacity: shuffle-room.shown;
+                    icon: Icons.shuffle;
+                    tip: "Shuffle play";
+                    clicked => { root.shuffle(); }
+                }
+            }
+        }
+        // A Tonearm mix always mixes: no button to turn it off.
+        if root.data.can-mix && !root.data.mix-locked && root.show2: VerticalLayout {
+            alignment: center;
+            mix-room := HeroIconRoom {
+                bones: root.data.bones;
+                mix-button := HeroIcon {
+                    opacity: mix-room.shown;
+                    on: root.data.mixing;
+                    dot: true;
+                    tip: root.data.mixing ? "Turn off mix" : "Mix";
+                    MixedMark {
+                        width: IconSize.page; // centred
+                        height: IconSize.page; // centred
+                        role: IconRole.page;
+                        sliders: true;
+                        tone: mix-button.tone;
+                    }
+                    clicked => { root.mix(); }
+                }
+            }
+        }
+        if root.data.can-follow && root.show3: VerticalLayout {
+            alignment: center;
+            padding-left: 8px;
+            padding-right: 8px;
+            follow-room := Coming {
+                bones: root.data.bones;
+                tall: self.height;
+                HorizontalLayout {
+                    PillButton {
+                        opacity: follow-room.shown;
+                        text: root.data.followed ? "Following" : "Follow";
+                        clicked => { root.follow(); }
+                    }
+                }
+            }
+        }
+        if root.data.can-like && root.show4: VerticalLayout {
+            alignment: center;
+            // Saved straight to the library: a page has no playlists to
+            // pick.
+            save-room := HeroIconRoom {
+                bones: root.data.bones;
+                save-icon := HeroIcon {
+                    opacity: save-room.shown;
+                    on: root.data.liked;
+                    tip: root.data.liked ? "Remove from library" : "Save to library";
+                    SaveMark {
+                        saved: root.data.liked;
+                        role: IconRole.page;
+                        tone: save-icon.tone;
+                    }
+                    clicked => { root.like(); }
+                }
+            }
+        }
+        // Saves every song on the page. It grows into the room the row has
+        // left, so it never puts another button out.
+        if root.data.download.step != 0 && root.show5: VerticalLayout {
+            alignment: center;
+            HeroProgress {
+                glyph: Icons.download;
+                busy: root.data.download.step == 2;
+                done: root.data.download.step == 3;
+                progress: root.data.download.far;
+                label: root.data.download.label;
+                short: root.data.download.short;
+                percent: root.data.download.percent;
+                room: root.room - root.used - root.w1 - root.w2 - root.w3 - root.w4 - root.w5;
+                tip: root.data.download.words;
+                clicked => { root.download(); }
+            }
+        }
+        // The page menu offers playing and the artist. Its dots are drawn
+        // at the nav size, as the page size makes them heavy, in a box as
+        // wide as the icons' beside it.
+        if root.data.bones || root.data.has-menu || root.fit < 5: Rectangle {
+            width: 48px;
+            more-room := HeroIconRoom {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                bones: root.data.bones;
+            }
+            MoreButton {
+                opacity: more-room.shown;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                bare: true;
+                rest: IconTone.soft;
+                role: IconRole.nav;
+                clicked => { root.menu(); }
+            }
+        }
+    }
+    // The user's own playlist: ways to add to it and change it.
+    if root.data.own: HorizontalLayout {
+        x: Edge.page;
+        y: root.top + Hero.band;
+        height: 32px;
+        spacing: 8px;
+        alignment: start;
+        PillButton {
+            small: true;
+            glyph: Icons.plus;
+            text: "Add songs";
+            clicked => { root.add-songs(); }
+        }
+        PillButton {
+            small: true;
+            glyph: Icons.edit;
+            text: "Edit details";
+            clicked => { root.edit-details(); }
+        }
+    }
+}

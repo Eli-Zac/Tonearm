@@ -337,7 +337,7 @@ tasks.named("preBuild") { dependsOn(checkWords) }
 // steps of the Windows build's Theme.cover-corner, or the build stops.
 val checkCoverCorners = tasks.register("checkCoverCorners") {
     val phone = file("src/main/java/app/tonearm/Theme.kt")
-    val windows = file("../../ui/app.slint")
+    val windows = file("../../ui/look.slint")
     inputs.files(phone, windows)
     doLast {
         fun steps(source: File, from: String, to: String): List<Int> {
@@ -350,7 +350,7 @@ val checkCoverCorners = tasks.register("checkCoverCorners") {
         val here = steps(phone, "fun artShape(", "else ->")
         val there = steps(windows, "function cover-corner(", "self.radius")
         if (here != there) {
-            throw GradleException("A cover's corners differ (size, corner, ...): $here in Theme.kt, $there in app.slint")
+            throw GradleException("A cover's corners differ (size, corner, ...): $here in Theme.kt, $there in look.slint")
         }
     }
 }

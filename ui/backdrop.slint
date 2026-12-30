@@ -1,0 +1,530 @@
+// The colours and pictures behind a page, and lyrics on their way.
+
+import { IconSize } from "icons.slint";
+import { PageHeader } from "data.slint";
+import { Edge, Fade, Theme } from "look.slint";
+
+// Counting down to a release not out yet, as Apple Music's pre-release
+// pages do: the day in small capitals over four tiles, whose digits each
+// keep a fixed width so nothing shifts as they tick.
+export component Countdown inherits Rectangle {
+    in property <string> day;
+    in property <[string]> values;
+    border-radius: Theme.radius;
+    background: #ffffff12;
+    VerticalLayout {
+        padding-left: 18px;
+        padding-right: 18px;
+        padding-top: 12px;
+        padding-bottom: 12px;
+        spacing: 6px;
+        Text {
+            text: root.day;
+            color: Theme.soft;
+            font-size: 11px;
+            font-weight: 600;
+            letter-spacing: 1.2px;
+        }
+        HorizontalLayout {
+            spacing: 4px;
+            for value[i] in root.values: HorizontalLayout {
+                spacing: 4px;
+                if i > 0: Text {
+                    text: ":";
+                    color: #ffffff59;
+                    font-size: 28px;
+                    font-weight: 700;
+                    vertical-alignment: top;
+                }
+                VerticalLayout {
+                    width: 58px;
+                    Text {
+                        text: value;
+                        color: #ffffff;
+                        font-size: 30px;
+                        font-weight: 800;
+                        horizontal-alignment: center;
+                    }
+                    Text {
+                        text: i == 0 ? "DAYS" : i == 1 ? "HRS" : i == 2 ? "MIN" : "SEC";
+                        color: Theme.soft;
+                        font-size: 10px;
+                        font-weight: 600;
+                        letter-spacing: 1px;
+                        horizontal-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+}
+
+// A detail page's header, in three bands from the top: the art and words
+// (`top`), the play disc and the page's actions on the header's colour
+// fading out (`band`), and on the user's own playlist its chips (`chips`).
+// Everything in them starts on Edge.page, as the list under them does.
+export global Hero {
+    // The window's height, which an artist's banner takes its share of.
+    in-out property <length> window: 1000px;
+    public pure function art(compact: bool) -> length { return compact ? 152px : 232px; }
+    // The play button, the same in the header and in the bar the page scrolls into.
+    out property <length> disc: 44px;
+    // A page's action beside it, and the row they are all centred in: as tall
+    // as the taller, as a layout puts what is too tall for it at its top.
+    out property <length> icon: max(40px, IconSize.page + 13px);
+    out property <length> actions: max(self.disc, self.icon);
+    // That bar, with the play button and the title (`BarHeader`).
+    out property <length> bar: 64px;
+    // A release not out yet has a countdown card, which on a narrow page
+    // stands under the words (on a wide one, at the header's right).
+    public pure function top(data: PageHeader, compact: bool) -> length {
+        return data.banner ? max(compact ? 280px : 340px, root.window * 0.4)
+            // No art: the label, the title at its largest and the meta line.
+            : data.kind == 7 ? (compact ? 152px : 224px)
+            : art(compact) + Edge.page * 2 + (data.countdown-day != "" && compact ? 106px : 0px);
+    }
+    out property <length> band: disc + Edge.page * 2;
+    // Add songs and Edit details, and the room under them.
+    public pure function chips(data: PageHeader) -> length { return data.own ? 48px : 0px; }
+    public pure function height(data: PageHeader, compact: bool) -> length {
+        // A slim header is the bar itself, there from the start.
+        return data.slim ? bar : top(data, compact) + band + chips(data);
+    }
+}
+
+// An artist's banner filling its box. What doesn't fit is cut more from the
+// foot than the top, where heads are.
+export component BannerArt inherits Rectangle {
+    in property <image> source;
+    property <float> shape: max(1, root.source.width) / max(1, root.source.height);
+    clip: true;
+    Image {
+        width: max(root.width, root.height * root.shape);
+        height: self.width / root.shape;
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) * 0.15;
+        source: root.source;
+        image-fit: fill;
+    }
+}
+
+// Fades what is under it into the page, from near its top to nothing at its
+// foot, eased at both ends: a straight fade shows a line where it stops. The
+// Android build's `meltInto` has the same curve.
+export component Melt inherits Rectangle {
+    background: @linear-gradient(180deg,
+        Theme.island.with-alpha(0) 15%, Theme.island.with-alpha(0.043) 25.6%, Theme.island.with-alpha(0.156) 36.3%,
+        Theme.island.with-alpha(0.316) 46.9%, Theme.island.with-alpha(0.5) 57.5%, Theme.island.with-alpha(0.684) 68.1%,
+        Theme.island.with-alpha(0.844) 78.8%, Theme.island.with-alpha(0.957) 89.4%, Theme.island 100%);
+}
+
+// The whole picture an artist's page opens on: the banner, their moving
+// picture faded in over it once it plays, melting into the page so the name
+// on it reads, and darkened at the top where the artist's links stand there.
+export component HeroBanner inherits Rectangle {
+    in property <image> source;
+    in property <image> motion;
+    in property <bool> motion-on;
+    in property <bool> links-up;
+    BannerArt { source: root.source; }
+    BannerArt {
+        opacity: root.motion-on ? 1 : 0;
+        animate opacity { duration: 450ms; }
+        source: root.motion;
+    }
+    Melt { }
+    Rectangle {
+        y: 0;
+        height: 96px;
+        opacity: root.links-up ? 1 : 0;
+        animate opacity { duration: Fade.arrive; easing: ease-out; }
+        background: @linear-gradient(180deg, #000000a0 0%, #00000000 100%);
+    }
+}
+
+// A shape wholly out of focus. Slint cannot blur, but a shadow is blurred:
+// this draws its shadow alone, as far out of focus as `drop-shadow-blur`.
+export component Haze inherits Rectangle {
+    border-radius: self.height / 2;
+}
+
+// How lyrics come in once found: line by line from the top, each out of the
+// blurred line standing in for it (`LyricsGhost`). `now` is the milliseconds
+// since they were found, `line` how many lines down.
+export global LyricsIn {
+    out property <float> whole: 2000;
+    // By now they have been scrolled to their place, and the blurred lines
+    // are theirs.
+    out property <float> settled: 120;
+    // How long after the line above each starts, down to the 22nd: past the
+    // foot of all but the tallest windows.
+    property <float> step: 45;
+    // How far a move is, begun at `from`, that eases off and to rest.
+    pure function part(now: float, from: float, over: float) -> float {
+        return clamp((now - from) / over, 0, 1) * clamp((now - from) / over, 0, 1) * (3 - 2 * clamp((now - from) / over, 0, 1));
+    }
+    // How far in the line is: out of its blurred line halfway through that
+    // one's glide, or the first as the words before it go. The blurred line
+    // goes by as much.
+    public pure function come(now: float, line: float) -> float {
+        return self.part(now, 180 + 200 * clamp(line, 0, 1) + self.step * clamp(line, 0, 22), 600);
+    }
+    // How far the blurred line has taken its lyric's place and width.
+    public pure function met(now: float, line: float) -> float {
+        return self.part(now, self.settled + self.step * clamp(line, 0, 22), 520);
+    }
+    // A slow swell, 0 to 1 and back.
+    public pure function wave(period: duration, after: duration) -> float {
+        return 0.5 - 0.5 * cos(mod(animation-tick() + after, period) / period * 360deg);
+    }
+}
+
+// A blurred line standing in for one of the lyrics. `top` is where that sits
+// under the first line. Given a lyric, it starts from the blurred line
+// nearest it, and glides to its place and width as it turns into it.
+export component LyricsGhost inherits Rectangle {
+    in property <float> now;
+    in property <length> top;
+    in property <length> font-size;
+    // A line's height, and the gap to the next.
+    in property <length> line;
+    in property <length> gap;
+    in property <int> lines;
+    // How far the line above is: one near enough comes out of the same
+    // blurred line, and this one fades in as the two part.
+    in property <length> above: root.line + root.gap;
+    in property <string> text;
+    in property <length> text-size: root.font-size;
+    in property <int> text-weight: 700;
+    in property <TextHorizontalAlignment> align;
+    // How many lines down it is as it goes.
+    in property <float> leaves: root.top / (root.line + root.gap);
+    // Which of the blurred lines a lyric has taken over, by `number`.
+    in-out property <[bool]> taken;
+    // Which it is, from 1 under the first, and how far from there its lyric
+    // sits: as it was at the start, whatever scrolls after.
+    property <int> number;
+    property <length> off;
+    property <bool> parts;
+    init => {
+        root.number = round(root.top / (root.line + root.gap));
+        root.off = root.number * (root.line + root.gap) - root.top;
+        root.parts = round((root.top - root.above) / (root.line + root.gap)) == root.number;
+        if root.text != "" && root.number > 0 {
+            root.taken[root.number] = true;
+        }
+    }
+    property <[{sum: float, words: [float]}]> shapes: [
+        { sum: 128, words: [14, 48, 66] },
+        { sum: 154, words: [58, 24, 42, 30] },
+        { sum: 138, words: [34, 20, 58, 26] },
+        { sum: 140, words: [62, 30, 48] },
+        { sum: 118, words: [26, 54, 38] },
+    ];
+    property <{sum: float, words: [float]}> shape: root.shapes[mod(max(0, root.number - 1), 5)];
+    property <length> space: 0.35 * root.font-size;
+    property <length> own: root.shape.sum * min(root.width / 190, root.font-size * 0.08) + (root.shape.words.length - 1) * root.space;
+    measure := Text {
+        text: root.text;
+        font-family: "Figtree";
+        font-size: root.text-size;
+        font-weight: root.text-weight;
+        visible: false;
+    }
+    property <float> met: root.text == "" ? 0 : LyricsIn.met(root.now, root.number);
+    property <length> wide: root.own + (min(measure.preferred-width, root.width) - root.own) * root.met;
+    property <float> scale: root.wide / max(1px, root.own);
+    height: root.line;
+    if root.number > 0 && root.number <= root.lines: HorizontalLayout {
+        x: (root.width - root.wide) * root.met * (root.align == TextHorizontalAlignment.right ? 1 : root.align == TextHorizontalAlignment.center ? 0.5 : 0);
+        y: (root.height - self.height) / 2 + root.off * (1 - root.met);
+        width: root.wide;
+        height: 0.7 * root.text-size;
+        spacing: root.space * root.scale;
+        // Fainter each line down, to the last.
+        opacity: (0.42 - min(0.07, 0.28 / max(1, root.lines - 1)) * (root.number - 1)) * (0.6 + 0.4 * LyricsIn.wave(4s, root.number * 350ms))
+            * (1 - LyricsIn.come(root.now, root.leaves)) * (root.parts ? root.met : 1);
+        for word in root.shape.words: Haze {
+            width: word / root.shape.sum * (root.own - (root.shape.words.length - 1) * root.space) * root.scale;
+            drop-shadow-color: #ffffff;
+            drop-shadow-blur: (0.275 + 0.125 * min(5, root.number)) * root.font-size;
+        }
+    }
+}
+
+// Stands in for lyrics being looked for: "Finding lyrics" where the first
+// line goes, light passing over it, on a faint glow in the cover's colour,
+// and blurred lines where the next ones go. Once `now` moves (`LyricsIn`)
+// they make way for the lyrics, which take the blurred lines over, or for
+// the word that there are none.
+export component LyricsFinding inherits Rectangle {
+    in property <float> now;
+    in property <bool> found;
+    in property <length> font-size;
+    in property <length> line;
+    in property <length> gap;
+    in property <int> lines;
+    in property <color> glow;
+    // The blurred lines lyrics have taken over. The rest fade where they are.
+    in property <[bool]> taken;
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        opacity: 0.35 * (1 - clamp(root.now / 700, 0, 1));
+        for blob[i] in [
+            { x: 1.2, y: -0.55, width: 5.5, height: 2.6, tint: root.glow },
+            { x: 4, y: 0.6, width: 5, height: 2.2, tint: root.glow.mix(#ffffff, 0.8) },
+        ]: Rectangle {
+            property <float> pulse: LyricsIn.wave(5s, i * 2.5s);
+            x: blob.x * root.font-size;
+            y: blob.y * root.font-size;
+            width: blob.width * root.font-size;
+            height: blob.height * root.font-size;
+            opacity: 0.5 + 0.35 * self.pulse;
+            transform-scale: 0.92 + 0.18 * self.pulse;
+            Haze {
+                drop-shadow-color: blob.tint;
+                drop-shadow-blur: 2 * root.font-size;
+            }
+        }
+    }
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        for i in root.lines: LyricsGhost {
+            visible: !(root.found && root.now >= LyricsIn.settled && root.taken[i + 1]);
+            x: 0;
+            y: self.top;
+            width: 100%;
+            now: root.now;
+            // With no lyrics to make way for, they all go together.
+            leaves: root.found ? i + 1 : 0;
+            top: (i + 1) * (root.line + root.gap);
+            font-size: root.font-size;
+            line: root.line;
+            gap: root.gap;
+            lines: root.lines;
+        }
+    }
+    label := Text {
+        // Where the light is along the words, and how bright it leaves them.
+        property <float> light: mod(animation-tick(), 2200ms) / 2200ms * 1.8 - 0.4;
+        pure function shade(at: float) -> color {
+            return #ffffff.with-alpha(0.62 + 0.38 * max(0, 1 - abs(at - self.light) / 0.34));
+        }
+        property <float> from: clamp(self.light - 0.34, 0, 1);
+        property <float> peak: clamp(self.light, 0, 1);
+        property <float> to: clamp(self.light + 0.34, 0, 1);
+        x: 0;
+        y: 0;
+        width: self.preferred-width;
+        height: root.line;
+        opacity: 1 - clamp(root.now / 220, 0, 1);
+        text: "Finding lyrics";
+        color: @linear-gradient(100deg, self.shade(self.from) self.from * 100%, self.shade(self.peak) self.peak * 100%, self.shade(self.to) self.to * 100%);
+        font-size: root.font-size;
+        font-weight: 700;
+        vertical-alignment: center;
+    }
+}
+
+// The cover's colours, worked to a soft wash that the app keeps flowing
+// (`track-backdrop`, 64 px frames from tonearm_core::backdrop, stretched
+// smoothly), under a shade so white words read on it: the phone's Now
+// playing background. Behind the side panel and the player bar.
+// Every Wash shows its own part of one wash the size of the window
+// (`canvas-width` by `canvas-height`), so the panel, the player bar and
+// the fade under the cover all flow into each other. Nothing shows until
+// a cover has one, so the colour under it stays.
+// The Mesh background style (Settings > Appearance > Background style),
+// as Rust works it out each frame (`tonearm_core::backdrop::mesh_look`):
+// a ground colour and four soft round patches over it, drawn here as
+// gradients at the window's full size. A picture of it stretched over the
+// window showed its pixels as lines and its dark shades as steps; these
+// are drawn smooth, with the renderer's own fine grain.
+export struct MeshPatch {
+    colour: color,
+    // The middle, 0 to 1 across and down the window.
+    x: float,
+    y: float,
+}
+
+// For measuring how fast the window draws (`TONEARM_FRAMES`, src/frames.rs):
+// while on, the window redraws without stop and counts each frame.
+export global Frames {
+    in-out property <bool> on;
+    callback frame();
+}
+
+export global Mesh {
+    in-out property <bool> on;
+    in-out property <color> ground;
+    in-out property <[MeshPatch]> patches;
+}
+
+// The mesh across a `canvas-width` by `canvas-height` window, `amount`
+// strong. The patches' fade, from strong in the middle to nothing at the
+// rim, follows the curve the core uses (`mesh_falloff`): at 70.7% of a
+// square's gradient, its corners being 100%, is the circle's edge.
+export component MeshLayer inherits Rectangle {
+    in property <length> canvas-width;
+    in property <length> canvas-height;
+    in property <float> amount: 1;
+    property <length> reach: max(root.canvas-width, root.canvas-height) * 0.62;
+    background: Mesh.ground.with-alpha(root.amount);
+    for patch in Mesh.patches: Rectangle {
+        x: patch.x * root.canvas-width - root.reach;
+        y: patch.y * root.canvas-height - root.reach;
+        width: root.reach * 2;
+        height: root.reach * 2;
+        background: @radial-gradient(circle,
+            patch.colour.with-alpha(0.850 * root.amount) 0%,
+            patch.colour.with-alpha(0.843 * root.amount) 7.07%,
+            patch.colour.with-alpha(0.801 * root.amount) 14.14%,
+            patch.colour.with-alpha(0.711 * root.amount) 21.21%,
+            patch.colour.with-alpha(0.580 * root.amount) 28.28%,
+            patch.colour.with-alpha(0.425 * root.amount) 35.36%,
+            patch.colour.with-alpha(0.270 * root.amount) 42.43%,
+            patch.colour.with-alpha(0.139 * root.amount) 49.50%,
+            patch.colour.with-alpha(0.049 * root.amount) 56.57%,
+            patch.colour.with-alpha(0.007 * root.amount) 63.64%,
+            patch.colour.with-alpha(0) 70.71%,
+            transparent 100%);
+    }
+}
+
+export component Wash inherits Rectangle {
+    in property <image> source;
+    in property <length> canvas-width;
+    in property <length> canvas-height;
+    // Off in Performance mode's Best performance.
+    in property <bool> on: true;
+    // How much it covers what is under it, for WashFade. Set on the image
+    // and the shade themselves: an opacity on a parent of them didn't
+    // carry through to the image.
+    in property <float> amount: 1;
+    // Nothing drawn at no strength: a fade's strips cost as much clear.
+    visible: root.on && root.source.width > 0 && root.amount > 0;
+    clip: true;
+    if !Mesh.on: Image {
+        x: -root.absolute-position.x;
+        y: -root.absolute-position.y;
+        width: root.canvas-width;
+        height: root.canvas-height;
+        source: root.source;
+        image-fit: cover;
+        image-rendering: smooth;
+        opacity: root.amount;
+    }
+    if Mesh.on: MeshLayer {
+        x: -root.absolute-position.x;
+        y: -root.absolute-position.y;
+        width: root.canvas-width;
+        height: root.canvas-height;
+        canvas-width: root.canvas-width;
+        canvas-height: root.canvas-height;
+        amount: root.amount;
+    }
+    // The shade, across the window too: for the mesh only. The picture has
+    // it baked in (`blur::shade`), as a second layer clipped at a rounded
+    // corner let the picture show there as a bright rim.
+    if Mesh.on: Rectangle {
+        x: -root.absolute-position.x;
+        y: -root.absolute-position.y;
+        width: root.canvas-width;
+        height: root.canvas-height;
+        background: @linear-gradient(180deg, #00000038 0%, #00000070 100%);
+        opacity: root.amount;
+    }
+}
+
+// The bottom of Now playing's cover going into the wash, as Slint has no
+// alpha mask: thin strips of the same wash laid end to end, each a little
+// more opaque than the one above, so every pixel has one layer at its own
+// strength. 4 px apart the steps don't show; a few wide strips did, and
+// strips that overlapped drew seams.
+// Flowing's fades over a cover, made in Rust (`cover_fade.rs`) as one
+// picture each of just the wash behind them, solid at the foot and clear
+// at the top, so they keep up with the wash frame by frame. Strips of the
+// wash each copied the whole of it to the graphics card, so they could only
+// take every fourth frame, and lagged behind the wash beside them.
+export global CoverFade {
+    in property <image> a;
+    in property <image> b;
+    in property <image> c;
+    // Where fade `slot` (0 to 2) sits on the window, how big, how much of its
+    // top is solid (`WashFade.solid`), and how strongly it shows.
+    callback place(int, length, length, length, length, length, float);
+}
+
+export component WashFade inherits Rectangle {
+    in property <image> source;
+    in property <length> canvas-width;
+    in property <length> canvas-height;
+    // How much of the fade shows, for one that comes in gradually. Set
+    // here, not as an opacity on this, for the reason Wash's amount says.
+    in property <float> strength: 1;
+    // How much of its top is solid, for one that clears towards its foot, as
+    // under a heading. 0 for one that is clear at the top and solid at the foot.
+    in property <length> solid: 0px;
+    // Which of `CoverFade`'s pictures is this one's.
+    in property <int> slot: 0;
+    // The height the strips are counted for. A fade that grows and shrinks
+    // as Now playing opens keeps its count and stretches its strips:
+    // counted afresh, strips came and went every frame, and each new one
+    // copied the wash to the graphics card, which made Flowing stutter.
+    in property <length> rest-height: self.height;
+    property <int> count: max(1, ceil(self.rest-height / 4px));
+    // Where this is on the screen, for the strips' edges below.
+    property <length> top: self.absolute-position.y;
+    property <length> left: self.absolute-position.x;
+    // Flowing's picture: the fade comes from Rust, told where it is.
+    property <bool> picture: !Mesh.on;
+    // Off, it stays here but tells Rust it shows nothing, so the fade is not
+    // redrawn each wash frame for a place that is gone.
+    in property <bool> shown: true;
+    function report() {
+        if root.picture {
+            CoverFade.place(root.slot, root.left, root.top, root.width, root.height, root.solid, root.shown ? root.strength : 0);
+        }
+    }
+    init => { self.report(); }
+    changed shown => { self.report(); }
+    changed top => { self.report(); }
+    changed left => { self.report(); }
+    changed width => { self.report(); }
+    changed height => { self.report(); }
+    changed strength => { self.report(); }
+    changed picture => { self.report(); }
+    if root.shown && root.picture && root.strength > 0: Image {
+        width: 100%;
+        height: 100%;
+        source: root.slot == 0 ? CoverFade.a : root.slot == 1 ? CoverFade.b : CoverFade.c;
+        image-fit: fill;
+    }
+    // Mesh draws itself: strips of it, as before.
+    if root.shown && !root.picture: Rectangle {
+        width: 100%;
+        height: 100%;
+    for i in root.count: Wash {
+        // Edges on whole pixels of the screen, so neighbours neither overlap
+        // nor gap. Whole pixels of this alone were not enough: scrolled, it
+        // sits part way through a pixel, every edge was smoothed across
+        // two, and the strips showed as light and dark lines.
+        y: round((root.top + i * root.height / root.count) / 1phx) * 1phx - root.top;
+        height: round((root.top + (i + 1) * root.height / root.count) / 1phx) * 1phx - root.top - self.y;
+        // Eased at both ends, as `cover_fade.rs` draws it.
+        property <float> along: root.solid > 0px
+            ? 1 - clamp(((i + 0.5) * root.height / root.count - root.solid) / max(1px, root.height - root.solid), 0, 1)
+            : (i + 1) / root.count;
+        amount: root.strength * self.along * self.along * (3 - 2 * self.along);
+        source: root.source;
+        canvas-width: root.canvas-width;
+        canvas-height: root.canvas-height;
+    }
+    }
+}

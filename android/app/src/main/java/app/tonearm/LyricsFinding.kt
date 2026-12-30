@@ -57,7 +57,7 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import uniffi.tonearm_android.Lyrics
 
-// The desktop's `LyricsIn`, `LyricsGhost` and `LyricsFinding` (ui/app.slint):
+// The desktop's `LyricsIn`, `LyricsGhost` and `LyricsFinding` (ui/backdrop.slint):
 // keep the two the same.
 
 /** How long all the lyrics take to come in, in milliseconds. */

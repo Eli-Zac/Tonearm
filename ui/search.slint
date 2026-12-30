@@ -1,0 +1,375 @@
+// The search box with its suggestions, and the top result.
+
+import { IconRole, IconTone, Icons } from "icons.slint";
+import { ItemData, SuggestData } from "data.slint";
+import { CoverRows, Fade, Icon, Scroll, Theme } from "look.slint";
+import { Blank, Now, PlayFace, Words } from "loading.slint";
+import { SongName } from "words.slint";
+import { Field, KeyCap, TipSource } from "controls.slint";
+import { Art } from "art.slint";
+import { SongSource } from "dragging.slint";
+import { ArtRow, ItemLine } from "rows.slint";
+
+// One row in the search list: a completed search or an item.
+export component SuggestRow inherits Rectangle {
+    in property <SuggestData> data;
+    in property <bool> highlighted;
+    // Its place in the list.
+    in property <int> index;
+    callback clicked;
+    callback open(string);
+    // Right clicked, at this place in the window.
+    callback menu();
+    height: data.kind != 1 ? 48px : CoverRows.height;
+    border-radius: Theme.radius;
+    background: highlighted || (touch.has-hover && !Scroll.active) ? #ffffff14 : transparent;
+    animate background { duration: Fade.hover; }
+    SongSource {
+        source: 5;
+        song-id: root.index;
+        song: root.data.kind == 1 && root.data.item.song;
+        touch := TouchArea {
+            mouse-cursor: Scroll.active ? default : pointer;
+            clicked => { root.clicked(); }
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                    root.menu();
+                }
+            }
+        }
+        HorizontalLayout {
+            padding-left: 8px;
+            padding-right: 14px;
+            spacing: 12px;
+            if root.data.kind != 1: Icon {
+                width: 20px;
+                text: root.data.kind == 2 ? Icons.recent : Icons.search;
+                tone: IconTone.idle;
+                role: IconRole.control;
+            }
+            if root.data.kind != 1: HorizontalLayout {
+                alignment: start;
+                horizontal-stretch: 1;
+                Words {
+                    text: root.data.head;
+                    bones: root.data.item.bones;
+                    font-size: 16px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                Text {
+                    text: root.data.tail;
+                    color: #ffffffcc;
+                    font-size: 16px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+            }
+        }
+        // An item: the shared row, over the touch area so its links stay
+        // clickable. The row lights itself, so this one draws no fill.
+        if root.data.kind == 1: ArtRow {
+            y: 0;
+            width: 100%;
+            item: root.data.item;
+            background: transparent;
+            name-live: touch.has-hover && !Scroll.active && root.data.item.song;
+            end: 14px;
+            open(b) => { root.open(b); }
+            menu => { root.menu(); }
+        }
+    }
+}
+
+// The search field with its list of suggestions underneath. It sits at
+// window level, above everything, so the list can cover the page.
+export component SearchBox inherits Rectangle {
+    in property <[SuggestData]> rows;
+    in property <bool> loading;
+    in-out property <string> text;
+    // True while the list may show. It shows once something is typed.
+    in-out property <bool> open;
+    // The row picked with the arrow keys, or -1.
+    in-out property <int> highlight: -1;
+    // With nothing typed it lists the recent searches, when there are any.
+    out property <bool> showing: open && (text != "" || rows.length > 0);
+    out property <bool> focused: field.focused;
+    callback edited(string);
+    callback search(string);
+    callback picked(int);
+    // An artist or album name in a row was clicked.
+    callback open-link(string);
+    // A row was right clicked: its index, and where in the window.
+    callback menu(int);
+    height: showing ? 54px + list.preferred-height : 48px;
+
+    // Closes the list and lets go of focus. A focused box opens its list
+    // whenever focus comes back to it, for instance when a popup closes.
+    public function close() {
+        root.open = false;
+        root.highlight = -1;
+        field.blur();
+    }
+
+    // Closes the list as a line of its right click menu is picked. The menu
+    // gives focus back to the box as it closes, which would open the list
+    // again, so the box lets go of that focus once, for a moment.
+    property <bool> stay-closed;
+    public function close-from-menu() {
+        root.stay-closed = true;
+        root.close();
+    }
+    Timer {
+        interval: 400ms;
+        running: root.stay-closed;
+        triggered => { root.stay-closed = false; }
+    }
+
+    function pick(index: int) {
+        root.close();
+        root.picked(index);
+    }
+
+    // Puts the cursor in the box, for the search shortcut.
+    public function take-focus() {
+        root.open = true;
+        field.take-focus();
+    }
+
+    keys := FocusScope {
+        y: 0;
+        height: 48px;
+        focus-on-click: false;
+        capture-key-pressed(event) => {
+            if !root.showing {
+                return reject;
+            }
+            if event.text == Key.DownArrow && root.rows.length > 0 {
+                root.highlight = root.highlight + 1 >= root.rows.length ? -1 : root.highlight + 1;
+                return accept;
+            }
+            if event.text == Key.UpArrow && root.rows.length > 0 {
+                root.highlight = root.highlight - 1 < -1 ? root.rows.length - 1 : root.highlight - 1;
+                return accept;
+            }
+            if event.text == Key.Escape {
+                root.close();
+                return accept;
+            }
+            if event.text == Key.Return && root.highlight >= 0 {
+                root.pick(root.highlight);
+                return accept;
+            }
+            reject
+        }
+        field := Field {
+            large: true;
+            clearable: true;
+            icon: Icons.search;
+            placeholder: "Search songs, albums, artists";
+            text <=> root.text;
+            changed focused => {
+                if self.focused && root.stay-closed {
+                    root.stay-closed = false;
+                    self.blur();
+                } else if self.focused {
+                    root.open = true;
+                }
+            }
+            edited(text) => {
+                root.open = true;
+                root.highlight = -1;
+                root.edited(text);
+            }
+            accepted(text) => {
+                root.close();
+                root.search(text);
+            }
+        }
+    }
+
+    if root.showing: Rectangle {
+        y: 54px;
+        height: list.preferred-height;
+        border-radius: Theme.radius;
+        background: Theme.raised;
+        border-width: 1px;
+        border-color: Theme.line;
+        drop-shadow-blur: 24px;
+        drop-shadow-offset-y: 8px;
+        drop-shadow-color: #00000099;
+        // Keeps clicks on the list from reaching the page below.
+        TouchArea { }
+    }
+    list := VerticalLayout {
+        y: 54px;
+        height: self.preferred-height;
+        visible: root.showing;
+        padding: 6px;
+        HorizontalLayout {
+            height: 30px;
+            padding-left: 8px;
+            padding-right: 8px;
+            spacing: 5px;
+            VerticalLayout { alignment: center; KeyCap { arrow: 1; } }
+            VerticalLayout { alignment: center; KeyCap { arrow: 2; } }
+            Text {
+                text: "Navigate";
+                color: Theme.dim;
+                font-size: 12px;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            VerticalLayout { alignment: center; KeyCap { label: "Enter"; } }
+            Text {
+                text: "Search";
+                color: Theme.dim;
+                font-size: 12px;
+                vertical-alignment: center;
+            }
+        }
+        if root.text == "" && root.rows.length > 0: HorizontalLayout {
+            padding-left: 8px;
+            Text {
+                height: 28px;
+                text: "Recent searches";
+                color: Theme.dim;
+                font-size: 12px;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+        }
+        // As the list nearly always comes: as many suggested searches, then
+        // results, as the core's `suggest` shows at most.
+        if root.loading && root.rows.length == 0: VerticalLayout {
+            for i in 5: SuggestRow {
+                data: { kind: 0, head: Blank.item(i).title, item: Blank.item(i) };
+            }
+            for i in 4: SuggestRow {
+                data: { kind: 1, item: Blank.item(i) };
+            }
+        }
+        for row[i] in root.rows: SuggestRow {
+            data: row;
+            index: i;
+            highlighted: i == root.highlight;
+            clicked => { root.pick(i); }
+            open(b) => {
+                root.close();
+                root.open-link(b);
+            }
+            menu => { root.menu(i); }
+        }
+    }
+}
+
+// The first result of a search, as a large card: big art, the name, what
+// it is and by whom, and a play button.
+// The top result, as the phone's: its cover blurred behind it, darkened
+// toward the words, and a play button that shows the bars while it plays.
+export component TopResult inherits Rectangle {
+    in property <ItemData> item;
+    in property <image> backdrop;
+    callback activated;
+    callback play;
+    callback menu();
+    // A link in its line: the artist's or album's page.
+    callback open(string);
+    property <bool> is-now: Now.is-current(item.key);
+    // Smaller on a narrow page, leaving the name its room.
+    property <bool> small: root.width < 420px;
+    property <length> art-h: root.small ? 72px : 112px;
+    property <length> art-w: root.item.wide ? root.art-h * 16 / 9 : root.art-h;
+    border-radius: 16px;
+    clip: true;
+    background: #ffffff0a;
+    Image {
+        width: 100%;
+        height: 100%;
+        source: root.backdrop;
+        image-fit: cover;
+        opacity: 0.55;
+    }
+    Rectangle {
+        background: @linear-gradient(90deg, #00000060 0%, #000000a0 100%);
+    }
+    // Hover lightens the whole card, over the picture.
+    Rectangle {
+        background: (touch.has-hover || play-touch.has-hover || line.hovered) && !Scroll.active ? #ffffff0e : transparent;
+        animate background { duration: Fade.hover; }
+    }
+    SongSource {
+        source: 0;
+        song-id: root.item.id;
+        song: root.item.song;
+        touch := TouchArea {
+            mouse-cursor: Scroll.active ? default : pointer;
+            clicked => { root.activated(); }
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                    root.menu();
+                }
+            }
+        }
+        Art {
+            x: 16px;
+            y: (parent.height - self.height) / 2;
+            width: root.art-w;
+            height: root.art-h;
+            source: root.item.art;
+            has: root.item.has-art;
+            tile: root.item.tile;
+            round: root.item.round;
+        }
+        VerticalLayout {
+            x: 16px + root.art-w + (root.small ? 12px : 20px);
+            width: parent.width - self.x - 84px;
+            alignment: center;
+            spacing: 6px;
+            SongName {
+                live: touch.has-hover && !Scroll.active && root.item.song;
+                text: root.item.title;
+                bones: root.item.bones;
+                tone: root.is-now ? Theme.accent : Theme.text;
+                font-size: root.small ? 20px : 26px;
+                font-weight: 800;
+                overflow: elide;
+            }
+            line := ItemLine {
+                height: 18px;
+                item: root.item;
+                open(b) => { root.open(b); }
+                menu => { root.menu(); }
+            }
+        }
+        // Always there, as the phone's. While this result plays it shows the
+        // bars, and pause once the mouse is on it.
+        Rectangle {
+            x: parent.width - 68px;
+            y: (parent.height - self.height) / 2;
+            width: 48px;
+            height: 48px;
+            border-radius: 24px;
+            opacity: root.item.bones ? 0 : 1;
+            animate opacity { duration: Fade.arrive; easing: ease-out; }
+            background: (play-touch.has-hover && !Scroll.active) ? #ff6b84 : Theme.accent;
+            animate background { duration: Fade.hover; }
+            PlayFace {
+                face: Now.face(root.item.key, root.is-now, play-touch.has-hover && !Scroll.active);
+                tone: IconTone.dark;
+                role: IconRole.control;
+            }
+            TipSource {
+                tip: root.is-now && Now.playing ? "Pause" : "Play";
+                hovered: (play-touch.has-hover && !Scroll.active);
+                pressed: play-touch.pressed;
+            }
+            play-touch := TouchArea {
+                mouse-cursor: Scroll.active ? default : pointer;
+                clicked => { root.play(); }
+            }
+        }
+    }
+}

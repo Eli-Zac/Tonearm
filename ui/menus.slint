@@ -1,0 +1,257 @@
+// Menus, and the frame of anything raised over the window.
+
+import { IconRole, IconTone, Icons } from "icons.slint";
+import { Edge, Fade, Menu, Opener, Scroll, Theme } from "look.slint";
+import { IconBeside } from "loading.slint";
+
+// The frame of anything raised over the window, as every overlay's card
+// and Edit order's bar are: its corners, border and shadow. Clicks on it
+// stay on it.
+export component RaisedCard inherits Rectangle {
+    // A menu's: tighter corners, for its tighter padding.
+    in property <bool> menu;
+    border-radius: root.menu ? Theme.radius : 16px;
+    background: Theme.raised;
+    border-width: 1px;
+    border-color: Theme.line;
+    drop-shadow-blur: root.menu ? 18px : 24px;
+    drop-shadow-color: #00000099;
+    TouchArea { }
+}
+
+// The menu a `ButtonMenu` has open, drawn over the window by AppWindow.
+export global OpenMenu {
+    in-out property <bool> open;
+    // Goes up by one for each menu opened, whose number is then its own.
+    in-out property <int> number;
+    in-out property <int> picks;
+    in-out property <int> picked;
+    // The line under the mouse, -1 for none.
+    in-out property <int> over: -1;
+    in-out property <[string]> options;
+    in-out property <int> chosen;
+    in-out property <int> danger;
+    in-out property <length> width;
+}
+
+// A button's menu: `show` opens it, and
+// `picked` says which line was clicked.
+export component ButtonMenu {
+    in property <[string]> options;
+    // The choice it has now, and a line that takes something away. -1 for none.
+    in property <int> chosen: -1;
+    in property <int> danger: -1;
+    in property <length> menu-width: 200px;
+    callback picked(int);
+    // The mouse came to a line, to show what picking it would do; -1 once it
+    // is on none.
+    callback tried(int);
+    property <int> number: -1;
+    property <int> over: OpenMenu.open && OpenMenu.number == root.number ? OpenMenu.over : -1;
+    changed over => { root.tried(root.over); }
+    property <int> picks: OpenMenu.picks;
+    changed picks => {
+        if OpenMenu.number == root.number {
+            root.picked(OpenMenu.picked);
+        }
+    }
+    public function show(x: length, y: length, width: length, height: length) {
+        Opener.note(x, y, width, height);
+        OpenMenu.number += 1;
+        root.number = OpenMenu.number;
+        OpenMenu.options = root.options;
+        OpenMenu.chosen = root.chosen;
+        OpenMenu.danger = root.danger;
+        OpenMenu.width = root.menu-width;
+        OpenMenu.over = -1;
+        OpenMenu.open = true;
+    }
+}
+
+// A line of a menu: something to do, a choice, or a heading over the lines
+// after it.
+export component MenuRow inherits Rectangle {
+    in property <string> text;
+    // Under it, smaller.
+    in property <string> detail;
+    in property <string> icon;
+    // The choice it has now.
+    in property <bool> chosen;
+    in property <bool> enabled: true;
+    // Takes something away, in PillButton's danger red.
+    in property <bool> danger;
+    in property <bool> heading;
+    // A line over it, parting it from the rows before.
+    in property <bool> parted;
+    // It is so already, as liked: its icon filled, in the accent.
+    in property <bool> on;
+    // It opens a list beside the menu, and that is `open` now.
+    in property <bool> opens;
+    in property <bool> open;
+    out property <bool> over: touch.has-hover && !Scroll.active;
+    callback clicked;
+    property <bool> hot: root.over || root.open;
+    height: root.detail != "" ? Menu.row + 16px : Menu.row;
+    border-radius: 8px;
+    background: root.hot ? Theme.hover : transparent;
+    animate background { duration: Fade.hover; }
+    if root.parted: Rectangle {
+        x: 4px;
+        y: -Menu.gap;
+        width: parent.width - 8px;
+        height: 1px;
+        background: Theme.line;
+    }
+    if root.heading: Text {
+        x: Edge.box;
+        width: parent.width - 2 * Edge.box;
+        text: root.text;
+        color: Theme.dim;
+        font-size: 12px;
+        font-weight: 700;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    if !root.heading: HorizontalLayout {
+        padding-left: Edge.box;
+        padding-right: Edge.box;
+        spacing: 10px;
+        if root.icon != "": IconBeside {
+            width: 18px;
+            label-size: 14px;
+            text: root.icon;
+            // Only the fill weight has the dots.
+            fill: root.on || root.icon == Icons.dots;
+            role: IconRole.small;
+            tone: root.chosen || root.on ? IconTone.on : !root.enabled ? IconTone.off : root.hot ? IconTone.strong : IconTone.idle;
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            spacing: 1px;
+            Text {
+                text: root.text;
+                color: root.chosen ? Theme.accent : !root.enabled ? Theme.faint : root.danger ? #ff8095 : Theme.text;
+                font-size: 14px;
+                font-weight: root.chosen ? 600 : 400;
+                overflow: elide;
+            }
+            if root.detail != "": Text {
+                text: root.detail;
+                color: Theme.dim;
+                font-size: 12px;
+                overflow: elide;
+            }
+        }
+        if root.chosen: IconBeside {
+            width: 18px;
+            label-size: 14px;
+            text: Icons.check;
+            role: IconRole.small;
+            tone: IconTone.on;
+        }
+        if root.opens: IconBeside {
+            width: 18px;
+            label-size: 14px;
+            text: Icons.right;
+            role: IconRole.small;
+            tone: root.hot ? IconTone.strong : IconTone.idle;
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled && !root.heading;
+        mouse-cursor: self.enabled && !Scroll.active ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+// A button showing the picked option that opens a list of the others.
+export component Dropdown inherits Rectangle {
+    in property <[string]> options;
+    // Off, it only says its choice.
+    in property <bool> enabled: true;
+    in-out property <int> selected;
+    callback changed(int);
+    // As `ButtonMenu`'s.
+    callback tried(int);
+    // The pointer is on the button.
+    out property <bool> hovered: (touch.has-hover && !Scroll.active) || Opener.lights(root.absolute-position.x, root.absolute-position.y);
+    // Just the choice and chevron, no button: sized to the row it is laid
+    // over, so a click anywhere on the row opens it.
+    in property <bool> plain;
+    // The menu is at least this wide, for long options, and the button at
+    // most `widest`, past which its label is cut short.
+    in property <length> menu-min: 160px;
+    in property <length> widest: 100000px;
+    // The button is at least this wide.
+    in property <length> least: 140px;
+    // Opaque, for over a picture: the same lift as the see-through grey, on
+    // the surface (`Theme.island`).
+    in property <bool> solid;
+    // Room for the tick beside the choice it has now.
+    property <length> menu-width: max(self.width + (root.plain ? 0px : 16px), root.menu-min);
+    // Spotify's toolbar size, as `PillButton`'s: 32 px tall, smaller text.
+    in property <bool> small;
+    width: min(max(label.preferred-width + 52px, root.least), root.widest);
+    height: root.small ? 32px : 36px;
+    border-radius: self.height / 4;
+    background: root.plain ? transparent
+        : root.solid ? (root.hovered ? #343437 : #262629)
+        : root.hovered ? #ffffff24 : #ffffff14;
+    animate background { duration: Fade.hover; }
+    label := Text {
+        x: 14px;
+        // Without the chevron, on to the edge the switches beside it end on.
+        width: parent.width - 14px - (!root.plain ? 34px : root.enabled ? 40px : 16px);
+        overflow: elide;
+        text: root.options[root.selected];
+        color: root.plain ? Theme.dim : Theme.text;
+        horizontal-alignment: root.plain ? right : left;
+        font-size: root.small ? 13px : 14px;
+        font-weight: root.plain ? 400 : 600;
+        vertical-alignment: center;
+        height: parent.height;
+    }
+    // A chevron pointing down.
+    IconBeside {
+        visible: root.enabled;
+        x: parent.width - (root.plain ? 34px : 28px);
+        label-size: 14px;
+        width: 18px;
+        height: parent.height;
+        text: Icons.down;
+        tone: IconTone.idle;
+        role: IconRole.small;
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: Scroll.active ? default : pointer;
+        clicked => { menu.show(root.absolute-position.x, root.absolute-position.y, root.width, root.height); }
+    }
+    menu := ButtonMenu {
+        options: root.options;
+        chosen: root.selected;
+        menu-width: root.menu-width;
+        tried(i) => { root.tried(i); }
+        picked(i) => {
+            root.selected = i;
+            root.changed(i);
+        }
+    }
+}
+
+// The one choice picker, drawn over the window by AppWindow. A
+// ChoiceSetting row fills it in when clicked, and takes the pick back up.
+export global Choice {
+    in-out property <bool> open;
+    // The row that opened it (its title), and a count bumped on each pick,
+    // which that row watches.
+    in-out property <string> owner;
+    in-out property <int> picks;
+    in-out property <int> picked;
+    in-out property <string> title;
+    in-out property <string> about;
+    in-out property <[string]> options;
+    in-out property <[string]> option-abouts;
+    in-out property <int> selected;
+}

@@ -353,7 +353,7 @@ app at the top and the phone app in `android/` (through
 
 | Path | What it holds |
 | --- | --- |
-| `ui/app.slint` | The whole interface |
+| `ui/app.slint` | The windows; the files beside it are the parts they are made of |
 | `src/main.rs` | App state and wiring |
 | `src/blur.rs`, `src/images.rs` | Lyric lines drawn out of focus, and covers |
 | `src/canvas.rs`, `src/motion.rs` | Spotify Canvas clips and animated covers |

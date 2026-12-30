@@ -1,0 +1,459 @@
+// What shows while something is on its way (Bone, Words, Blank), and what
+// plays: the bars and the play signs.
+
+import { FontMetrics, IconColor, IconRole, IconSize, IconTone, Icons } from "icons.slint";
+import { ItemData } from "data.slint";
+import { Arriving, Fade, Icon, Theme } from "look.slint";
+
+export component IconBeside inherits Rectangle {
+    in property <string> text;
+    in property <bool> fill;
+    in property <IconRole> role: IconRole.control;
+    in property <IconTone> tone: IconTone.strong;
+    in property <length> label-size: 14px;
+    width: IconSize.of(root.role);
+    // The renderer puts each line's baseline on the nearest pixel, so the
+    // label's is taken where it lands and the icon's is set on a whole
+    // pixel itself, leaving nothing to round.
+    property <length> size: IconSize.of(root.role);
+    property <length> label-baseline: round(((root.height - FontMetrics.text-line * root.label-size) / 2 + FontMetrics.text-ascent * root.label-size) / 1phx) * 1phx;
+    property <length> icon-baseline: round((root.label-baseline - FontMetrics.text-cap-middle * root.label-size + FontMetrics.icon-middle * root.size) / 1phx) * 1phx;
+    Icon {
+        y: root.icon-baseline - FontMetrics.icon-ascent * root.size;
+        height: IconSize.of(root.role);
+        text: root.text;
+        fill: root.fill;
+        role: root.role;
+        tone: root.tone;
+    }
+}
+
+// What is playing, for every play button to compare its item against.
+export struct BarsData {
+    a: float,
+    b: float,
+    c: float,
+    d: float,
+}
+
+export global BarHeights {
+    public pure function of(bars: BarsData, i: int) -> float {
+        return i == 0 ? bars.a : i == 1 ? bars.b : i == 2 ? bars.c : bars.d;
+    }
+}
+
+export global Now {
+    // The video id of the current song.
+    in property <string> song;
+    // The key of the album, playlist, mix or artist the queue came from.
+    in property <string> from;
+    // Its name, and its page when it has one, for Now playing's title.
+    in property <string> from-name;
+    in property <string> from-page;
+    // The key of the album, playlist or artist page that is open.
+    in property <string> page;
+    in property <bool> playing;
+    // The playing bars' heights, stepped from Rust while a song plays, and
+    // paused. animation-tick() would go on redrawing out of sight.
+    in property <BarsData> bars;
+    in property <BarsData> bars-rest;
+    // During a crossfade: the song going out, and how far the mix has got,
+    // 0 to 1. Its row draws the pulse on the line to the next song.
+    in property <string> fade-from;
+    in property <float> fade-progress;
+    // The crossfade's length in ms, so the pulse can keep its own time.
+    in property <int> fade-length;
+    // Whether the window can be seen: not minimised or in the tray.
+    in property <bool> seen: true;
+    // The key of what was asked to play and isn't heard yet: its play sign
+    // spins until the sound starts, wherever it shows.
+    in property <string> starting;
+    // The song showing is being opened, by whatever way it came.
+    in property <bool> loading;
+    // The sign (`PlayFace`) of every row, card and page that plays, `current`
+    // while it is what is on, which a list may know better than its key says.
+    public pure function face(key: string, current: bool, hovered: bool) -> int {
+        return (key != "" && key == starting) || (current && loading) ? 1
+            : !(current && playing) ? 0 : hovered ? 3 : 2;
+    }
+    // Whether the item keyed `key` is playing or paused right now.
+    public pure function is-current(key: string) -> bool {
+        return key != "" && (key == song || key == from);
+    }
+}
+
+// The clock for a sweep that can run for minutes, such as a status line
+// waiting on a download: `phase` goes 0 to 1 over each `period`, from 0 each
+// time it starts. Stepped 60 times a second, and held while the window is
+// out of sight, as animation-tick() redraws as fast as the graphics card
+// will go, even minimised.
+export component Pulse {
+    in property <bool> running;
+    in property <duration> period;
+    out property <float> phase;
+    changed running => { self.phase = 0; }
+    Timer {
+        interval: 16ms;
+        running: root.running && Now.seen;
+        triggered => { root.phase = mod(root.phase + 16ms / root.period, 1); }
+    }
+}
+
+// Seconds for a slow drift, such as a glow, that can run for minutes.
+// Stepped 30 times a second and held where it is while stopped or out of
+// sight: animation-tick() would redraw the window as fast as it can.
+export component DriftClock {
+    in property <bool> running;
+    out property <float> secs;
+    Timer {
+        interval: 33ms;
+        running: root.running && Now.seen;
+        triggered => { root.secs += 0.033; }
+    }
+}
+
+// A small arc going round, for a button whose action is on its way. The
+// clock is only read while it is shown.
+export component Spinner inherits Rectangle {
+    in property <brush> tint: Theme.text;
+    width: 14px;
+    height: 14px;
+    property <angle> from: mod(animation-tick() / 1ms, 900) / 900 * 360deg;
+    property <angle> to: self.from + 110deg;
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        stroke: root.tint;
+        stroke-width: 2.5px;
+        MoveTo { x: 12 + 9.5 * sin(root.from); y: 12 - 9.5 * cos(root.from); }
+        ArcTo { x: 12 + 9.5 * sin(root.to); y: 12 - 9.5 * cos(root.to); radius-x: 9.5; radius-y: 9.5; sweep: true; }
+    }
+}
+
+// A ring that fills clockwise as a song downloads. Empty while it waits.
+// The ring where a download's icon was, drawn as the icon font's own circle
+// at the role's size: Phosphor's circle has a 96-unit radius and a 16-unit
+// line in its 256-unit box, so it is as big and as heavy as the glyph it
+// stands in for, at any role. `stretch` draws its two halves that far apart,
+// joined by straight lines: a pill of the same height, line and ends, still
+// filling clockwise from the top of its left end.
+export component DownloadRing inherits Rectangle {
+    in property <float> progress;
+    in property <IconRole> role: IconRole.mark;
+    in property <length> stretch;
+    property <length> size: IconSize.of(root.role);
+    width: root.size + root.stretch;
+    height: root.size;
+    property <length> radius: root.size * 96 / 256;
+    property <length> line: root.size / 16;
+    property <length> left: root.size / 2;
+    property <length> right: root.left + root.stretch;
+    property <length> top: root.size / 2 - root.radius;
+    property <length> bottom: root.size / 2 + root.radius;
+    // The part done, as far as it gets along each side and round each end.
+    property <length> half: root.radius * 3.14159265;
+    property <length> done: clamp(root.progress, 0, 1) * 2 * (root.stretch + root.half);
+    property <length> over: min(root.done, root.stretch);
+    property <angle> down: clamp((root.done - root.stretch) / root.half, 0, 1) * 180deg;
+    property <length> under: clamp(root.done - root.stretch - root.half, 0px, root.stretch);
+    property <angle> up: clamp((root.done - root.stretch * 2 - root.half) / root.half, 0, 1) * 180deg;
+    // Slint fits a path's box inside its element less the line's width, so
+    // each is that much bigger, or it would come out smaller than the glyph.
+    Path {
+        x: -root.line / 2;
+        y: -root.line / 2;
+        width: root.width + root.line;
+        height: root.height + root.line;
+        viewbox-width: root.width / 1px;
+        viewbox-height: root.height / 1px;
+        stroke: Theme.faint;
+        stroke-width: root.line;
+        MoveTo { x: root.left / 1px; y: root.top / 1px; }
+        LineTo { x: root.right / 1px; y: root.top / 1px; }
+        ArcTo { x: root.right / 1px; y: root.bottom / 1px; radius-x: root.radius / 1px; radius-y: root.radius / 1px; sweep: true; }
+        LineTo { x: root.left / 1px; y: root.bottom / 1px; }
+        ArcTo { x: root.left / 1px; y: root.top / 1px; radius-x: root.radius / 1px; radius-y: root.radius / 1px; sweep: true; }
+    }
+    if root.progress > 0: Path {
+        x: -root.line / 2;
+        y: -root.line / 2;
+        width: root.width + root.line;
+        height: root.height + root.line;
+        viewbox-width: root.width / 1px;
+        viewbox-height: root.height / 1px;
+        stroke: Theme.accent;
+        stroke-width: root.line;
+        stroke-line-cap: round;
+        MoveTo { x: root.left / 1px; y: root.top / 1px; }
+        LineTo { x: (root.left + root.over) / 1px; y: root.top / 1px; }
+        ArcTo {
+            x: (root.left + root.over + root.radius * sin(root.down)) / 1px;
+            y: (root.size / 2 - root.radius * cos(root.down)) / 1px;
+            radius-x: root.radius / 1px;
+            radius-y: root.radius / 1px;
+            sweep: true;
+        }
+        LineTo {
+            x: (root.left + root.over + root.radius * sin(root.down) - root.under) / 1px;
+            y: (root.size / 2 - root.radius * cos(root.down)) / 1px;
+        }
+        ArcTo {
+            x: (root.left + root.over + root.radius * sin(root.down) - root.under - root.radius * sin(root.up)) / 1px;
+            y: (root.size / 2 - root.radius * cos(root.down) - root.radius * (1 - cos(root.up))) / 1px;
+            radius-x: root.radius / 1px;
+            radius-y: root.radius / 1px;
+            sweep: true;
+        }
+    }
+}
+
+// What plays shows these: four bars swelling and sinking one after another,
+// as the core's `playing_bars` has them, on both apps. They settle at rest
+// while paused, and only redraw while running.
+export component Bars inherits Rectangle {
+    in property <bool> running;
+    in property <color> tint: Theme.accent;
+    property <length> bar: 3px;
+    property <length> gap: 1px;
+    property <float> going: root.running ? 1 : 0;
+    animate going { duration: 200ms; easing: ease-out; }
+    pure function share(i: int) -> float {
+        return BarHeights.of(Now.bars-rest, i) * (1 - root.going) + (root.going > 0 ? BarHeights.of(Now.bars, i) * root.going : 0);
+    }
+    width: root.bar * 4 + root.gap * 3;
+    height: 14px;
+    for i in 4: Rectangle {
+        x: i * (root.bar + root.gap);
+        y: root.height - self.height;
+        width: root.bar;
+        height: root.height * root.share(i);
+        // Drawn between pixels: snapped to them, so short a bar steps.
+        transform-rotation: 0.01deg;
+        border-radius: 1px;
+        background: root.tint;
+    }
+}
+
+// Every play sign's face: 0 play, 1 a spinner while it starts, 2 the
+// playing bars while it is heard, 3 pause. Each face shrinks and fades as the next
+// grows in. A face is made only while it shows, so the spinner's clock
+// stops once it has gone.
+export component PlayFace inherits Rectangle {
+    in property <int> face;
+    in property <IconTone> tone: IconTone.strong;
+    // The play sign's size; the spinner and bars follow it.
+    in property <IconRole> role: IconRole.mark;
+    width: 28px;
+    height: 28px;
+    property <float> play-in: root.face == 0 ? 1 : 0;
+    property <float> spin-in: root.face == 1 ? 1 : 0;
+    property <float> bars-in: root.face == 2 ? 1 : 0;
+    property <float> pause-in: root.face == 3 ? 1 : 0;
+    animate play-in, spin-in, bars-in, pause-in { duration: 220ms; easing: cubic-bezier(0.2, 0, 0, 1); }
+    if root.pause-in > 0.01: Icon {
+        text: Icons.pause;
+        fill: true;
+        tone: root.tone;
+        role: root.role;
+        opacity: root.pause-in;
+        transform-scale: 0.5 + 0.5 * root.pause-in;
+    }
+    if root.play-in > 0.01: Icon {
+        text: Icons.play;
+        fill: true;
+        tone: root.tone;
+        role: root.role;
+        opacity: root.play-in;
+        transform-scale: 0.5 + 0.5 * root.play-in;
+    }
+    if root.spin-in > 0.01: Spinner {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: IconSize.of(root.role) * 1.1;
+        height: self.width;
+        tint: IconColor.of(root.tone);
+        opacity: root.spin-in;
+        transform-scale: 0.5 + 0.5 * root.spin-in;
+    }
+    if root.bars-in > 0.01: Bars {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        tint: IconColor.of(root.tone);
+        running: Now.playing;
+        opacity: root.bars-in;
+        transform-scale: 0.5 + 0.5 * root.bars-in;
+    }
+}
+
+// The one loading indicator. Three dots that rise and brighten in turn.
+// It only animates while it is on screen, so an idle app stays idle.
+export component Loader inherits Rectangle {
+    in property <length> dot: 7px;
+    in property <color> tint: Theme.dim;
+    property <float> t: animation-tick() / 1ms;
+    width: dot * 5;
+    height: dot * 3;
+    for i in 3: Rectangle {
+        // Each dot runs the same wave, a third of a cycle behind the last.
+        property <float> wave: (sin((t * 0.3 - i * 120) * 1deg) + 1) / 2;
+        x: i * dot * 2;
+        y: (root.height - dot) / 2 - wave * dot * 0.6;
+        width: dot;
+        height: dot;
+        border-radius: dot / 2;
+        background: root.tint;
+        opacity: 0.3 + wave * 0.7;
+    }
+}
+
+// Stands in for something on its way: Loader is for an action in progress,
+// a Bone for a picture, words (`Words`) or a card still loading. A band of light sweeps
+// left to right across the window, and each bone shows the part of it
+// over where the bone sits, so one wave passes over the whole skeleton.
+// The bands follow one another 1100px apart at a steady 550px a second,
+// so there is always one in sight and never a wait for the next.
+export component Bone inherits Rectangle {
+    in property <length> corner: 6px;
+    // Where the first band starts, measured from the bone's left edge:
+    // always within one gap to its left.
+    property <float> phase: mod(animation-tick() / 1ms, 2000) / 2000;
+    property <length> first: (mod(root.phase * 1100 - root.absolute-position.x / 1px + 110000, 1100) - 1100) * 1px;
+    border-radius: corner;
+    background: #ffffff0e;
+    clip: true;
+    // Enough bands to cross the widest window.
+    for k in 5: Rectangle {
+        x: root.first + k * 1100px;
+        width: 800px;
+        background: @linear-gradient(90deg, #ffffff00 0%, #ffffff16 50%, #ffffff00 100%);
+    }
+}
+
+// Text that may still be on its way. It is laid out from words made up for
+// it, drawn clear with a Bone along them, so what a page shows while it loads
+// is the page itself and can't come to look unlike it. The real ones fade in
+// as it fades out. Their colour is `tone`.
+export component Words inherits Text {
+    in property <bool> bones;
+    in property <color> tone: Theme.text;
+    // The Bone's length: the words' own, but for numbers down a column.
+    in property <length> across: root.preferred-width;
+    property <bool> made;
+    init => { root.made = root.shown <= 1; }
+    // How far they have faded in, for what comes with them.
+    out property <float> shown: root.bones || (!root.made && Arriving.now) ? 0 : 1;
+    animate shown { duration: root.bones ? 0ms : Fade.arrive; easing: ease-out; }
+    color: root.shown >= 1 ? root.tone : root.tone.transparentize(1 - root.shown);
+    if root.shown < 1 && root.text != "": Bone {
+        opacity: 1 - root.shown;
+        x: root.horizontal-alignment == TextHorizontalAlignment.center ? (root.width - self.width) / 2 : 0px;
+        y: (root.height - self.height) / 2;
+        width: min(root.width, root.across);
+        height: root.font-size * 0.72;
+        corner: min(7px, self.height / 2);
+    }
+    @children
+}
+
+// The place of a control still on its way: a Bone `across` in it, which the
+// control, at `shown`, fades in over.
+export component Coming inherits Rectangle {
+    in property <bool> bones;
+    in property <length> across: self.width;
+    in property <length> tall: root.across;
+    in property <length> corner: 8px;
+    property <bool> made;
+    init => { root.made = root.shown <= 1; }
+    out property <float> shown: root.bones || (!root.made && Arriving.now) ? 0 : 1;
+    animate shown { duration: root.bones ? 0ms : Fade.arrive; easing: ease-out; }
+    if root.shown < 1: Bone {
+        width: root.across; // centred
+        height: root.tall; // centred
+        corner: root.corner;
+        opacity: 1 - root.shown;
+    }
+    @children
+}
+
+// Made up songs for a list still loading, to lay its rows out by.
+export global Blank {
+    pure function title(seed: int) -> string {
+        return seed == 0 ? "A song with quite a long name" : seed == 1 ? "A shorter song" : seed == 2 ? "Something in between" : "One song";
+    }
+    pure function line(seed: int) -> string {
+        return seed == 0 ? "Some artist \u{2022} 3:21" : seed == 1 ? "Two artists & somebody else" : "Some other artist \u{2022} Album";
+    }
+    public pure function item(seed: int) -> ItemData {
+        return { bones: true, title: self.title(mod(seed * 3, 4)), subtitle: self.line(mod(seed, 3)) };
+    }
+    public pure function card(seed: int) -> ItemData {
+        return { bones: true, title: self.title(mod(seed * 3, 4)), card-line: self.line(mod(seed, 3)) };
+    }
+}
+
+// How far something has got: a thin bar filling from 0 to 1, or a band of
+// light running along it while `value` is below 0, not known yet.
+export component ProgressBar inherits Rectangle {
+    in property <float> value;
+    in property <duration> glide: 150ms;
+    height: 4px;
+    border-radius: 2px;
+    background: #ffffff24;
+    clip: true;
+    if root.value >= 0: Rectangle {
+        x: 0;
+        width: parent.width * clamp(root.value, 0, 1);
+        animate width { duration: root.glide; easing: ease-out; }
+        border-radius: 2px;
+        background: Theme.accent;
+    }
+    if root.value < 0: Rectangle {
+        width: 80px;
+        x: mod(animation-tick() / 1ms, 1400) / 1400 * (parent.width + 80px) - 80px;
+        border-radius: 2px;
+        background: @linear-gradient(90deg, #ff4f6d00 0%, Theme.accent 50%, #ff4f6d00 100%);
+    }
+}
+
+// A song's analysis under way, in a playlist's row: a bar with "Analysing"
+// in it, the shape of every chip. Worked out here, it fills as it goes;
+// while it is fetched from the community's analyses it shimmers as a
+// Bone, as the mix editor's tempo and key do while they load.
+export component AnalysisPill inherits Rectangle {
+    in property <bool> fetching;
+    // 0 to 1, while it is worked out here.
+    in property <float> progress;
+    height: 22px;
+    if root.fetching: Bone {
+        width: parent.width;
+        height: parent.height;
+        corner: parent.height / 4;
+    }
+    if !root.fetching: Rectangle {
+        width: parent.width;
+        height: parent.height;
+        border-radius: self.height / 4;
+        clip: true;
+        background: Theme.faint.with-alpha(0.18);
+        Rectangle {
+            x: 0;
+            width: parent.width * clamp(root.progress, 0, 1);
+            height: parent.height;
+            background: Theme.accent;
+            animate width { duration: 350ms; easing: ease-out; }
+        }
+    }
+    Text {
+        width: parent.width;
+        height: parent.height;
+        text: root.fetching ? "Analysing" : "Analysing " + round(clamp(root.progress, 0, 1) * 100) + "%";
+        color: Theme.text;
+        font-size: 12px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}

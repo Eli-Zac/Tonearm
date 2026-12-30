@@ -1,7 +1,7 @@
 //! A song dragged from any row or card in the window, and what it does where
 //! it is dropped: a place in the queue or on a playlist's page, a playlist in
 //! Quick access, or the Mix studio. The window draws and follows the drag
-//! (`SongDrag` in ui/app.slint); which song it is is kept here, as the page
+//! (`SongDrag` in ui/dragging.slint); which song it is is kept here, as the page
 //! it came from may be gone by the time it is dropped.
 
 use crate::{on_ui, same_song, App, AppWindow, Pointer, Shown, SongDrag, ToastIcon};

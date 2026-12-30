@@ -1,0 +1,1088 @@
+// Cards, their grids and carousels, and Tonearm DJ's.
+
+import { IconRole, IconTone, Icons } from "icons.slint";
+import { ItemData } from "data.slint";
+import { CoverRows, Edge, Fade, ListColumns, Scroll, Theme } from "look.slint";
+import { DownloadRing, DriftClock, Now, PlayFace, Words } from "loading.slint";
+import { SongName } from "words.slint";
+import { Chip, Heading, IconButton, PillButton, SaveButton, TipSource } from "controls.slint";
+import { Art } from "art.slint";
+import { Scroller, SongSource } from "dragging.slint";
+import { ArtRow, ItemLine, RowActions } from "rows.slint";
+import { Opening } from "home.slint";
+
+// A podcast's episode on its show's page, as Spotify lays one out: its
+// picture and title, two lines of its description, its date and length,
+// then ⋮, download, Add to playlist and play at the bottom right, parted
+// from the next by a line. `EpisodeRow.height` tall.
+export component EpisodeRow inherits Rectangle {
+    in property <ItemData> item;
+    callback activated;
+    callback play;
+    callback menu();
+    callback download;
+    callback add;
+    property <bool> is-now: Now.is-current(item.key);
+    border-radius: Theme.radius;
+    background: (touch.has-hover || play-touch.has-hover || more.hovered || download.hovered || save.hovered) && !Scroll.active ? Theme.hover : transparent;
+    animate background { duration: Fade.hover; }
+    touch := TouchArea {
+        mouse-cursor: Scroll.active ? default : pointer;
+        clicked => { root.activated(); }
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                root.menu();
+            }
+        }
+    }
+    Art {
+        x: Edge.row;
+        y: 14px;
+        width: 128px;
+        height: 72px;
+        source: root.item.art;
+        has: root.item.has-art;
+    }
+    Words {
+        x: Edge.row + 128px + 16px;
+        y: 14px;
+        width: parent.width - self.x - Edge.row;
+        height: 72px;
+        text: root.item.title;
+        bones: root.item.bones;
+        tone: root.is-now ? Theme.accent : Theme.text;
+        font-size: 16px;
+        font-weight: 700;
+        vertical-alignment: center;
+        wrap: word-wrap;
+        overflow: elide;
+    }
+    Words {
+        x: Edge.row;
+        y: 98px;
+        width: parent.width - 2 * Edge.row;
+        height: 40px;
+        text: root.item.about;
+        bones: root.item.bones;
+        tone: Theme.dim;
+        font-size: 14px;
+        wrap: word-wrap;
+        overflow: elide;
+    }
+    Words {
+        x: Edge.row;
+        y: 140px;
+        width: parent.width - 2 * Edge.row;
+        height: 18px;
+        text: root.item.episode-line;
+        bones: root.item.bones;
+        tone: Theme.text;
+        font-size: 13px;
+        overflow: elide;
+    }
+    more := IconButton {
+        x: parent.width - Edge.row - 3 * 44px - 36px;
+        y: 158px;
+        icon: Icons.dots;
+        // Only the fill weight has the dots.
+        fill: true;
+        tone: IconTone.idle;
+        tip: "More";
+        clicked => { root.menu(); }
+    }
+    download := IconButton {
+        x: parent.width - Edge.row - 2 * 44px - 36px;
+        y: 158px;
+        icon: root.item.downloading ? "" : Icons.download;
+        fill: root.item.downloaded;
+        tone: root.item.downloaded ? IconTone.on : IconTone.idle;
+        tip: root.item.downloaded ? "Remove download" : root.item.downloading ? "Downloading" : "Download";
+        if root.item.downloading: DownloadRing {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            role: IconRole.control;
+            progress: root.item.progress;
+        }
+        clicked => { root.download(); }
+    }
+    save := SaveButton {
+        x: parent.width - Edge.row - 44px - 36px;
+        y: 158px;
+        clicked => { root.add(); }
+    }
+    // White, as Spotify's: the bars while this episode plays, pause under the mouse.
+    Rectangle {
+        x: parent.width - Edge.row - self.width;
+        y: 158px;
+        width: 36px;
+        height: 36px;
+        border-radius: 18px;
+        background: (play-touch.has-hover && !Scroll.active) ? #ffffff : #f0f0f3;
+        animate background { duration: Fade.hover; }
+        PlayFace {
+            face: Now.face(root.item.key, root.is-now, play-touch.has-hover && !Scroll.active);
+            tone: IconTone.dark;
+            role: IconRole.control;
+        }
+        TipSource {
+            tip: root.is-now && Now.playing ? "Pause" : "Play";
+            hovered: (play-touch.has-hover && !Scroll.active);
+            pressed: play-touch.pressed;
+        }
+        play-touch := TouchArea {
+            mouse-cursor: Scroll.active ? default : pointer;
+            clicked => { root.play(); }
+        }
+    }
+    Rectangle {
+        x: Edge.row;
+        y: parent.height - 1px;
+        width: parent.width - 2 * Edge.row;
+        height: 1px;
+        background: Theme.line;
+    }
+}
+
+export component Card inherits Rectangle {
+    in property <ItemData> item;
+    callback activated;
+    // The play button: plays the item at once, or pauses what is playing.
+    callback play;
+    // Where its song comes from, as `show-menu` has it.
+    in property <int> song-source;
+    property <bool> is-now: Now.is-current(item.key);
+    // The mouse is on the card, its play button and links included.
+    property <bool> hot: (touch.has-hover || play-touch.has-hover || self.link-hovered) && !Scroll.active;
+    property <bool> link-hovered;
+    // The mouse has stayed on the card a moment: it may be played soon.
+    callback rested;
+    callback open(string);
+    callback menu();
+    width: item.tile >= 4 ? 3 * 176px : 176px;
+    Timer {
+        interval: 350ms;
+        running: root.hot;
+        triggered => { root.rested(); }
+    }
+    height: 232px;
+    border-radius: Theme.radius;
+    background: root.hot ? Theme.hover : transparent;
+    animate background { duration: Fade.hover; }
+    SongSource {
+        source: root.song-source;
+        song-id: root.item.id;
+        song: root.item.song;
+        touch := TouchArea {
+            mouse-cursor: Scroll.active ? default : pointer;
+            clicked => { root.activated(); }
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                    root.menu();
+                }
+            }
+        }
+        Art {
+            x: 10px;
+            y: 10px;
+            width: 156px;
+            height: 156px;
+            source: item.art;
+            has: item.has-art;
+            tile: item.tile;
+            round: item.round;
+        }
+        // Why it was picked, in italics over the top of the art, as YouTube
+        // Music's app has it on Daily discover: "Sounds like X by Y". The
+        // bottom corner is the play button's.
+        if item.because != "": Rectangle {
+            x: 10px;
+            y: 10px;
+            width: 156px;
+            height: 64px;
+            border-top-left-radius: 10px;
+            border-top-right-radius: 10px;
+            background: @linear-gradient(180deg, #000000b3 0%, #00000000 100%);
+            Text {
+                x: 10px;
+                y: 8px;
+                width: parent.width - 20px;
+                text: item.because;
+                color: #ffffff;
+                font-size: 12px;
+                font-italic: true;
+                wrap: word-wrap;
+                overflow: elide;
+                height: 32px;
+            }
+        }
+        // Shows on hover, and stays while its item plays.
+        Rectangle {
+            x: 118px;
+            y: 118px;
+            width: 40px;
+            height: 40px;
+            border-radius: 20px; // round: an icon
+            background: (play-touch.has-hover && !Scroll.active) ? #ff6b84 : Theme.accent;
+            opacity: root.hot || root.is-now
+                || play-face.face == 1 ? 1 : 0;
+            animate opacity { duration: 150ms; }
+            animate background { duration: Fade.hover; }
+            drop-shadow-blur: 12px;
+            drop-shadow-color: #00000080;
+            drop-shadow-offset-y: 4px;
+            play-face := PlayFace {
+                face: Now.face(root.item.key, root.is-now, play-touch.has-hover && !Scroll.active);
+                tone: IconTone.art;
+                role: IconRole.control;
+            }
+            TipSource {
+                tip: root.is-now && Now.playing ? "Pause" : "Play";
+                hovered: (play-touch.has-hover && !Scroll.active);
+                pressed: play-touch.pressed;
+            }
+            play-touch := TouchArea {
+                mouse-cursor: Scroll.active ? default : pointer;
+                clicked => { root.play(); }
+            }
+        }
+        SongName {
+            live: touch.has-hover && !Scroll.active && root.item.song;
+            x: 10px;
+            y: 176px;
+            width: 156px;
+            text: item.title;
+            bones: item.bones;
+            tone: Theme.text;
+            font-size: 16px;
+            font-weight: 600;
+            overflow: elide;
+            horizontal-alignment: item.round ? center : left;
+        }
+        // The line under the title, as every row has it: which service a
+        // playlist lives on, the mixed mark, then "Playlist • …".
+        if !item.round: ItemLine {
+            x: 10px;
+            y: 200px;
+            width: 156px;
+            height: 18px;
+            item: root.item;
+            line: root.item.card-line;
+            runs: root.item.card-runs;
+            service: root.item.service;
+            changed hovered => { root.link-hovered = self.hovered; }
+            open(b) => { root.open(b); }
+            menu => { root.menu(); }
+        }
+        if item.round: Words {
+            bones: item.bones;
+            x: 10px;
+            y: 200px;
+            width: 156px;
+            text: item.card-line;
+            tone: Theme.dim;
+            font-size: 14px;
+            overflow: elide;
+            horizontal-alignment: center;
+        }
+        // Library's sign in cards (tile 4 Spotify, 5 YouTube Music) are not
+        // albums: a banner three cards wide (each sits alone in its row), in
+        // the service's colour, its logo, the words and a button, over
+        // everything above.
+        if item.tile >= 4: Rectangle {
+            x: 6px;
+            y: 6px;
+            width: parent.width - 12px;
+            height: parent.height - 12px;
+            border-radius: Theme.radius;
+            clip: true;
+            // The brand colours the Connections page uses.
+            background: item.tile == 4 ? #1db954 : #ff0000;
+            prompt-touch := TouchArea {
+                mouse-cursor: Scroll.active ? default : pointer;
+                clicked => { root.activated(); }
+            }
+            // The logo, large and faint, off the right edge behind the words.
+            Image {
+                x: parent.width - self.width * 0.7;
+                y: (parent.height - self.height) / 2;
+                width: 240px;
+                height: 240px;
+                source: item.tile == 4 ? @image-url("spotify.svg") : @image-url("youtubemusic.svg");
+                colorize: #ffffff;
+                opacity: 0.12;
+            }
+            HorizontalLayout {
+                padding: 24px;
+                spacing: 20px;
+                VerticalLayout {
+                    alignment: center;
+                    Image {
+                        width: 64px;
+                        height: 64px;
+                        source: item.tile == 4 ? @image-url("spotify.svg") : @image-url("youtubemusic.svg");
+                        colorize: #ffffff;
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 6px;
+                    horizontal-stretch: 1;
+                    Text {
+                        text: item.title;
+                        color: #ffffff;
+                        font-size: 22px;
+                        font-weight: 700;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: item.subtitle;
+                        color: #ffffffd9;
+                        font-size: 14px;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+                        padding-top: 8px;
+                        PillButton {
+                            text: item.tile == 4 ? "Connect" : "Sign in";
+                            primary: true;
+                            clicked => { root.activated(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Fades at the ends of a scrolling strip, into the page's colour, where
+// there is more to scroll to: content goes out softly, not cut off at the
+// edge. Slint cannot fade content itself, so the page's colour is drawn
+// over it. Across (left and right) or, `down`, top and bottom.
+export component EdgeFades inherits Rectangle {
+    in property <bool> before;
+    in property <bool> after;
+    in property <bool> down;
+    in property <length> size: 48px;
+    in property <color> tint: Theme.island;
+    property <float> before-t: root.before ? 1 : 0;
+    property <float> after-t: root.after ? 1 : 0;
+    animate before-t, after-t { duration: 150ms; }
+    for end in 2: Rectangle {
+        property <bool> last: end == 1;
+        width: root.down ? parent.width : root.size;
+        height: root.down ? root.size : parent.height;
+        x: root.down || !self.last ? 0 : parent.width - self.width;
+        y: !root.down || !self.last ? 0 : parent.height - self.height;
+        opacity: self.last ? root.after-t : root.before-t;
+        visible: self.opacity > 0;
+        background: root.down
+            ? @linear-gradient(self.last ? 0deg : 180deg, root.tint 0%, root.tint.with-alpha(0) 100%)
+            : @linear-gradient(self.last ? 270deg : 90deg, root.tint 0%, root.tint.with-alpha(0) 100%);
+    }
+}
+
+// A song grid's sizes, for the grid and the room a page gives it.
+export global SongGrids {
+    out property <length> row-h: CoverRows.height;
+    // Between two columns.
+    out property <length> gap: 8px;
+    out property <length> height: 4 * self.row-h + 8px;
+}
+
+// Songs four to a column, three columns across, paging sideways.
+export component SongGrid inherits Rectangle {
+    in property <[ItemData]> cards;
+    // Still loading: no way to scroll yet.
+    property <bool> bones: root.cards.length > 0 && root.cards[0].bones;
+    callback activated(int);
+    // The art's play button: plays the song, or pauses it while it plays.
+    callback play(int);
+    callback rested(int);
+    callback open(string);
+    callback menu(int);
+    callback save(int);
+    property <length> row-h: SongGrids.row-h;
+    // A column and the gap after it: three fill the width, the last one's
+    // rows ending on its edge, and none gets narrower than this.
+    property <length> col-w: max(280px, (root.width + SongGrids.gap) / 3);
+    height: SongGrids.height;
+    clip: true;
+    flick := Scroller {
+        content-width: max(self.width, ceil(root.cards.length / 4) * root.col-w - SongGrids.gap);
+        content-height: self.height;
+        animate content-x { duration: 300ms; easing: ease-out; }
+        for card[i] in root.cards: cell := ArtRow {
+            opacity: Opening.at(self.absolute-position);
+            x: floor(i / 4) * root.col-w;
+            y: mod(i, 4) * root.row-h;
+            width: root.col-w - SongGrids.gap;
+            item: card;
+            song-source: 0;
+            playable: true;
+            play-button: true;
+            hovered: (touch.has-hover || self.link-hovered || self.art-hovered || actions.hot) && !Scroll.active;
+            // The title makes room for the buttons only while they show.
+            end: card.song && self.hovered ? ListColumns.actions + 2 * Edge.row : Edge.row;
+            play => { root.play(card.id); }
+            open(b) => { root.open(b); }
+            menu => { root.menu(card.id); }
+            Timer {
+                interval: 350ms;
+                running: (touch.has-hover && !Scroll.active);
+                triggered => { root.rested(card.id); }
+            }
+            touch := TouchArea {
+                mouse-cursor: Scroll.active ? default : pointer;
+                clicked => { root.activated(card.id); }
+                pointer-event(event) => {
+                    if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                        root.menu(card.id);
+                    }
+                }
+            }
+            actions := RowActions {
+                visible: card.song;
+                x: cell.width - self.width - Edge.row;
+                y: (cell.height - self.height) / 2;
+                shown: cell.hovered;
+                save => { root.save(card.id); }
+                menu => { root.menu(card.id); }
+            }
+        }
+    }
+    // Fades out at an edge with more past it, as Carousel does.
+    EdgeFades {
+        before: flick.content-x < 0;
+        after: flick.content-x > flick.width - flick.content-width;
+    }
+    if flick.content-x < 0: IconButton {
+        x: 4px;
+        y: (root.height - 36px) / 2;
+        icon: Icons.left;
+        filled: true;
+        tip: "Scroll left";
+        clicked => { flick.content-x = min(0px, flick.content-x + root.col-w * 3); }
+    }
+    if flick.content-x > flick.width - flick.content-width && !root.bones: IconButton {
+        x: root.width - 40px;
+        y: (root.height - 36px) / 2;
+        icon: Icons.right;
+        filled: true;
+        tip: "Scroll right";
+        clicked => { flick.content-x = max(flick.width - flick.content-width, flick.content-x - root.col-w * 3); }
+    }
+}
+
+// A music video's card: its wide frame with a play sign, and its title and
+// line under it. As Card, the frame lights up 10 pixels around the art and
+// words, so they line up with the page while the hover reaches past.
+export global VideoCards {
+    out property <length> card-w: 288px;
+    out property <length> art-h: self.card-w * 9 / 16;
+    // A card's whole width with its hover margin, and its line's height.
+    out property <length> step: self.card-w + 2 * Edge.card;
+    out property <length> line: self.art-h + 74px;
+}
+
+export component VideoCard inherits Rectangle {
+    in property <ItemData> card;
+    callback activated();
+    callback rested();
+    callback menu();
+    property <length> pad: Edge.card;
+    property <bool> is-now: Now.is-current(card.key);
+    width: VideoCards.step;
+    height: VideoCards.line - 4px;
+    border-radius: Theme.radius;
+    background: (touch.has-hover && !Scroll.active) ? Theme.hover : transparent;
+    animate background { duration: Fade.hover; }
+    Timer {
+        interval: 350ms;
+        running: (touch.has-hover && !Scroll.active);
+        triggered => { root.rested(); }
+    }
+    SongSource {
+        source: 0;
+        song-id: root.card.id;
+        song: root.card.song;
+        Art {
+            x: root.pad;
+            y: root.pad;
+            width: VideoCards.card-w;
+            height: VideoCards.art-h;
+            source: card.art;
+            has: card.has-art;
+            tile: card.tile;
+        }
+        Rectangle {
+            x: root.pad;
+            y: root.pad;
+            width: VideoCards.card-w;
+            height: VideoCards.art-h;
+            PlayFace {
+                // A click opens the video, so never pause.
+                face: Now.face(card.key, root.is-now, false);
+                tone: IconTone.art;
+                role: IconRole.nav;
+                opacity: card.bones ? 0 : (touch.has-hover && !Scroll.active) || root.is-now ? 1 : 0.85;
+                animate opacity { duration: Fade.hover; }
+            }
+        }
+        SongName {
+            live: touch.has-hover && !Scroll.active && root.card.song;
+            x: root.pad;
+            y: VideoCards.art-h + 20px;
+            width: VideoCards.card-w;
+            text: card.title;
+            bones: card.bones;
+            tone: root.is-now ? Theme.accent : Theme.text;
+            font-size: 15px;
+            font-weight: 600;
+            overflow: elide;
+        }
+        Words {
+            bones: card.bones;
+            x: root.pad;
+            y: VideoCards.art-h + 42px;
+            width: VideoCards.card-w;
+            text: card.card-line;
+            tone: Theme.dim;
+            font-size: 13px;
+            overflow: elide;
+        }
+        touch := TouchArea {
+            mouse-cursor: Scroll.active ? default : pointer;
+            clicked => { root.activated(); }
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                    root.menu();
+                }
+            }
+        }
+    }
+}
+
+// A row of music videos, as YouTube Music shows "Music videos for you".
+export component VideoCarousel inherits Rectangle {
+    in property <[ItemData]> cards;
+    callback activated(int);
+    callback rested(int);
+    callback menu(int);
+    height: VideoCards.line;
+    clip: true;
+    flick := Scroller {
+        content-width: max(self.width, root.cards.length * VideoCards.step);
+        content-height: self.height;
+        animate content-x { duration: 300ms; easing: ease-out; }
+        for card[i] in root.cards: VideoCard {
+            opacity: Opening.at(self.absolute-position);
+            x: i * VideoCards.step;
+            card: card;
+            activated => { root.activated(card.id); }
+            rested => { root.rested(card.id); }
+            menu => { root.menu(card.id); }
+        }
+    }
+    // Fades out at an edge with more past it, as Carousel does.
+    EdgeFades {
+        before: flick.content-x < 0;
+        after: flick.content-x > flick.width - flick.content-width;
+    }
+    if flick.content-x < 0: IconButton {
+        x: 4px;
+        y: Edge.card + (VideoCards.art-h - 36px) / 2;
+        icon: Icons.left;
+        filled: true;
+        tip: "Scroll left";
+        clicked => { flick.content-x = min(0px, flick.content-x + flick.width * 0.8); }
+    }
+    if flick.content-x > flick.width - flick.content-width: IconButton {
+        x: root.width - 40px;
+        y: Edge.card + (VideoCards.art-h - 36px) / 2;
+        icon: Icons.right;
+        filled: true;
+        tip: "Scroll right";
+        clicked => { flick.content-x = max(flick.width - flick.content-width, flick.content-x - flick.width * 0.8); }
+    }
+}
+
+export component ChipRow inherits Rectangle {
+    // `explicit` marks the one that is on, as chips have no other use for it.
+    in property <[ItemData]> chips;
+    callback clicked(int);
+    height: 52px;
+    clip: true;
+    flick := Scroller {
+        content-width: max(self.width, strip.preferred-width);
+        content-height: self.height;
+        strip := HorizontalLayout {
+            alignment: start;
+            spacing: 8px;
+            padding-top: 10px;
+            padding-bottom: 10px;
+            for chip in root.chips: Chip {
+                opacity: Opening.at(self.absolute-position);
+                text: chip.title;
+                on: chip.explicit;
+                bones: chip.bones;
+                clicked => { root.clicked(chip.id); }
+            }
+        }
+    }
+    EdgeFades {
+        size: 32px;
+        before: flick.content-x < 0;
+        after: flick.content-x > flick.width - flick.content-width;
+    }
+}
+
+// A genre Tonearm DJ's picker offers.
+export struct DjGenre {
+    name: string,
+    on: bool,
+}
+
+// A speck of dust, a crumb or a breath on the making card's deck, in the
+// deck's 112 x 112 units: a rounded bar or dot, its colour and opacity.
+export struct DevSwitch {
+    title: string,
+    about: string,
+    on: bool,
+}
+
+export struct DjBit {
+    x: float,
+    y: float,
+    w: float,
+    h: float,
+    a: float,
+    c: color,
+}
+
+// What the making card shows, set by Rust each frame (src/dj_card.rs):
+// the typed word and the line under it, the step's bars, the record's
+// turn and the arm's, the bump's jolt, and the Easter eggs' props.
+export global DjCard {
+    in property <string> word;
+    in property <string> line;
+    in property <float> line-alpha;
+    // The step it's on (0 your music, 1 new songs, 2 mixing, 3 covers),
+    // how full its bar is, and what the label says.
+    in property <int> step;
+    in property <float> fill;
+    in property <string> label;
+    // Degrees: the record's turn; the arm's, from pointing right.
+    in property <float> spin;
+    in property <float> turn;
+    // The bump: pixels across and degrees of tilt.
+    in property <float> shake-x;
+    in property <float> shake-r;
+    in property <[DjBit]> bits;
+    // The donut beside the deck: how far it's up (0 to 1) and its bites.
+    in property <float> donut;
+    in property <int> bites;
+    // Made: 0 as the card, 1 shrunk to the strip, with its countdown to
+    // the next mixes and when they come.
+    in property <float> small;
+    in property <string> count;
+    in property <string> come-back;
+    // A tap on the card: the turntable is bumped.
+    callback poke();
+}
+
+// Tonearm Mixes making today's mixes, across Home: a record spinning on a
+// turntable at the right, the arm where a real one sits, a playful word
+// typed out and the plain line under it, and a bar for each step, filling
+// as the work really gets done. As the phone's card (DjMakingCard.kt).
+export component DjMaking inherits Rectangle {
+    // The strip from the start (nothing being made), or how far the card
+    // has shrunk to it.
+    in property <bool> strip;
+    property <float> small: root.strip ? 1 : DjCard.small;
+    // The glow drifts only while the card is up: the strip holds it where
+    // it was.
+    property <bool> still: root.small >= 1;
+    clock := DriftClock { running: !root.still; }
+    property <float> secs: clock.secs;
+    property <float> drift: 0.5 - 0.5 * cos(secs * 180deg / 9);
+    // The deck: as tall as the card, at its right, in 112 units. In the
+    // strip it's a little bigger than the strip, the record centred down it.
+    property <length> d: root.height * (1 + 0.2 * root.small);
+    property <length> u: d / 112;
+    border-radius: Theme.radius;
+    clip: true;
+    background: #3d0c1c;
+    Rectangle {
+        width: root.width * 1.1;
+        height: self.width;
+        x: root.width * (0.15 + 0.5 * root.drift) - self.width / 2;
+        y: root.height * 1.1 - self.height / 2;
+        background: @radial-gradient(circle, #ff7a4f99 0%, #ff7a4f00 50%);
+    }
+    Rectangle {
+        width: root.width * 0.8;
+        height: self.width;
+        x: root.width * (0.95 - 0.45 * root.drift) - self.width / 2;
+        y: -root.height * 0.2 - self.height / 2;
+        background: @radial-gradient(circle, #ffc46b66 0%, #ffc46b00 50%);
+    }
+    TouchArea {
+        clicked => { DjCard.poke(); }
+    }
+    // The strip it shrinks to, fading in once it's nearly there.
+    Text {
+        x: 24px;
+        y: (root.height - 40px) / 2;
+        width: root.width - root.d - 32px;
+        height: 22px;
+        text: DjCard.count;
+        color: white;
+        opacity: max(0, (root.small - 0.5) / 0.5);
+        font-size: 17px;
+        font-weight: 800;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    Text {
+        x: 24px;
+        y: (root.height - 40px) / 2 + 22px;
+        width: root.width - root.d - 32px;
+        height: 18px;
+        text: DjCard.come-back;
+        color: #ffffff;
+        opacity: 0.7 * max(0, (root.small - 0.5) / 0.5);
+        font-size: 14px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    // The card's words, bars and label fade as it shrinks.
+    property <float> card-alpha: max(0, 1 - root.small / 0.4);
+    Text {
+        x: 24px;
+        y: 14px;
+        opacity: root.card-alpha;
+        width: root.width - root.d - 32px;
+        height: 34px;
+        text: DjCard.word;
+        color: white;
+        font-size: 26px;
+        font-weight: 800;
+        vertical-alignment: center;
+        overflow: clip;
+        wrap: no-wrap;
+    }
+    Text {
+        x: 24px;
+        y: 48px;
+        width: root.width - root.d - 32px;
+        height: 20px;
+        text: DjCard.line;
+        color: #ffffff;
+        opacity: 0.7 * DjCard.line-alpha * root.card-alpha;
+        font-size: 15px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    // A bar for each step, filling as that step really gets done.
+    for i in 4: Rectangle {
+        x: 24px + i * 28px;
+        y: 80px;
+        opacity: root.card-alpha;
+        width: 24px;
+        height: 4px;
+        border-radius: 2px;
+        background: #ffffff2e;
+        Rectangle {
+            x: 0;
+            width: parent.width * (i < DjCard.step ? 1 : i == DjCard.step ? DjCard.fill : 0);
+            height: parent.height;
+            border-radius: 2px;
+            background: white;
+        }
+    }
+    Text {
+        x: 24px + 4 * 28px + 6px;
+        y: 74px;
+        height: 16px;
+        text: DjCard.label;
+        opacity: root.card-alpha;
+        color: #ffffffb3;
+        font-size: 13px;
+        font-weight: 700;
+        vertical-alignment: center;
+    }
+    Rectangle {
+        x: root.width - root.d - 6px * root.small;
+        y: (root.height / 2 - 63 * root.u) * root.small;
+        width: root.d;
+        height: root.d;
+        Image {
+            width: root.d; // centred
+            height: root.d; // centred
+            source: @image-url("dj/record.svg");
+            transform-rotation: DjCard.spin * 1deg;
+            transform-origin: { x: 50 * root.u, y: 63 * root.u };
+        }
+        // Dust, breath and crumbs, drawn where they are, between pixels.
+        for b in DjCard.bits: Rectangle {
+            x: b.x * root.u;
+            y: b.y * root.u;
+            width: b.w * root.u;
+            height: b.h * root.u;
+            border-radius: min(self.width, self.height) / 2;
+            background: b.c;
+            opacity: b.a;
+            transform-rotation: 0.01deg;
+        }
+        // The arm's base stays put; the arm turns on it. Both fade in the strip.
+        Rectangle {
+            opacity: 1 - root.small;
+            x: (95 - 8.5) * root.u;
+            y: (19 - 8.5) * root.u;
+            width: 17 * root.u;
+            height: 17 * root.u;
+            border-radius: self.width / 2;
+            background: #1b1b20;
+            border-width: 1 * root.u;
+            border-color: #ffffff30;
+        }
+        Image {
+            opacity: 1 - root.small;
+            x: (95 - 20) * root.u;
+            y: (19 - 12) * root.u;
+            width: 100 * root.u;
+            height: 34 * root.u;
+            source: @image-url("dj/arm.svg");
+            transform-rotation: DjCard.turn * 1deg;
+            transform-origin: { x: 20 * root.u, y: 12 * root.u };
+        }
+        Rectangle {
+            opacity: 1 - root.small;
+            x: (95 - 3.5) * root.u;
+            y: (19 - 3.5) * root.u;
+            width: 7 * root.u;
+            height: 7 * root.u;
+            border-radius: self.width / 2;
+            background: #ececf0;
+        }
+        if DjCard.donut > 0: Image {
+            x: 0;
+            y: (78 + (1 - DjCard.donut) * 26) * root.u;
+            width: 30 * root.u;
+            height: 30 * root.u;
+            opacity: DjCard.donut;
+            source: DjCard.bites == 0 ? @image-url("dj/donut-0.svg") : DjCard.bites == 1 ? @image-url("dj/donut-1.svg") : DjCard.bites == 2 ? @image-url("dj/donut-2.svg") : @image-url("dj/donut-3.svg");
+            transform-rotation: 0.01deg;
+        }
+    }
+}
+
+// Library's sign in card (tile 4 Connect Spotify, 5 Sign in to YouTube
+// Music): one short strip in the service's colour, its logo, the words and
+// a button at the end, the big faint logo behind clipped to the strip.
+export component SignInStrip inherits Rectangle {
+    in property <ItemData> item;
+    callback activated;
+    height: 88px;
+    border-radius: Theme.radius;
+    clip: true;
+    // The brand colours the Connections page uses.
+    background: root.item.tile == 4 ? #1db954 : #ff0000;
+    touch := TouchArea {
+        mouse-cursor: Scroll.active ? default : pointer;
+        clicked => { root.activated(); }
+    }
+    Image {
+        x: parent.width - self.width * 0.6;
+        y: (parent.height - self.height) / 2;
+        width: 180px;
+        height: 180px;
+        source: root.item.tile == 4 ? @image-url("spotify.svg") : @image-url("youtubemusic.svg");
+        colorize: #ffffff;
+        opacity: 0.12;
+    }
+    HorizontalLayout {
+        padding-left: 20px;
+        padding-right: 20px;
+        spacing: 16px;
+        alignment: stretch;
+        VerticalLayout {
+            alignment: center;
+            Image {
+                width: 44px;
+                height: 44px;
+                source: root.item.tile == 4 ? @image-url("spotify.svg") : @image-url("youtubemusic.svg");
+                colorize: #ffffff;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 3px;
+            horizontal-stretch: 1;
+            Text {
+                text: root.item.title;
+                color: #ffffff;
+                font-size: 17px;
+                font-weight: 700;
+                overflow: elide;
+            }
+            Text {
+                text: root.item.subtitle;
+                color: #ffffffd9;
+                font-size: 13px;
+                overflow: elide;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            PillButton {
+                text: root.item.tile == 4 ? "Connect" : "Sign in";
+                primary: true;
+                clicked => { root.activated(); }
+            }
+        }
+    }
+}
+
+export component Carousel inherits Rectangle {
+    in property <[ItemData]> cards;
+    // Still loading: no way to scroll yet.
+    property <bool> bones: root.cards.length > 0 && root.cards[0].bones;
+    callback activated(int);
+    callback play(int);
+    callback rested(int);
+    callback open(string);
+    // A card was right clicked: its id.
+    callback menu(int);
+    // Where its songs come from, as `show-menu` has it.
+    in property <int> song-source;
+    height: 236px;
+    clip: true;
+    flick := Scroller {
+        content-width: max(self.width, strip.preferred-width);
+        content-height: self.height;
+        animate content-x { duration: 300ms; easing: ease-out; }
+        strip := HorizontalLayout {
+            alignment: start;
+            for card in root.cards: Card {
+                opacity: Opening.at(self.absolute-position);
+                item: card;
+                song-source: root.song-source;
+                activated => { root.activated(card.id); }
+                play => { root.play(card.id); }
+                rested => { root.rested(card.id); }
+                open(b) => { root.open(b); }
+                menu => { root.menu(card.id); }
+            }
+        }
+    }
+    // The cards fade out at an edge with more past it, rather than being
+    // cut off there.
+    EdgeFades {
+        before: flick.content-x < 0;
+        after: flick.content-x > flick.width - flick.content-width;
+    }
+    if flick.content-x < 0: IconButton {
+        x: 4px;
+        y: 70px;
+        icon: Icons.left;
+        filled: true;
+        tip: "Scroll left";
+        clicked => { flick.content-x = min(0px, flick.content-x + flick.width * 0.8); }
+    }
+    if flick.content-x > flick.width - flick.content-width && !root.bones: IconButton {
+        x: root.width - 40px;
+        y: 70px;
+        icon: Icons.right;
+        filled: true;
+        tip: "Scroll right";
+        clicked => { flick.content-x = max(flick.width - flick.content-width, flick.content-x - flick.width * 0.8); }
+    }
+}
+
+// A thin bar at the right edge of a scrolling area, as Spotify draws it,
+// in place of the style's own. Drag it, or click above or below it to jump.
+// A page's only row of cards, wrapped onto as many lines as it needs. Each
+// card keeps the size it has in a carousel.
+// `wide`: music videos' wide cards (see VideoCards), whose lines are as tall.
+export global CardGrid {
+    // How many cards fit across `width`.
+    public pure function columns(width: length, wide: bool) -> int {
+        return max(1, floor(width / (wide ? VideoCards.step : 176px)));
+    }
+    public pure function height(width: length, count: int, wide: bool) -> length {
+        return ceil(count / columns(width, wide)) * 236px;
+    }
+}
+
+export component CardWrap inherits Rectangle {
+    in property <[ItemData]> cards;
+    in property <bool> wide;
+    callback activated(int);
+    callback play(int);
+    callback rested(int);
+    callback open(string);
+    callback menu(int);
+    property <int> columns: CardGrid.columns(self.width, root.wide);
+    height: CardGrid.height(self.width, root.cards.length, root.wide);
+    if !root.wide: Rectangle {
+        for card[i] in root.cards: Card {
+            opacity: Opening.at(self.absolute-position);
+            x: mod(i, root.columns) * 176px;
+            y: floor(i / root.columns) * 236px;
+            item: card;
+            activated => { root.activated(card.id); }
+            play => { root.play(card.id); }
+            rested => { root.rested(card.id); }
+            open(b) => { root.open(b); }
+            menu => { root.menu(card.id); }
+        }
+    }
+    if root.wide: Rectangle {
+        for card[i] in root.cards: VideoCard {
+            opacity: Opening.at(self.absolute-position);
+            x: mod(i, root.columns) * VideoCards.step;
+            y: floor(i / root.columns) * 236px;
+            card: card;
+            activated => { root.activated(card.id); }
+            rested => { root.rested(card.id); }
+            menu => { root.menu(card.id); }
+        }
+    }
+}
+
+export component Appear inherits Rectangle {
+    callback appeared;
+    init => { root.appeared(); }
+}
+
+// The heading above a shelf, with "Play all" and "Show all" when it has them.
+export component SectionHeader inherits Rectangle {
+    in property <string> title;
+    in property <bool> bones;
+    in property <bool> more;
+    in property <bool> play-all;
+    callback more-clicked;
+    callback play-all-clicked;
+    height: 56px;
+    heading := Heading {
+        x: 0;
+        y: 19px;
+        width: parent.width;
+        title: root.title;
+        bones: root.bones;
+        if root.play-all: PillButton {
+            opacity: heading.shown;
+            small: true;
+            text: "Play all";
+            clicked => { root.play-all-clicked(); }
+        }
+        if root.more: PillButton {
+            opacity: heading.shown;
+            small: true;
+            text: "Show all";
+            clicked => { root.more-clicked(); }
+        }
+    }
+}

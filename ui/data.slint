@@ -1,0 +1,877 @@
+// What the app's Rust code hands the windows: each list's rows and each
+// page's parts.
+
+
+// A line of a release's notes in the new-version dialog: kind 0 the
+// opening before any heading, 1 a heading, 2 a bullet point, 3 another
+// paragraph; its text with Markdown's bold and code.
+export struct NoteLine {
+    kind: int,
+    text: styled-text,
+}
+
+// A piece of a subtitle. A piece with a browse id opens that page when
+// clicked, such as an artist or an album.
+export struct Run {
+    text: string,
+    browse: string,
+    // All the text before this piece, to measure where it starts.
+    before: string,
+}
+
+// One line of a song's credits: the role, then the names under it.
+// One of a song's own beats in the transition editor's picture: x as a
+// share of its width (-1 to 2, as the song is drawn three pictures wide),
+// and the beat's number from a bar's start, so a bar falls every 4.
+export struct MixMark {
+    x: float,
+    n: int,
+}
+
+// A reason on the Report last mix dialog, a chip that toggles. `row` is
+// the line it sits on, as the card has no room to wrap freely.
+export struct ReportReason {
+    label: string,
+    picked: bool,
+    row: int,
+}
+
+// A reported mix on the Mixes to fix page (developers only): its two
+// songs, how many reported it and why, and the newest note.
+export struct FixMix {
+    from-id: string,
+    to-id: string,
+    from: string,
+    from-artist: string,
+    from-art: image,
+    to: string,
+    to-artist: string,
+    to-art: image,
+    // "3 reports • Came in too early 2 • Other 1".
+    about: string,
+    note: string,
+    busy: bool,
+}
+
+// A choice in a developer's Save menu (core `mix_editor::save_menu`): what
+// it does, by `SaveAct`'s number.
+export struct SaveChoice {
+    act: int,
+    title: string,
+    line: string,
+    enabled: bool,
+    danger: bool,
+}
+
+// A saved mix on Share saved mixes (developers only): its two songs and
+// whether it's in the correction library.
+export struct SharedMix {
+    from-id: string,
+    to-id: string,
+    from: string,
+    from-artist: string,
+    to: string,
+    to-artist: string,
+    shared: bool,
+}
+
+// A song at one end of a transition, for the transition editor.
+export struct MixSong {
+    title: string,
+    artist: string,
+    art: image,
+    has-art: bool,
+    bpm: string,
+    camelot: string,
+    key-color: color,
+    // Whether the song has been analysed. Without it there is no waveform to
+    // draw, so the editor shows a skeleton of one.
+    analysed: bool,
+    // Why the two songs cannot be beat matched, shown on the tempo. Empty
+    // when they can, or beatmatching is off.
+    warning: string,
+}
+
+// Now playing's About the artist (`ArtistAboutCard`): their page's id,
+// name, audience ("17.1M monthly audience") and words. `pending` until the
+// page comes; not `shown` when the song has no artist page.
+export struct ArtistAbout {
+    shown: bool,
+    pending: bool,
+    id: string,
+    name: string,
+    line: string,
+    about: string,
+    picture: image,
+    has-picture: bool,
+    can-follow: bool,
+    followed: bool,
+}
+
+// One line of the Credits card. From YouTube Music it is a role and its names;
+// from Spotify, a person: `names` is their name and `role` their roles.
+export struct CreditData {
+    role: string,
+    names: string,
+    // Still on its way: a line the height of a real one, with Bones over it,
+    // so the card is there already and only its values shimmer.
+    pending: bool,
+    // A person, drawn as a row of its own that opens `link`.
+    person: bool,
+    letter: string,
+    art: image,
+    has-art: bool,
+    link: string,
+    // The line under the others naming where the credits came from.
+    foot: bool,
+}
+
+// One of a video's chapters: its title, where it starts as the list shows
+// it ("4:09"), and in seconds.
+export struct ChapterRow {
+    title: string,
+    time: string,
+    seconds: float,
+}
+
+export struct ItemData {
+    id: int,
+    // Still on its way: the words are made up, and only their room shows
+    // (`Words`, src/bones.rs).
+    bones: bool,
+    // Something that plays by itself, so it can be dragged as a song.
+    song: bool,
+    // The song, album, playlist or artist id, to tell if it is playing.
+    key: string,
+    title: string,
+    subtitle: string,
+    // A playlist with mix mode on: its line says "Mixed playlist", with the mix mark.
+    mixed: bool,
+    // The line under its title on a card and its links, worded the same for
+    // every card (the core's `item_line`).
+    card-line: string,
+    card-runs: [Run],
+    // Why it was picked, on a Daily discover card: "Sounds like X by Y".
+    because: string,
+    // The subtitle cut into pieces, when some of it links somewhere.
+    // Empty means the subtitle is plain text.
+    runs: [Run],
+    // Its artists alone, from the song itself and never cut from a line,
+    // for the Artist column.
+    by: string,
+    by-runs: [Run],
+    // The subtitle beside an Album column: "Video • Eminem".
+    beside-album: string,
+    beside-album-runs: [Run],
+    album: string,
+    album-browse: string,
+    // YouTube Music's count of its plays ("10M plays"), on an album's and an
+    // artist's Popular rows, which show it in a column of its own.
+    plays: string,
+    duration: string,
+    art: image,
+    has-art: bool,
+    // Explore's own pages, which YouTube Music gives no art: drawn as a
+    // tile of colour with an icon instead. 0 none, 1 New releases,
+    // 2 Charts, 3 Moods & genres. Library's sign in cards too: 4 Connect
+    // Spotify, 5 Sign in to YouTube Music, on the service's colour.
+    tile: int,
+    round: bool,
+    // A video among search results: its art is the frame's 16:9.
+    wide: bool,
+    // Saved on this computer.
+    downloaded: bool,
+    // Being downloaded, or waiting its turn, and how far it has got (0 to 1).
+    downloading: bool,
+    progress: float,
+    // Marked explicit: an E badge before the subtitle, or after the title
+    // when there is none.
+    explicit: bool,
+    // REMIX, LIVE or COVER, a badge beside that one; "" for the usual
+    // recording.
+    version: string,
+    // On a chart, the move since the last one: 0 none, 1 up, 2 down,
+    // 3 level.
+    trend: int,
+    // A Spotify song not matched to YouTube Music yet, or not there at
+    // all: drawn faded, with nothing to play.
+    pending: bool,
+    // A playlist's service, badged on its card: 0 none, 1 YouTube Music,
+    // 2 Spotify.
+    service: int,
+    // On a collaborative playlist: who added the song, and its vote while
+    // voting is on (votes, and mine: 0 none, 1 up, 2 down).
+    added-by: image,
+    has-added-by: bool,
+    // Everyone on the song, up to three, overlapping: who added it, or a
+    // Blend's listeners it is there for. A click shows who they are.
+    faces: [image],
+    can-vote: bool,
+    votes: int,
+    vote-mine: int,
+    // A podcast episode (EpisodeRow): its description, and its date and length.
+    about: string,
+    episode-line: string,
+    // In the queue: its tempo and key, empty until it has been analysed.
+    bpm: string,
+    camelot: string,
+    key-color: color,
+}
+
+// What a row of Quick access in the side menu is, beside its ItemData: a
+// folder (its name in the ItemData's title), with how many pins are in it
+// and whether it is open, or a pin, at depth 1 when it sits in an open
+// folder.
+export struct PinRow {
+    folder: bool,
+    open: bool,
+    depth: int,
+    count: int,
+    // Its place among the rows shown, from the top; a pin in a closed
+    // folder has its folder's, tucked under it.
+    slot: int,
+    // Not tucked away in a closed folder.
+    shown: bool,
+    // A playlist of the user's own, or their likes, so a dragged song can be
+    // dropped on it.
+    takes: bool,
+}
+
+// A member of a collaborative playlist, on its Collaborate panel: what
+// their menu offers besides View channel, such as Remove.
+// Someone on a playlist's song, for its people card: their face, name,
+// and what they did ("Added this song", "Listened to this artist").
+export struct SongPerson {
+    face: image,
+    name: string,
+    note: string,
+}
+
+export struct CollabMember {
+    name: string,
+    role: string,
+    avatar: image,
+    has-avatar: bool,
+    actions: [string],
+}
+
+// An artist on the Mix panel, and whether it is picked.
+export struct MixArtistRow {
+    name: string,
+    avatar: image,
+    has-avatar: bool,
+    picked: bool,
+}
+
+// A filter chip on the Mix page's Adjust, and its place among them all.
+export struct MixChip {
+    label: string,
+    on: bool,
+    index: int,
+}
+
+// A group of filters, shown as a line of its own.
+export struct MixChipLine {
+    chips: [MixChip],
+}
+
+// A pick in the Mix page's top row: which artist, and its picture.
+export struct MixPick {
+    index: int,
+    avatar: image,
+    has-avatar: bool,
+}
+
+// kind: 0 section header, 1 list item, 2 row of cards, 3 load more marker,
+//       4 page hero (drawn from AppWindow.header), 5 text block (title holds
+//       the text), 6 column header for a track list, 7 the top result
+//       of a search, 10 a grid of songs four to a column, 11 a row of
+//       music videos, 12 Home's mood chips, 13 a page's only row of
+//       cards, wrapped, 21 a podcast's episode (EpisodeRow)
+// style (kind 1 only): 0 art, 1 numbered with no art, 2 numbered with art
+// Somewhere else an artist is (the core's `artist_links`).
+export struct ArtistLink {
+    icon: string,
+    name: string,
+    url: string,
+}
+
+export struct RowData {
+    kind: int,
+    // Standing in for a row still on its way: drawn as Bones, not to be used.
+    bones: bool,
+    title: string,
+    // kind 8: the line under the heading.
+    subtitle: string,
+    item: ItemData,
+    cards: [ItemData],
+    style: int,
+    // The 1-based track number, for styles 1 and 2.
+    number: int,
+    // Edit order: the song's place when editing began, 1-based, when it
+    // was dragged and isn't back there; 0 otherwise.
+    was: int,
+    // kind 0: shows a "Show all" button.
+    more: bool,
+    more-id: int,
+    // kind 0: shows "Play all" when play-count is above 0, playing that
+    // many page items from the id play-from.
+    play-from: int,
+    play-count: int,
+    // Mix mode: the song's tempo and Camelot key, empty while unknown, and
+    // the key's colour on the wheel.
+    bpm: string,
+    camelot: string,
+    key-color: color,
+    // Mix mode: the transition into the next song, like "Auto". Empty for
+    // the last song.
+    mix: string,
+    // Mix mode: the correction library has a mix for that transition.
+    mix-verified: bool,
+    // Mix mode: 0 tempo and key known, 1 being analyzed, 2 waiting its
+    // turn, 3 not on this computer yet, so analyzed once it plays, 4 being
+    // fetched from the community's analyses on the server.
+    analysis: int,
+    // How far along the analysis is, 0 to 1, while it is being analyzed.
+    analysis-progress: float,
+    // kind 7: the result's cover, blurred, behind the card.
+    backdrop: image,
+    // Where the row starts down the page (`row-top`), from Rust's tally:
+    // the rows above's fixed heights in pixels, and how many above have
+    // heights that vary (the hero, a transition chip, wrapped cards).
+    top: float,
+    heroes-before: int,
+    mixed-before: int,
+    wrapped-cards-before: int,
+    asides-before: int,
+    // A song the search in the page leaves out: Rust keeps its row, but the
+    // list drawn is only of the others.
+    hidden: bool,
+}
+
+// How many page rows there are of each kind, for the list's whole height
+// (`rows-total`). `rows` is all those shown, to tell the tally is current.
+export struct RowTally {
+    rows: int,
+    // kind 0
+    headings: int,
+    // kind 1: rows of style 1, the shorter numbered ones, are counted
+    // apart, and of the rest those in mix mode with a transition chip.
+    songs: int,
+    short-songs: int,
+    // A list in the Compact view: its own songs a line each.
+    dense-songs: int,
+    mixed: int,
+    // kinds 2 and 11
+    cards: int,
+    // kind 21
+    episodes: int,
+    heroes: int,
+    abouts: int,
+    columns: int,
+    tops: int,
+    eights: int,
+    nines: int,
+    grids: int,
+    chips: int,
+    // Kinds 22 and 23: the height of Home's top and what stands in under it.
+    home: length,
+    // kind 13, and every card in them.
+    wrapped: int,
+    wrapped-cards: int,
+    // Those cards are music videos' wide ones (kind 13 style 1).
+    wrapped-wide: bool,
+    // kind 20: an artist's column of the listener's own, whose room in the
+    // list depends on the window's width.
+    asides: int,
+    others: int,
+}
+
+// An artist page's column beside Popular (under it on a narrow page): the
+// listener's own songs by the artist, and the artist's latest release.
+export struct ArtistAside {
+    // "60 songs", empty when the listener has none of theirs.
+    songs: string,
+    // "Liked and saved, by Don Toliver".
+    songs-line: string,
+    // How many is still being counted, and those words made up.
+    songs-bones: bool,
+    latest: ItemData,
+    has-latest: bool,
+    // Out this year: tagged "Out now".
+    latest-new: bool,
+}
+
+// Shown in the place of a page that couldn't load: the core's words.
+export struct CannotLoad {
+    title: string,
+    line: string,
+    downloads: bool,
+}
+
+// A page's download button, as the core words it (offline/page.rs).
+// step: 0 no songs to save, 1 not saved, 2 on its way, 3 saved. far is how
+// much is saved (0 to 1), percent -1 while it waits.
+export struct PageDownload {
+    step: int,
+    far: float,
+    label: string,
+    short: string,
+    percent: int,
+    words: string,
+}
+
+// The top of a detail page.
+// kind: 0 none (the plain title strip), 1 artist, 2 album, 3 playlist,
+//       4 single or EP, 5 podcast, 6 profile, 7 other
+export struct PageHeader {
+    kind: int,
+    // Only the play button and the title, on one line: a list taken from
+    // a bigger one (an artist's liked songs), whose cover and words would
+    // only repeat its name.
+    slim: bool,
+    // The page is on its way: its words are made up (see ItemData.bones).
+    bones: bool,
+    // Its banner's picture couldn't be had, so none is on its way.
+    art-missing: bool,
+    label: string,
+    title: string,
+    // One line under the title, cut short: an album's or playlist's own
+    // words about itself. An artist's stay in About, at the page's foot.
+    description: string,
+    byline: string,
+    byline-browsable: bool,
+    meta: string,
+    art: image,
+    has-art: bool,
+    round: bool,
+    // The art is a wide banner, drawn across the whole hero.
+    banner: bool,
+    // No art of its own: a tile with the download icon, for Downloads.
+    icon-tile: bool,
+    can-play: bool,
+    can-shuffle: bool,
+    // Its own menu, behind the dots, has something in it.
+    has-menu: bool,
+    can-follow: bool,
+    followed: bool,
+    can-like: bool,
+    liked: bool,
+    // A playlist, which can be played in mix mode, and whether it is.
+    can-mix: bool,
+    mixing: bool,
+    // A Tonearm mix, which always mixes: the Mix button stays on.
+    mix-locked: bool,
+    download: PageDownload,
+    // A playlist's service, shown by its label: 0 none, 1 YouTube Music,
+    // 2 Spotify.
+    service: int,
+    // A collaborative playlist: its members' avatars stand in for the
+    // owner's name and open Collaborate.
+    collaborative: bool,
+    members: [image],
+    // A Blend or Taste match: who it is for, beside the owner's name.
+    listeners: [image],
+    // Its songs have people on them (who added each, or who it's for):
+    // the list keeps a column for their faces.
+    people: bool,
+    // An artist's links elsewhere, found after the page has come, and
+    // whether they still are being found.
+    links: [ArtistLink],
+    links-coming: bool,
+    // Its songs can be voted on: the list has a votes column.
+    voting: bool,
+    // A playlist of the user's own: chips under the actions to add songs
+    // and edit its details.
+    own: bool,
+    // Its songs are a list under column titles, which can be searched and
+    // sorted from the actions' right end.
+    has-list: bool,
+    // A release not out yet: the day it comes out ("OUT FRIDAY 8 JANUARY
+    // 2027"), and the time left to it, ticking: days, then hours, minutes
+    // and seconds as two digits. The day is empty for any other page.
+    countdown-day: string,
+    countdown: [string],
+    // A Tonearm mix (docs/tonearm-dj.md, "The cover: strips"): its
+    // art's three strips, each 15% taller than it shows, sliding over the
+    // scene's deep colour while dj-moving, and the number on it ("01",
+    // "Radio"). The label is its line above the title, after the bars.
+    dj: bool,
+    dj-strips: [image],
+    dj-deep: color,
+    dj-number: string,
+    dj-moving: bool,
+}
+
+// A playlist's service as its official logo, in full colour: 1 YouTube
+// Music, 2 Spotify. Spotify's waves are cut out of its circle, so a black
+// disc behind shows them black, as Spotify draws them on dark.
+export component ServiceBadge inherits Rectangle {
+    in property <int> service;
+    in property <length> size: 22px;
+    width: root.size;
+    height: root.size;
+    border-radius: root.size / 2;
+    drop-shadow-blur: 6px;
+    drop-shadow-color: #00000080;
+    if root.service == 2: Rectangle {
+        x: root.size * 0.08;
+        y: root.size * 0.08;
+        width: root.size * 0.84;
+        height: root.size * 0.84;
+        border-radius: self.width / 2;
+        background: #000000;
+    }
+    Image {
+        width: root.size; // centred
+        height: root.size; // centred
+        source: root.service == 2 ? @image-url("spotify-color.svg") : @image-url("youtubemusic-color.svg");
+    }
+}
+
+// A Cast device in the cast menu. `kind` is 0 for a speaker, 1 for a TV or
+// anything else with a screen, 2 for a speaker group.
+export struct CastDevice {
+    name: string,
+    model: string,
+    kind: int,
+}
+
+// One of the account's other devices online, in the Devices panel's
+// Tonearm Connect section. `kind` as in CastLine: 3 a computer, 4 a phone.
+export struct ConnectDevice {
+    name: string,
+    subtitle: string,
+    kind: int,
+}
+
+// One of the Tonearm account's devices, for its list in Settings.
+// An AI assistant connected to the Tonearm account, for Settings.
+export struct ConnectedAssistant {
+    name: string,
+    // "Connected 3 days ago • last used 5 minutes ago"
+    about: string,
+}
+
+export struct AccountDevice {
+    name: string,
+    // "phone", "tablet" or "computer", for its icon.
+    kind: string,
+    // Make and model; empty when unknown.
+    model: string,
+    // "just now", "5 minutes ago"
+    seen: string,
+    current: bool,
+}
+
+// Someone in the Party, for the queue's Party header.
+export struct PartyMember {
+    id: string,
+    name: string,
+    // "Host", "Host, away", "Added 3 songs", "Joined", "Away".
+    line: string,
+    letter: string,
+    color: color,
+    host: bool,
+}
+
+// Who in the Party added a queued song, as a round letter avatar. An empty
+// letter for songs nobody in it added: the radio's, autoplay's, your own.
+// While the Party votes on what plays next, its votes too, and whether yours
+// is among them.
+export struct PartyAdder {
+    letter: string,
+    color: color,
+    voting: bool,
+    votes: int,
+    voted: bool,
+    // Yours, in a Party that takes turns: it has a swap button.
+    swaps: bool,
+}
+
+// A friend in Friend activity (docs/friends.md): who, and what they play or
+// last played ("Listening now", or how long ago in `when`), and the Party
+// they host. `asked` once this account asked to join it, `invited` once it
+// invited them to its own.
+export struct FriendRow {
+    id: string,
+    name: string,
+    username: string,
+    letter: string,
+    picture: image,
+    has-picture: bool,
+    song: string,
+    artist: string,
+    art: image,
+    has-art: bool,
+    when: string,
+    playing: bool,
+    party: string,
+    asked: bool,
+    invited: bool,
+    // In the Party this computer is in.
+    beside: bool,
+    // Their Last.fm name, when they show their stats to friends.
+    lastfm: string,
+}
+
+// Someone in Friends' search or requests. standing: 0 none, 1 friends,
+// 2 asked by this account, 3 asking this account, 4 this account.
+// A row of a Last.fm top list on the profile.
+export struct LastfmRow {
+    name: string,
+    // The artist, for a song or an album.
+    detail: string,
+    // As "42 plays".
+    plays: string,
+}
+
+// A lossless file that matched no song: its name and why.
+export struct LocalMiss {
+    name: string,
+    detail: string,
+}
+
+// Someone's Last.fm stats as shown: `busy` while they load, `error` when
+// Last.fm couldn't give them, the totals already written out ("12,345",
+// "2019", or "–").
+export struct LastfmView {
+    busy: bool,
+    error: string,
+    scrobbles: string,
+    since: string,
+    artists: [LastfmRow],
+    songs: [LastfmRow],
+    albums: [LastfmRow],
+}
+
+// How a song in Tonearm Lab goes.
+export enum LabStage { idle, queued, working, waiting, done, failed }
+
+// A song in Tonearm Lab: ticked, and how it goes or how often it was played.
+export struct LabSong {
+    item: ItemData,
+    on: bool,
+    // How often it was played, as "3 plays". Empty when not known.
+    plays: string,
+    stage: LabStage,
+    // Why it failed, in place of its line.
+    problem: string,
+}
+
+// A number written out and what it counts.
+export struct StatText {
+    value: string,
+    label: string,
+}
+
+// A bar of the listening chart: its label under it ("" for none), what it
+// is called in full, its time, and its height as a share of the tallest.
+export struct StatBar {
+    label: string,
+    name: string,
+    time: string,
+    share: float,
+}
+
+// The equaliser as shown (`tonearm_core::equaliser::Shown`).
+export struct EqualiserBand {
+    name: string,
+    // Where its knob sits: 0 at the bottom, 1 at the top.
+    at: float,
+    value: string,
+}
+
+export struct EqualiserView {
+    on: bool,
+    presets: [string],
+    bands: [EqualiserBand],
+}
+
+// An output on the Sound sync page (sound_sync_page.rs): its extra delay as
+// an index into `sound-labels`.
+export struct SoundOutput {
+    name: string,
+    line: string,
+    step: int,
+}
+
+// A play waiting to be told to Last.fm or YouTube Music.
+export struct WaitingPlay {
+    title: string,
+    line: string,
+}
+
+// Settings' Waiting to send page (waiting_page.rs).
+export struct WaitingView {
+    line: string,
+    can-send: bool,
+    lastfm: [WaitingPlay],
+    // How many more there are than the ones listed.
+    lastfm-more: int,
+    youtube: [WaitingPlay],
+    youtube-more: int,
+}
+
+// Listening stats as shown (`tonearm_core::listening::Shown`).
+export struct ListeningView {
+    loaded: bool,
+    tiles: [StatText],
+    bars: [StatBar],
+    average: string,
+    note: string,
+    songs: [ItemData],
+    artists: [ItemData],
+    albums: [ItemData],
+}
+
+// A playlist in Add to playlist: ticked when the song is in it.
+export struct SaveRow {
+    id: string,
+    spotify: bool,
+    title: string,
+    line: string,
+    art: image,
+    has-art: bool,
+    on: bool,
+}
+
+export struct FriendUser {
+    id: string,
+    name: string,
+    username: string,
+    letter: string,
+    picture: image,
+    has-picture: bool,
+    standing: int,
+}
+
+// A popup waiting for an answer: a friend request, a Party invite or an
+// ask to join, with its two buttons.
+export struct FriendPopup {
+    id: string,
+    title: string,
+    line: string,
+    letter: string,
+    picture: image,
+    has-picture: bool,
+    yes: string,
+    no: string,
+}
+
+// The devices' icons, as outlines in a 24 unit box, for CastLine, the
+// player bar's Devices button and the strip under it. The icon font has
+// none for devices. Kinds: 0 a speaker, 1 a TV, 2 a speaker group, 3 a
+// computer, 4 a phone, 5 headphones, 6 playing here (a speaker with a
+// device behind it).
+export global DeviceIcons {
+    public pure function shape(kind: int) -> string {
+        if kind == 0 { return "M8 3h8a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM12 10.5a3.5 3.5 0 1 0 0 7a3.5 3.5 0 1 0 0-7zM12 6.5h.01"; }
+        if kind == 1 { return "M4.5 5h15A1.5 1.5 0 0 1 21 6.5v10a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 16.5v-10A1.5 1.5 0 0 1 4.5 5zM8.5 21h7"; }
+        if kind == 2 { return "M4 4h5a1.5 1.5 0 0 1 1.5 1.5v13A1.5 1.5 0 0 1 9 20H4a1.5 1.5 0 0 1-1.5-1.5v-13A1.5 1.5 0 0 1 4 4zM15 4h5a1.5 1.5 0 0 1 1.5 1.5v13A1.5 1.5 0 0 1 20 20h-5a1.5 1.5 0 0 1-1.5-1.5v-13A1.5 1.5 0 0 1 15 4zM6.5 12a2 2 0 1 0 0 4a2 2 0 1 0 0-4zM17.5 12a2 2 0 1 0 0 4a2 2 0 1 0 0-4z"; }
+        if kind == 4 { return "M7.5 2.5h9A1.5 1.5 0 0 1 18 4v16a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 6 20V4a1.5 1.5 0 0 1 1.5-1.5zM11 18.5h2"; }
+        if kind == 5 { return "M3.5 16v-3.5a8.5 8.5 0 0 1 17 0V16M3.5 15.5A1.5 1.5 0 0 1 5 14h1.5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H5a1.5 1.5 0 0 1-1.5-1.5zM20.5 15.5A1.5 1.5 0 0 0 19 14h-1.5a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1H19a1.5 1.5 0 0 0 1.5-1.5z"; }
+        if kind == 6 { return "M11.5 3h7A1.5 1.5 0 0 1 20 4.5v15a1.5 1.5 0 0 1-1.5 1.5h-7A1.5 1.5 0 0 1 10 19.5v-15A1.5 1.5 0 0 1 11.5 3zM15 11.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5zM15 7h.01M7 5.5H5.5A1.5 1.5 0 0 0 4 7v10a1.5 1.5 0 0 0 1.5 1.5H7"; }
+        return "M5.5 5h13A1.5 1.5 0 0 1 20 6.5V15H4V6.5A1.5 1.5 0 0 1 5.5 5zM2.5 18.5h19";
+    }
+}
+
+// A synced pair on the Syncs page: the playlist it was made from, the one
+// it syncs to, and what can be done with it. `key` is its Spotify browse id.
+export struct SyncRowData {
+    key: string,
+    from-title: string,
+    from-label: string,
+    from-service: int,
+    from-art: image,
+    from-has-art: bool,
+    to-title: string,
+    to-label: string,
+    to-service: int,
+    to-art: image,
+    to-has-art: bool,
+    // "5 min ago", or "Syncing" while it does.
+    when: string,
+    // A sync of this pair is under way.
+    busy: bool,
+    // Removals waiting for the user, songs only one side has.
+    held: int,
+    missing: int,
+    can-undo: bool,
+}
+
+// One line of the right click menu. icon is one of the Icons glyphs.
+// Rust fills the list for the item clicked.
+export struct MenuEntry {
+    label: string,
+    // Under it, as the album it goes to.
+    detail: string,
+    // The first of a group, with a line between it and the one before.
+    divided: bool,
+    icon: string,
+    // What a click does, as Rust numbers it, or the list it opens beside the
+    // menu: one of `menu-lists`, from 1. 0 for none.
+    action: int,
+    opens: int,
+    // It is so already, as liked or pinned: the icon filled, in the accent.
+    on: bool,
+    // A group's name over its lines, with a line above it after the first.
+    heading: bool,
+    // The choice made, in a menu of choices: in the accent, with a tick.
+    chosen: bool,
+    // Offered but not open now, as sorting while Edit order is open: faint,
+    // and a click does nothing.
+    greyed: bool,
+}
+
+// A list one of the menu's lines opens beside it.
+export struct MenuList {
+    lines: [MenuEntry],
+}
+
+// A row under the search bar. kind 0 is a completed search, shown as
+// head in bold (what was typed) and tail after it. kind 1 is an item.
+// kind 2 is a recent search, its text in head.
+export struct SuggestData {
+    kind: int,
+    head: string,
+    tail: string,
+    item: ItemData,
+}
+
+export struct SyllableData {
+    text: string,
+    start: int,
+    end: int,
+    space: bool,
+    // When the word it is part of starts, which a click on it plays from.
+    word-start: int,
+}
+
+export struct LyricRow {
+    text: string,
+    syllables: [SyllableData],
+    start: int,
+    end: int,
+    // 0 words, 1 gap between lines, 2 interlude dots, 3 backing vocals,
+    // 4 translation
+    kind: int,
+    line: int,
+    // The first row of its line. The view scrolls to it.
+    first: bool,
+    // 0 left, 1 right, 2 centred: where the singer's lines sit.
+    align: int,
+    // The row drawn out of focus, a little and a lot, for lines away from
+    // the sung one. Empty until drawn. Each has `soft-pad` of clear room
+    // on every side, and is `soft-height` tall in all.
+    soft: image,
+    softer: image,
+    softest: image,
+    soft-pad: length,
+    soft-height: length,
+}
+
+// Up to two rows of a lyric line, as the mini player shows them.
+export struct MiniLyric {
+    rows: [LyricRow],
+}

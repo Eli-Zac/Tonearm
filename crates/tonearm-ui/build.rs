@@ -1,19 +1,62 @@
+/// The windows' source: app.slint and the files it is made of, read as one,
+/// each after those it imports, for the checks below.
+struct Ui {
+    text: String,
+    /// Each file's first line in `text`, counted from 0, and its name.
+    files: Vec<(usize, String)>,
+}
+
+impl Ui {
+    fn read(folder: &str, file: &str) -> Ui {
+        let mut ui = Ui { text: String::new(), files: Vec::new() };
+        ui.add(folder, file);
+        ui
+    }
+
+    fn add(&mut self, folder: &str, file: &str) {
+        // Slint's own, and the icon list `write_icons` makes.
+        if matches!(file, "std-widgets.slint" | "icons.slint") || self.files.iter().any(|(_, f)| f == file) {
+            return;
+        }
+        let path = format!("{folder}/{file}");
+        println!("cargo:rerun-if-changed={path}");
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+        for (_, from) in text.lines().filter_map(|l| l.split_once("} from \"")) {
+            self.add(folder, from.trim_end_matches("\";"));
+        }
+        self.files.push((self.text.lines().count(), file.to_string()));
+        for line in text.lines() {
+            // Exported to the other files; the checks look for the bare name.
+            let bare = if file == "app.slint" { line } else { line.strip_prefix("export ").unwrap_or(line) };
+            self.text.push_str(bare);
+            self.text.push('\n');
+        }
+    }
+
+    /// Where line `n` of `text`, counted from 1, is: "ui/rows.slint:12".
+    fn at(&self, n: usize) -> String {
+        let (first, file) = self.files.iter().rev().find(|(first, _)| *first < n).expect("a line of a file");
+        format!("ui/{file}:{}", n - first)
+    }
+}
+
 fn main() {
     write_icons("../../assets/icons/icons.json", "../../ui/icons.slint");
-    check_icons("../../ui/app.slint");
-    check_page_edge("../../ui/app.slint");
-    check_list_edges("../../ui/app.slint");
-    check_overlays("../../ui/app.slint");
-    check_settings_rows("../../ui/app.slint");
-    check_centred("../../ui/app.slint");
-    check_hover_fades("../../ui/app.slint");
-    check_scrollers("../../ui/app.slint");
-    check_song_columns("../../ui/app.slint");
-    check_bones("../../ui/app.slint");
-    check_cover_rows("../../ui/app.slint");
-    check_play_signs("../../ui/app.slint");
-    check_opening("../../ui/app.slint");
-    check_components("../../ui/app.slint", "components.txt");
+    let ui = Ui::read("../../ui", "app.slint");
+    check_icons(&ui);
+    check_page_edge(&ui);
+    check_list_edges(&ui);
+    check_overlays(&ui);
+    check_settings_rows(&ui);
+    check_centred(&ui);
+    check_hover_fades(&ui);
+    check_scrollers(&ui);
+    check_song_columns(&ui);
+    check_bones(&ui);
+    check_cover_rows(&ui);
+    check_play_signs(&ui);
+    check_opening(&ui);
+    check_components(&ui, "components.txt");
     let config = slint_build::CompilerConfiguration::new().with_style("fluent-dark".into());
     slint_build::compile_with_config("../../ui/app.slint", config).expect("slint build failed");
 }
@@ -21,8 +64,8 @@ fn main() {
 /// Stops the build when a row or card works out its own play sign: they are
 /// all `PlayFace`, its face from `Now.face`, so each spins while its song
 /// loads and none says pause before it is heard.
-fn check_play_signs(path: &str) {
-    let text = std::fs::read_to_string(path).expect("ui/app.slint");
+fn check_play_signs(ui: &Ui) {
+    let text = ui.text.as_str();
     let mut inside = "";
     let mut wrong = Vec::new();
     for (i, line) in text.lines().enumerate() {
@@ -31,7 +74,7 @@ fn check_play_signs(path: &str) {
         }
         let own = line.contains("running: Now.playing") || (line.contains("Now.playing") && line.contains("Icons."));
         if own && inside != "PlayFace" {
-            wrong.push(format!("  ui/app.slint:{}: {}", i + 1, line.trim()));
+            wrong.push(format!("  {}: {}", ui.at(i + 1), line.trim()));
         }
     }
     if !wrong.is_empty() {
@@ -125,14 +168,14 @@ fn write_icons(source: &str, out: &str) {
 
 /// Stops the build at a component made to stand in for another while it
 /// loads: a row, card or page draws its own bones, so the two can't drift.
-fn check_bones(path: &str) {
-    let text = std::fs::read_to_string(path).expect("ui/app.slint");
+fn check_bones(ui: &Ui) {
+    let text = ui.text.as_str();
     let wrong: Vec<String> = text
         .lines()
         .enumerate()
         .filter_map(|(i, line)| {
             let name = line.strip_prefix("export ").unwrap_or(line).strip_prefix("component ")?.split(' ').next()?;
-            (name.contains("Skeleton") || name.ends_with("Bones")).then(|| format!("  ui/app.slint:{}: {name}", i + 1))
+            (name.contains("Skeleton") || name.ends_with("Bones")).then(|| format!("  {}: {name}", ui.at(i + 1)))
         })
         .collect();
     if !wrong.is_empty() {
@@ -145,8 +188,8 @@ fn check_bones(path: &str) {
 /// the cover is the same before, above and under it. A row whose box isn't
 /// round its cover says why on the line (`// uneven: no box`). A list page's
 /// song, which isn't an ArtRow, must take both from the same globals.
-fn check_cover_rows(path: &str) {
-    let text = std::fs::read_to_string(path).expect("ui/app.slint");
+fn check_cover_rows(ui: &Ui) {
+    let text = ui.text.as_str();
     let lines: Vec<&str> = text.lines().collect();
     let kinds: Vec<&str> = lines
         .iter()
@@ -164,7 +207,7 @@ fn check_cover_rows(path: &str) {
         for (j, l) in lines.iter().enumerate().skip(i + 1) {
             let t = l.trim_start();
             if depth == 1 && (t.starts_with("height:") || t.starts_with("art-x:")) && !t.contains("// uneven: ") {
-                wrong.push(format!("  ui/app.slint:{}: {t}", j + 1));
+                wrong.push(format!("  {}: {t}", ui.at(j + 1)));
             }
             depth += l.matches('{').count() as i32 - l.matches('}').count() as i32;
             if depth <= 0 {
@@ -186,13 +229,13 @@ fn check_cover_rows(path: &str) {
 /// own. Every glyph goes through `Icon`, the one element that sets the icon
 /// font, at the size of its `role` and the colour of its `tone`
 /// (assets/icons/icons.json), so the same icon looks the same everywhere.
-fn check_icons(path: &str) {
-    let text = std::fs::read_to_string(path).expect("ui/app.slint");
+fn check_icons(ui: &Ui) {
+    let text = ui.text.as_str();
     let lines: Vec<&str> = text.lines().collect();
     let mut wrong = Vec::new();
     for (i, line) in lines.iter().enumerate() {
         if line.contains("\"Phosphor") && !line.trim_start().starts_with("font-family: root.fill ? \"Phosphor-Fill\"") {
-            wrong.push(format!("  ui/app.slint:{}: the icon font set outside Icon", i + 1));
+            wrong.push(format!("  {}: the icon font set outside Icon", ui.at(i + 1)));
         }
         // An icon element (not a component built on one) sets no size or
         // colour: `Icon {`, `name := ArtGlyph {` or `if …: SaveMark {`.
@@ -207,7 +250,7 @@ fn check_icons(path: &str) {
                 let lt = l.trim_start();
                 let own = ["font-size:", "font-family:", "color:"].iter().any(|p| lt.starts_with(p));
                 if depth == 1 && l.len() - lt.len() == indent && own {
-                    wrong.push(format!("  ui/app.slint:{}: {lt}", j + 1));
+                    wrong.push(format!("  {}: {lt}", ui.at(j + 1)));
                 }
                 depth += l.matches('{').count() as i32 - l.matches('}').count() as i32;
                 if depth <= 0 {
@@ -224,9 +267,9 @@ fn check_icons(path: &str) {
 /// Stops the build when a component is not in the list of them, so a new one
 /// is only made once the shared ones were looked through, or when the list
 /// has one that is gone.
-fn check_components(path: &str, list: &str) {
+fn check_components(ui: &Ui, list: &str) {
     println!("cargo:rerun-if-changed={list}");
-    let text = std::fs::read_to_string(path).expect("ui/app.slint");
+    let text = ui.text.as_str();
     let made: Vec<&str> = text
         .lines()
         .filter_map(|l| l.strip_prefix("export ").unwrap_or(l).strip_prefix("component "))
@@ -235,10 +278,10 @@ fn check_components(path: &str, list: &str) {
     let list = std::fs::read_to_string(list).expect("components.txt");
     let listed: Vec<&str> = list.lines().filter(|l| !l.starts_with('#')).map(|l| l.split(':').next().unwrap_or(l).trim()).collect();
     if let Some(new) = made.iter().find(|c| !listed.contains(c)) {
-        panic!("ui/app.slint: {new} is a new component. Look in crates/tonearm-ui/components.txt for one that does its job or nearly does, and give that the setting it lacks. Only if there is none, add {new} there with what it is for.");
+        panic!("ui: {new} is a new component. Look in crates/tonearm-ui/components.txt for one that does its job or nearly does, and give that the setting it lacks. Only if there is none, add {new} there with what it is for.");
     }
     if let Some(gone) = listed.iter().find(|c| !made.contains(c)) {
-        panic!("crates/tonearm-ui/components.txt: {gone} is no longer in ui/app.slint; take its line out");
+        panic!("crates/tonearm-ui/components.txt: {gone} is no longer in ui/; take its line out");
     }
 }
 
@@ -246,8 +289,8 @@ fn check_components(path: &str, list: &str) {
 /// left out could not be scrolled up: the page under it took the scroll),
 /// leaves the one edge every overlay keeps, or opens from a button without
 /// growing out of it. And when a raised card is made anywhere but in it.
-fn check_overlays(path: &str) {
-    let text = std::fs::read_to_string(path).expect("ui/app.slint");
+fn check_overlays(ui: &Ui) {
+    let text = ui.text.as_str();
     // `overlay-open` and, right after it, the `dialog-open` it includes.
     let start = text.find("property <bool> overlay-open:").expect("ui/app.slint has no overlay-open");
     let dialogs = start + text[start..].find("property <bool> dialog-open:").expect("ui/app.slint has no dialog-open");
@@ -263,7 +306,7 @@ fn check_overlays(path: &str) {
                 Some(name) => format!("root.{name}-open"),
                 None => condition.to_string(),
             };
-            (!listed.contains(&open.as_str())).then(|| format!("  line {}: {open}", i + 1))
+            (!listed.contains(&open.as_str())).then(|| format!("  {}: {open}", ui.at(i + 1)))
         })
         .collect();
     if !missing.is_empty() {
@@ -274,7 +317,7 @@ fn check_overlays(path: &str) {
     let mut at = 0;
     for (i, line) in text.split_inclusive('\n').enumerate() {
         if line.contains("RaisedCard {") && !line.contains("// no overlay") && !(shared..end).contains(&at) {
-            panic!("ui/app.slint:{}: a raised card of its own; use Overlay, giving it the setting it lacks (CLAUDE.md, UI)", i + 1);
+            panic!("{}: a raised card of its own; use Overlay, giving it the setting it lacks (CLAUDE.md, UI)", ui.at(i + 1));
         }
         at += line.len();
     }
@@ -296,15 +339,15 @@ fn check_overlays(path: &str) {
             let inner = lines[j].trim_start();
             if depth == 1 {
                 if inner.starts_with("anchored: ") && !line.contains("-pop.shown") {
-                    wrong.push(format!("  ui/app.slint:{}: opens from a button without a Pop to grow out of it by", j + 1));
+                    wrong.push(format!("  {}: opens from a button without a Pop to grow out of it by", ui.at(j + 1)));
                 }
                 if inner.starts_with("inset: ") && inner != "inset: 0px;" {
-                    wrong.push(format!("  ui/app.slint:{}: an edge of its own ({inner})", j + 1));
+                    wrong.push(format!("  {}: an edge of its own ({inner})", ui.at(j + 1)));
                 }
                 // `Row {`, `if …: Row {` or `for …: Row {` straight in the content.
                 let element = inner.split(" {").next().unwrap_or(inner).rsplit(": ").next().unwrap_or(inner);
                 if ["PlaylistPickRow", "SongPickRow", "CollabMemberRow", "OverlayLinkRow", "ChoiceSetting"].contains(&element) {
-                    wrong.push(format!("  ui/app.slint:{}: a row outside an OverlayRow ({element})", j + 1));
+                    wrong.push(format!("  {}: a row outside an OverlayRow ({element})", ui.at(j + 1)));
                 }
             }
             depth += lines[j].matches('{').count() as i32 - lines[j].matches('}').count() as i32;
@@ -323,8 +366,8 @@ fn check_overlays(path: &str) {
 /// Stops the build when a part of Home's top is not in a `ComesIn`, or a
 /// page's rows are not `PageRow`s, or a row's items take no turn: it would be there at once while the rest
 /// of Home comes in. The greeting comes in its own way.
-fn check_opening(path: &str) {
-    let text = std::fs::read_to_string(path).expect("ui/app.slint");
+fn check_opening(ui: &Ui) {
+    let text = ui.text.as_str();
     let (mut inside, mut found) = (false, 0);
     let mut wrong = Vec::new();
     let lines: Vec<&str> = text.lines().collect();
@@ -334,7 +377,7 @@ fn check_opening(path: &str) {
         }
         let item = line.trim_start().starts_with("for ") && (line.contains(" in root.cards: ") || line.contains(" in root.chips: "));
         if item && lines.get(i + 1).is_none_or(|next| next.trim() != "opacity: Opening.at(self.absolute-position);") {
-            wrong.push(format!("  ui/app.slint:{}: {}", i + 1, line.trim()));
+            wrong.push(format!("  {}: {}", ui.at(i + 1), line.trim()));
         }
         let row = line.trim_start().starts_with("for row[index] in root.rows: ");
         let part = inside && line.ends_with(" {") && line.starts_with("    ") && !line.starts_with("     ") && !line.contains("=>") && !line.contains("function ");
@@ -344,7 +387,7 @@ fn check_opening(path: &str) {
         found += 1;
         let ok = if row { line.contains(": PageRow {") } else { line.contains("ComesIn {") || line.contains("HelloLine {") };
         if !ok {
-            wrong.push(format!("  ui/app.slint:{}: {}", i + 1, line.trim()));
+            wrong.push(format!("  {}: {}", ui.at(i + 1), line.trim()));
         }
     }
     assert!(found > 4, "ui/app.slint: Home's top and the page's rows were not found");
@@ -353,13 +396,13 @@ fn check_opening(path: &str) {
 
 /// Stops the build when a scroll area is not a `Scroller`: a mouse held down
 /// would scroll it, rather than drag what is under it.
-fn check_scrollers(path: &str) {
-    let text = std::fs::read_to_string(path).expect("ui/app.slint");
+fn check_scrollers(ui: &Ui) {
+    let text = ui.text.as_str();
     let raw: Vec<String> = text
         .lines()
         .enumerate()
         .filter(|(_, line)| line.trim_end().ends_with("Flickable {") && !line.starts_with("component Scroller "))
-        .map(|(i, line)| format!("  ui/app.slint:{}: {}", i + 1, line.trim()))
+        .map(|(i, line)| format!("  {}: {}", ui.at(i + 1), line.trim()))
         .collect();
     assert!(raw.is_empty(), "use Scroller for a scroll area, not Flickable:\n{}", raw.join("\n"));
 }
@@ -368,8 +411,8 @@ fn check_scrollers(path: &str) {
 /// beside its scroll thumb, so a list given its own `x` or width ran its rows
 /// under the thumb; it takes them from the `Edge` global, or says on the line
 /// why it has an edge of its own (`// own edge`).
-fn check_list_edges(path: &str) {
-    let text = std::fs::read_to_string(path).expect("ui/app.slint");
+fn check_list_edges(ui: &Ui) {
+    let text = ui.text.as_str();
     let lines: Vec<&str> = text.lines().collect();
     let mut wrong = Vec::new();
     for (i, line) in lines.iter().enumerate() {
@@ -389,7 +432,7 @@ fn check_list_edges(path: &str) {
                     && !rest.contains("// own edge")
                     && rest != "x: 0px;";
                 if by_hand {
-                    wrong.push(format!("ui/app.slint:{}: {rest}", j + 1));
+                    wrong.push(format!("{}: {rest}", ui.at(j + 1)));
                 }
             }
             depth += l.matches('{').count() as i32 - l.matches('}').count() as i32;
@@ -411,8 +454,8 @@ fn check_list_edges(path: &str) {
 /// row given `columns` from its item. The columns before one left out move
 /// into its place, out of line with their titles and the other rows. A column
 /// is there for the whole list, and empty where a song has nothing for it.
-fn check_song_columns(path: &str) {
-    let text = std::fs::read_to_string(path).expect("ui/app.slint");
+fn check_song_columns(ui: &Ui) {
+    let text = ui.text.as_str();
     let mut wrong = Vec::new();
     let (mut inside, mut found) = (false, 0);
     for (i, line) in text.lines().enumerate() {
@@ -424,7 +467,7 @@ fn check_song_columns(path: &str) {
         let given = line.trim_start().starts_with("columns: ");
         found += usize::from(part || given);
         if (part || given) && line.contains("item.") {
-            wrong.push(format!("  ui/app.slint:{}: {}", i + 1, line.trim()));
+            wrong.push(format!("  {}: {}", ui.at(i + 1), line.trim()));
         }
     }
     assert!(found > 3, "ui/app.slint: SongRow's columns were not found");
@@ -441,8 +484,8 @@ fn check_song_columns(path: &str) {
 /// A row's hover reaches past that edge at the left only (`Edge.row-x`,
 /// `Edge.row-width`): one reaching past at both ends is refused anywhere, as
 /// the buttons of the heading over it would end short of it.
-fn check_page_edge(path: &str) {
-    let text = std::fs::read_to_string(path).expect("ui/app.slint");
+fn check_page_edge(ui: &Ui) {
+    let text = ui.text.as_str();
     let lines: Vec<&str> = text.lines().collect();
     // The page's rows sit two levels inside its list; other lists of rows
     // (lyrics) are not pages.
@@ -472,7 +515,7 @@ fn check_page_edge(path: &str) {
                             _ => false,
                         };
                         if by_hand {
-                            wrong.push(format!("ui/app.slint:{}: {}", j + 1, rest.trim()));
+                            wrong.push(format!("{}: {}", ui.at(j + 1), rest.trim()));
                         }
                     }
                 }
@@ -486,10 +529,9 @@ fn check_page_edge(path: &str) {
     }
     for (n, line) in lines.iter().enumerate() {
         if line.contains("2 * (Edge.page - Edge.row)") || line.contains("parent.width + 2 * Edge.row") {
-            wrong.push(format!("ui/app.slint:{}: {} (ends past the page's edge)", n + 1, line.trim()));
+            wrong.push(format!("{}: {} (ends past the page's edge)", ui.at(n + 1), line.trim()));
         }
     }
-    println!("cargo:rerun-if-changed={path}");
     assert!(found > 0, "the edge check found no page rows: has the page list moved?");
     if !wrong.is_empty() {
         panic!("page rows placed by hand; take x and width from the Edge global:\n{}", wrong.join("\n"));
@@ -499,8 +541,8 @@ fn check_page_edge(path: &str) {
 /// Stops the build when Settings' first page has a row with a line under
 /// its name: each is a `SettingsPageRow`, which has none to set, and
 /// nothing there sets a `subtitle` (CLAUDE.md, UI).
-fn check_settings_rows(path: &str) {
-    let text = std::fs::read_to_string(path).expect("ui/app.slint");
+fn check_settings_rows(ui: &Ui) {
+    let text = ui.text.as_str();
     let lines: Vec<&str> = text.lines().collect();
     let first = lines
         .iter()
@@ -517,7 +559,7 @@ fn check_settings_rows(path: &str) {
         let t = line.trim_start();
         rows += t.starts_with("SettingsPageRow {") as usize;
         if t.starts_with("subtitle:") || t.starts_with("SubpageRow") {
-            wrong.push(format!("  ui/app.slint:{}: {t}", i + 1));
+            wrong.push(format!("  {}: {t}", ui.at(i + 1)));
         }
     }
     assert!(rows > 0, "the settings row check found no rows: has Settings' first page moved?");
@@ -534,9 +576,9 @@ fn check_settings_rows(path: &str) {
 /// instantly beside another that fades. The element takes an
 /// `animate <property> { duration: Fade.hover; }`; one meant to snap says
 /// `// instant` on its line.
-fn check_hover_fades(path: &str) {
+fn check_hover_fades(ui: &Ui) {
     const PROPS: [&str; 6] = ["background", "color", "border-color", "stroke", "fill", "opacity"];
-    let text = std::fs::read_to_string(path).expect("ui/app.slint");
+    let text = ui.text.as_str();
     let lines: Vec<&str> = text.lines().collect();
     let code = |i: usize| lines[i].split("//").next().unwrap_or("");
     let braces = |i: usize| code(i).matches('{').count() as i32 - code(i).matches('}').count() as i32;
@@ -594,7 +636,7 @@ fn check_hover_fades(path: &str) {
                 .is_some_and(|names| names.split(',').any(|n| n.trim() == *prop))
         });
         if !eases {
-            wrong.push(format!("  ui/app.slint:{}: {}", i + 1, t.trim_end()));
+            wrong.push(format!("  {}: {}", ui.at(i + 1), t.trim_end()));
         }
     }
     if !wrong.is_empty() {
@@ -611,7 +653,7 @@ fn check_hover_fades(path: &str) {
 /// its column, a page's colour starting halfway down its header). One meant
 /// to be centred says so with `// centred` on its size line; any other
 /// takes its place.
-fn check_centred(path: &str) {
+fn check_centred(ui: &Ui) {
     struct Element {
         name: String,
         line: usize,
@@ -621,7 +663,7 @@ fn check_centred(path: &str) {
         sized: Vec<(&'static str, usize)>,
         placed: Vec<&'static str>,
     }
-    let text = std::fs::read_to_string(path).expect("ui/app.slint");
+    let text = ui.text.as_str();
     let lines: Vec<&str> = text.lines().collect();
     let code = |l: &str| l.split("//").next().unwrap_or("").to_string();
     let declaration = |t: &str| {
@@ -716,7 +758,7 @@ fn check_centred(path: &str) {
                     for (axis, at) in &e.sized {
                         let place = if *axis == "width" { "x" } else { "y" };
                         if !e.placed.contains(&place) {
-                            wrong.push(format!("  ui/app.slint:{at}: {} ({}) has a {axis} and no {place}", e.name, e.line));
+                            wrong.push(format!("  {}: {} ({}) has a {axis} and no {place}", ui.at(*at), e.name, ui.at(e.line)));
                         }
                     }
                 }

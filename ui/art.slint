@@ -1,0 +1,320 @@
+// Covers, pictures and faces.
+
+import { IconRole, IconTone, Icons } from "icons.slint";
+import { Arriving, ArtGlyph, Fade, FitImage, Scroll, Theme } from "look.slint";
+import { Bone, Now, PlayFace } from "loading.slint";
+import { TipSource } from "controls.slint";
+
+// The thin line every cover and face has just inside its edge, so a dark one
+// still ends somewhere on a dark page. Not for one that runs to the edges of
+// what it is on.
+export component CoverLine inherits Rectangle {
+    border-width: 1px;
+    border-color: #ffffff26;
+}
+
+// The playing song's cover, fading from each song's to the next. The last
+// one stays until the next has come, or for a moment when there is none,
+// and a fade always finishes before another starts, so skipping through
+// songs never cuts either.
+export component SongCover inherits Rectangle {
+    in property <image> source;
+    in property <bool> has;
+    // Which song it is of: a sharper copy of the same one just takes over.
+    in property <int> song;
+    in property <float> whole;
+    property <image> none;
+    // Two places, b over a. Each new cover goes into the one not showing.
+    property <image> a;
+    property <image> b;
+    property <bool> has-a;
+    property <bool> has-b;
+    property <bool> on-b;
+    property <bool> has-shown: root.on-b ? root.has-b : root.has-a;
+    property <int> shown-song;
+    property <float> t: root.on-b ? 1 : 0;
+    animate t { duration: 450ms; easing: ease-in-out; }
+    function put() {
+        if root.on-b {
+            root.b = root.source;
+            root.has-b = root.has;
+        } else {
+            root.a = root.source;
+            root.has-a = root.has;
+        }
+        root.shown-song = root.song;
+    }
+    function fade() {
+        root.on-b = !root.on-b;
+        root.put();
+        fading.running = true;
+    }
+    function look() {
+        if root.has {
+            if root.has-shown && (root.song == root.shown-song || root.source == (root.on-b ? root.b : root.a)) {
+                root.put();
+            } else if !fading.running {
+                root.fade();
+            }
+        }
+    }
+    init => { root.put(); }
+    changed source => { root.look(); }
+    changed has => { root.look(); }
+    changed song => { root.look(); }
+    fading := Timer {
+        interval: 480ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            if root.on-b {
+                root.a = root.none;
+                root.has-a = false;
+            } else {
+                root.b = root.none;
+                root.has-b = false;
+            }
+            root.look();
+        }
+    }
+    Timer {
+        interval: 350ms;
+        running: !root.has && root.has-shown && !fading.running;
+        triggered => { root.fade(); }
+    }
+    FitImage {
+        source: root.a;
+        whole: root.whole;
+        opacity: root.has-b ? 1 : 1 - root.t;
+        visible: root.has-a && root.t < 1;
+    }
+    FitImage {
+        source: root.b;
+        whole: root.whole;
+        opacity: root.t;
+        visible: root.t > 0 && root.has-b;
+    }
+}
+
+// A picture on its way is always a Bone, and `has` always comes: one that
+// can't be had is sent a stand-in (`App::stand_in`).
+export component Art inherits Rectangle {
+    in property <image> source;
+    in property <bool> has;
+    in property <bool> round;
+    in property <length> corner: Theme.art-corner(root.height, root.round);
+    // One of Explore's pages without art (ItemData.tile): colour and an
+    // icon in place of the cover.
+    in property <int> tile;
+    // An animated cover laid over the still one, and how far it has faded in.
+    in property <image> motion;
+    in property <float> motion-t;
+    // The playing song's: fades from one song's cover to the next.
+    in property <bool> fades;
+    in property <int> song;
+    // Off where there may be nothing to show at all, as with no song playing.
+    in property <bool> coming: true;
+    // It fades in over its Bone when it had to be waited for.
+    property <bool> made;
+    init => { root.made = root.shown <= 1; }
+    property <float> shown: root.has && (root.made || !Arriving.now) ? 1 : 0;
+    animate shown { duration: root.has ? Fade.arrive : 0ms; easing: ease-out; }
+    // `shown` first, so it is always read: Slint skips the fade of one that isn't.
+    property <bool> still: (root.shown >= 1 || root.fades) && root.has;
+    background: root.still || motion-t > 0 ? transparent
+        : tile == 1 ? @linear-gradient(135deg, #ff4f7b 0%, #ff9a3c 100%)
+        : tile == 2 ? @linear-gradient(135deg, #2f7dff 0%, #22c7b8 100%)
+        : tile == 3 ? @linear-gradient(135deg, #8b4dff 0%, #e84fd0 100%)
+        : tile == 4 ? #1db954
+        : tile == 5 ? #ff0000
+        // Its Bone alone, the same shade as every other.
+        : root.coming ? transparent
+        : #232329;
+    border-radius: corner;
+    clip: true;
+    if root.coming && !root.still && root.motion-t <= 0 && root.tile == 0: Bone {
+        corner: 0;
+    }
+    if !root.has && root.tile == 1: ArtGlyph {
+        text: Icons.sparkle;
+        fill: false;
+        tone: IconTone.art;
+        box: root.height;
+    }
+    if !root.has && (root.tile == 4 || root.tile == 5): Image {
+        width: root.height * 0.4; // centred
+        height: self.width; // centred
+        source: root.tile == 4 ? @image-url("spotify.svg") : @image-url("youtubemusic.svg");
+        colorize: #ffffff;
+    }
+    // Charts: three bars, rising. Moods & genres: a smile. Stroked in a 24
+    // unit box; the icon font has neither.
+    if !root.has && (root.tile == 2 || root.tile == 3): Path {
+        width: root.height * 0.42; // centred
+        height: self.width; // centred
+        viewbox-width: 24;
+        viewbox-height: 24;
+        stroke: #ffffff;
+        stroke-width: root.height * 0.042;
+        stroke-line-cap: LineCap.round;
+        commands: root.tile == 2
+            ? "M 5 20 L 5 13 M 12 20 L 12 4 M 19 20 L 19 9"
+            : "M 12 2.5 A 9.5 9.5 0 1 0 12.01 2.5 M 7.5 14 Q 12 19 16.5 14 M 8.8 9.2 L 8.8 9.8 M 15.2 9.2 L 15.2 9.8";
+    }
+    if has && !root.fades: Image {
+        opacity: root.shown;
+        source: root.source;
+        width: 100%;
+        height: 100%;
+        image-fit: cover;
+    }
+    if root.fades: SongCover {
+        source: root.source;
+        has: root.has;
+        song: root.song;
+    }
+    if motion-t > 0: Image {
+        source: root.motion;
+        width: 100%;
+        height: 100%;
+        image-fit: cover;
+        opacity: root.motion-t;
+    }
+    // Over a picture its place in the page adds, too.
+    CoverLine {
+        z: 1;
+        border-radius: root.border-radius;
+    }
+}
+
+// The dark over a row's cover, in its shape, with the play sign or the bars.
+export component ArtShade inherits Rectangle {
+    in property <bool> round;
+    in property <int> face;
+    border-radius: Theme.art-corner(self.height, root.round);
+    background: #00000080;
+    PlayFace {
+        face: root.face;
+        tone: IconTone.art;
+        role: IconRole.small;
+    }
+}
+
+// A person's picture in Friends, or the first letter of their name on a
+// plain circle until there is one.
+export component Face inherits Rectangle {
+    in property <image> picture;
+    in property <bool> has-picture;
+    in property <string> letter;
+    width: 40px;
+    height: self.width;
+    border-radius: self.width / 2;
+    background: #ffffff1c;
+    clip: true;
+    if !root.has-picture: Text {
+        text: root.letter;
+        color: Theme.text;
+        font-size: root.width * 0.42;
+        font-weight: 700;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    if root.has-picture: Image {
+        source: root.picture;
+        width: 100%;
+        height: 100%;
+        image-fit: cover;
+    }
+    if root.has-picture: CoverLine { border-radius: root.border-radius; }
+}
+
+// A small sound wave, as five bars, for a transition set by hand. The
+// icon font has no such glyph, so it is drawn.
+export component WaveIcon inherits Rectangle {
+    in property <color> tint: Theme.text;
+    width: 13px;
+    height: 14px;
+    for bar[i] in [0.45, 0.8, 1.0, 0.65, 0.4]: Rectangle {
+        x: i * 2.75px;
+        y: (parent.height - self.height) / 2;
+        width: 1.5px;
+        height: parent.height * bar;
+        border-radius: 0.75px;
+        background: root.tint;
+    }
+}
+
+// The round play button at the top of a page. Usually a solid disc in the
+// accent colour with a dark triangle; in mix mode a brushed metal disc in a
+// glowing ring. The two fade into each other as mix mode turns on or off.
+export component PlayDisc inherits Rectangle {
+    in property <bool> mixed;
+    in property <length> size: 56px;
+    in property <string> tip;
+    callback clicked;
+    width: size;
+    height: size;
+    property <float> mix-level: mixed ? 1 : 0;
+    animate mix-level { duration: 300ms; easing: ease-in-out; }
+    property <bool> hot: (touch.has-hover && !Scroll.active);
+    // It plays the page that is open.
+    out property <int> face: Now.face(Now.page, Now.page != "" && Now.page == Now.from, true);
+    // The usual look.
+    Rectangle {
+        opacity: 1 - root.mix-level;
+        visible: self.opacity > 0.01;
+        border-radius: root.size / 2;
+        background: touch.pressed ? Theme.accent.darker(0.1) : root.hot ? Theme.accent.brighter(0.12) : Theme.accent;
+        animate background { duration: Fade.hover; }
+        PlayFace {
+            face: root.face;
+            tone: IconTone.dark;
+            role: IconRole.control;
+        }
+    }
+    // Mix mode: the ring glows, and a thin dark line parts it from the
+    // silver rim of the metal.
+    Rectangle {
+        opacity: root.mix-level;
+        visible: self.opacity > 0.01;
+        border-radius: root.size / 2;
+        background: root.hot ? Theme.accent.brighter(0.15) : Theme.accent;
+        drop-shadow-blur: root.hot ? 16px : 11px;
+        drop-shadow-color: Theme.accent.with-alpha(root.hot ? 0.8 : 0.6);
+        animate background, drop-shadow-blur, drop-shadow-color { duration: Fade.hover; }
+        Rectangle {
+            width: root.size - 6px; // centred
+            height: self.width; // centred
+            border-radius: self.width / 2;
+            background: #141414;
+            // The rim: lit at the top left and the bottom right.
+            Rectangle {
+                width: root.size - 8px; // centred
+                height: self.width; // centred
+                border-radius: self.width / 2;
+                background: @conic-gradient(#8e8e94 0deg, #c9c9ce 45deg, #6a6a70 90deg, #e6e6ea 140deg, #8a8a90 200deg, #5c5c62 270deg, #d8d8dc 315deg, #8e8e94 360deg);
+                // Brushed metal: light bands on the diagonal, dark across the middle.
+                Rectangle {
+                    width: root.size - 12px; // centred
+                    height: self.width; // centred
+                    border-radius: self.width / 2;
+                    background: @conic-gradient(#4a464c 0deg, #5e5a60 30deg, #2a272b 80deg, #1d1b1e 95deg, #6a666c 125deg, #a6a3a8 140deg, #5a565c 170deg, #3e3a40 220deg, #2a272b 265deg, #1d1b1e 275deg, #6a666c 305deg, #a6a3a8 320deg, #5a565c 345deg, #4a464c 360deg);
+                    PlayFace {
+                        face: root.face;
+                        tone: IconTone.art;
+                        role: IconRole.control;
+                    }
+                }
+            }
+        }
+    }
+    TipSource {
+        tip: root.tip;
+        hovered: (touch.has-hover && !Scroll.active);
+        pressed: touch.pressed;
+    }
+    touch := TouchArea {
+        mouse-cursor: Scroll.active ? default : pointer;
+        clicked => { root.clicked(); }
+    }
+}

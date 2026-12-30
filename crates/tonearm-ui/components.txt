@@ -1,4 +1,4 @@
-# Every component in ui/app.slint and what it is for. The UI crate's build
+# Every component in ui/ and what it is for. The UI crate's build
 # refuses one that isn't here. Before adding a line, look for a piece here
 # that does the job or nearly does: give that one the setting it lacks
 # instead (CLAUDE.md, UI). A new line says what it is for.

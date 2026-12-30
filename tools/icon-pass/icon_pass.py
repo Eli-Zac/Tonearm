@@ -1,12 +1,12 @@
 """Icon pass: every icon the Windows and Android builds use, side by side.
 
-Reads ui/app.slint and the Android build's Kotlin, finds each use of the
+Reads ui/*.slint and the Android build's Kotlin, finds each use of the
 Phosphor icon font, works out the size and weight it is drawn at, and
 writes one HTML page: a row per icon, the Windows build's uses on the left
 and the Android build's on the right, each at its size in the app (Windows
 px, Android dp, both as CSS px) over a 4 px grid, so sizes and weights can
 be compared by eye. Icons the two share sit in the same row. Shapes drawn
-as paths (the mixed mark, and any line drawing in app.slint) follow in a
+as paths (the mixed mark, and any line drawing in ui/*.slint) follow in a
 section of their own.
 
 Sizes come from each icon's role, as assets/icons/icons.json sets them; a
@@ -33,7 +33,7 @@ from pathlib import Path
 from fontTools.ttLib import TTFont
 
 ROOT = Path(__file__).resolve().parents[2]
-SLINT = ROOT / "ui" / "app.slint"
+SLINT = sorted((ROOT / "ui").glob("*.slint"))
 KOTLIN = ROOT / "android" / "app" / "src" / "main" / "java" / "app" / "tonearm"
 FONTS = {
     ("desktop", False): ROOT / "ui" / "phosphor.ttf",
@@ -93,6 +93,12 @@ class Drawn:
 
 def line_of(text: str, pos: int) -> int:
     return text.count("\n", 0, pos) + 1
+
+
+def slint_place(text: str, pos: int) -> str:
+    """The file and line of a place in the windows' files, read as one."""
+    start = text.rfind("// file: ", 0, pos)
+    return f"{text[start + 9:text.index(chr(10), start)]}:{line_of(text[start:], pos - start) - 1}"
 
 
 def matching(text: str, start: int, open_: str, close: str) -> int:
@@ -284,7 +290,7 @@ def desktop_uses(text: str) -> tuple[list[Use], dict[str, int]]:
         if el is None:
             continue
         sizes, fill = comps.resolve(el.kind, el.props)
-        uses.append(Use("desktop", name, icons[name], sizes, fill, f"app.slint:{line_of(text, m.start())} ({el.kind})"))
+        uses.append(Use("desktop", name, icons[name], sizes, fill, f"{slint_place(text, m.start())} ({el.kind})"))
     return uses, icons
 
 
@@ -308,7 +314,7 @@ def desktop_drawn(text: str) -> list[Drawn]:
         if "stroke" in props and props["stroke"] not in ("transparent",):
             sw = px_values(props.get("stroke-width", "1.5px"), "px")
             stroke = sw[0] if sw else 1.5
-        drawn.append(Drawn(owner, " ".join(cmds), width[0], float(box), stroke, f"app.slint:{line_of(text, m.start())}"))
+        drawn.append(Drawn(owner, " ".join(cmds), width[0], float(box), stroke, slint_place(text, m.start())))
     return drawn
 
 
@@ -563,7 +569,7 @@ def main() -> None:
     ap.add_argument("--out", default=str(ROOT / "target" / "icon-pass" / "icons.html"))
     out = Path(ap.parse_args().out)
 
-    slint = SLINT.read_text(encoding="utf-8")
+    slint = "".join(f"// file: {f.name}\n{f.read_text(encoding='utf-8')}" for f in SLINT)
     desk, desk_names = desktop_uses(slint)
     mob, mob_names = mobile_uses(kotlin_sources())
     drawn = desktop_drawn(slint)
@@ -621,7 +627,7 @@ def main() -> None:
 {''.join(rows)}
 </tbody></table>
 <h2>Drawn shapes</h2>
-<p class="lead">Marks drawn as paths rather than from the font: any line drawing in app.slint, then the shared shapes both builds draw (assets/icons/icons.json).</p>
+<p class="lead">Marks drawn as paths rather than from the font: any line drawing in the ui folder, then the shared shapes both builds draw (assets/icons/icons.json).</p>
 <div class="tiles">{drawn_section(drawn)}</div>
 </body></html>
 """

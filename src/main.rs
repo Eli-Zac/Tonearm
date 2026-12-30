@@ -12377,7 +12377,15 @@ mod tests {
 
     #[test]
     fn worded_buttons_are_not_pills() {
-        let ui = include_str!("../ui/app.slint");
+        let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/ui");
+        let files = std::fs::read_dir(folder).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|e| e == "slint"));
+        let pills: Vec<String> = files.flat_map(|file| pills_in(&file.file_name().unwrap().to_string_lossy(), &std::fs::read_to_string(&file).unwrap())).collect();
+        assert!(pills.is_empty(), "worded buttons shaped as pills (use self.height / 4, or mark an icon-only one // round):\n{}", pills.join("\n"));
+    }
+
+    /// The clickable shapes with words in them that are half their height
+    /// round, in a file of the windows.
+    fn pills_in(file: &str, ui: &str) -> Vec<String> {
         let lines: Vec<&str> = ui.lines().collect();
         let px = |s: &str| s.trim().strip_suffix("px").and_then(|n| n.trim().parse::<f32>().ok());
         let mut pills = Vec::new();
@@ -12408,10 +12416,10 @@ mod tests {
                 !(text.contains("Icons.") && !text.contains('"')) && !text.contains("letter")
             });
             if clicks && words {
-                pills.push(format!("ui/app.slint:{}: {}", i + 1, line.trim()));
+                pills.push(format!("ui/{file}:{}: {}", i + 1, line.trim()));
             }
         }
-        assert!(pills.is_empty(), "worded buttons shaped as pills (use self.height / 4, or mark an icon-only one // round):\n{}", pills.join("\n"));
+        pills
     }
 
     /// The phone's half of the same rule: a clickable shape with words in it

@@ -1,0 +1,416 @@
+// Dragging rows and songs, and the page following the mouse.
+
+import { Lift, Pointer, Scroll, Theme } from "look.slint";
+
+// The drag going on now, of whichever list: where the pointer is in the
+// window, for the label riding beside it, and whether the held row would
+// drop anywhere, for the pointer's look.
+export global DragNow {
+    in-out property <length> x;
+    in-out property <length> y;
+    in-out property <bool> aimless;
+    out property <MouseCursor> cursor: self.aimless ? MouseCursor.not-allowed : MouseCursor.grabbing;
+}
+
+// A row's press: a tap, a right click, or once it moves past `threshold`,
+// a drag, reported to the row's `DragList`.
+export component DragTouch inherits TouchArea {
+    in property <length> threshold: 6px;
+    // Nothing drags, as in a Party guest's queue; taps still work.
+    in property <bool> still;
+    out property <bool> dragging;
+    // A drag just ended: the click that comes with its release is no tap.
+    property <bool> dropped;
+    callback begin();
+    // How far the pointer has moved since the press, and where the press
+    // was in the window.
+    callback drag(length, length);
+    callback drop();
+    // The list took the mouse away mid drag, as when the row scrolls out of
+    // view. The drag carries on from the `DragList`.
+    callback loose();
+    callback tapped();
+    // A right click.
+    callback menu();
+    mouse-cursor: root.dragging ? DragNow.cursor : Scroll.active ? default : pointer;
+    pointer-event(event) => {
+        if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+            root.menu();
+        }
+        if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+            root.dragging = false;
+            root.dropped = false;
+            root.begin();
+        }
+        if event.kind == PointerEventKind.up && event.button == PointerEventButton.left && root.dragging {
+            root.dragging = false;
+            root.dropped = true;
+            root.drop();
+        }
+        if event.kind == PointerEventKind.cancel && root.dragging {
+            root.dragging = false;
+            root.loose();
+        }
+    }
+    moved => {
+        if self.pressed && !root.still && !root.dragging && abs(self.mouse-y - self.pressed-y) > root.threshold {
+            root.dragging = true;
+        }
+        if root.dragging {
+            DragNow.x = self.absolute-position.x + self.mouse-x;
+            DragNow.y = self.absolute-position.y + self.mouse-y;
+            root.drag(self.mouse-y - self.pressed-y, self.absolute-position.y + self.pressed-y);
+        }
+    }
+    clicked => {
+        if !root.dragging && !root.dropped {
+            root.tapped();
+        }
+        root.dropped = false;
+    }
+}
+
+// What is held, riding just right of and under the pointer, inside the window.
+export component DragLabel inherits Rectangle {
+    in property <string> text;
+    width: min(words.preferred-width + 20px, 240px);
+    height: 28px;
+    border-radius: 6px;
+    background: Theme.raised;
+    drop-shadow-blur: 12px;
+    drop-shadow-offset-y: 4px;
+    drop-shadow-color: #00000080;
+    words := Text {
+        x: 10px;
+        width: parent.width - 20px;
+        text: root.text;
+        color: Theme.text;
+        font-size: 13px;
+        font-weight: 500;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+// One list's drag: which row is held, and where it would land. The rows
+// hold still while it moves, so a row aimed at stays where it was: the
+// held row leaves a faded copy in its place, a line shows the gap it
+// would drop into, and over the middle of a row that takes drops (a
+// folder) that row lights up instead. Place it among the window's last
+// children: while a drag is on it covers the window, so the drag carries
+// on even after the row loses the mouse (the list drops rows that scroll
+// out of view, and the press goes with them), and a press after a release
+// lost outside the window puts the row down.
+export component DragList inherits TouchArea {
+    // A row's height with its gap, and how many rows it may drop among.
+    in property <length> step;
+    in property <int> count;
+    // The list's scroll (two-way with its Flickable's content-y), height
+    // and content height, and how near its top or bottom a held row
+    // scrolls it.
+    in-out property <length> scroll;
+    in-out property <length> view;
+    in-out property <length> content;
+    // The list grown taller (the window made bigger) or its rows fewer:
+    // scrolled back in range, so its top isn't left cut off.
+    changed view => { root.scroll = max(root.scroll, min(0px, root.view - root.content)); }
+    changed content => { root.scroll = max(root.scroll, min(0px, root.view - root.content)); }
+    in property <length> edge-top;
+    in property <length> edge-bottom;
+    // Where the list really is. A ListView guesses the rows it hasn't made,
+    // so its `scroll` jumps as rows come and go: it gives its own here.
+    in property <length> at: root.scroll;
+    // The row stays under the pointer as the list moves, mouse still or not.
+    changed at => {
+        if root.from >= 0 {
+            root.follow(root.from, DragNow.y - root.anchor - root.at);
+        }
+    }
+    // Which way the held row scrolls the list: -1 up, 1 down, 0 not at an
+    // edge. On a timer, as a mouse held still sends nothing.
+    property <int> pull;
+    Timer {
+        interval: 16ms;
+        running: root.pull != 0;
+        triggered => {
+            root.scroll = root.pull > 0
+                ? max(root.scroll - Lift.scroll-step, min(0px, root.view - root.content))
+                : min(root.scroll + Lift.scroll-step, 0px);
+        }
+    }
+    // The row held, -1 when none; how far it has moved, and where its
+    // place is in the list.
+    out property <int> from: -1;
+    out property <length> offset;
+    out property <length> row-y;
+    // The gap it would drop into, from 0 above the first row to `count`
+    // under the last, -1 when it would drop into a row or stay put; the
+    // row it would drop into, -1 when none; and the place it would end up
+    // in, for a row that shows its number.
+    out property <int> gap: -1;
+    out property <int> into: -1;
+    out property <int> place: root.from < 0 ? -1 : root.gap < 0 ? root.from : root.gap > root.from ? root.gap - 1 : root.gap;
+    // Where the gap's line sits in the list.
+    out property <length> line-y: root.row-y + (root.gap - root.from) * root.step;
+    // Where the press was in the window, less the scroll at the time.
+    property <length> anchor;
+    // Escape mid drag: the rest of that press moves nothing.
+    property <bool> cancelled;
+    property <bool> loose;
+    // Whether row `i` takes the held row into it.
+    pure callback takes(int) -> bool;
+    // Dropped in a new place: from row, to the place it ends up in.
+    callback reordered(int, int);
+    // Dropped into a row that takes it.
+    callback dropped-into(int, int);
+    // The held row's title, for the label beside the pointer.
+    in property <string> label;
+    visible: root.loose;
+    mouse-cursor: DragNow.cursor;
+
+    // A press on a row: a drag may start again after an Escape.
+    public function begin() {
+        root.cancelled = false;
+    }
+
+    // Row `index`, whose place is `y` in the list, has moved `moved-by`
+    // since the press at `pressed-at` in the window.
+    public function grab(index: int, y: length, moved-by: length, pressed-at: length) {
+        if root.cancelled {
+            return;
+        }
+        root.row-y = y;
+        root.anchor = pressed-at - root.at;
+        root.follow(index, moved-by);
+        // Ready to take over. While the row keeps the mouse the window
+        // hears nothing, so this changes nothing.
+        root.loose = true;
+    }
+
+    // The row lost the mouse mid drag.
+    public function let-go() {
+        if !root.cancelled && root.from >= 0 {
+            root.loose = true;
+        }
+    }
+
+    function follow(index: int, moved-by: length) {
+        root.from = index;
+        // It stays near the list's rows: up to a whole row past the first
+        // or the last, so it never covers the line it would drop at.
+        let lowest = -(index + 1) * root.step;
+        let highest = (root.count - index) * root.step;
+        root.offset = clamp(moved-by, lowest, highest);
+        // Where its middle is, in rows from the top of the first.
+        let at = index + 0.5 + root.offset / root.step;
+        let row = floor(at);
+        let part = at - row;
+        if row >= 0 && row < root.count && row != index && part > 0.25 && part < 0.75 && root.takes(row) {
+            root.into = row;
+            root.gap = -1;
+        } else {
+            root.into = -1;
+            let gap = clamp(round(at), 0, root.count);
+            // Just above or under itself is where it already is.
+            root.gap = gap == index || gap == index + 1 ? -1 : gap;
+        }
+        DragNow.aimless = root.gap < 0 && root.into < 0;
+        let top = root.row-y + root.offset + root.at;
+        root.pull = top + root.step > root.view - root.edge-bottom && moved-by < highest ? 1
+            : top < root.edge-top && moved-by > lowest ? -1
+            : 0;
+    }
+
+    function clear() {
+        root.from = -1;
+        root.gap = -1;
+        root.into = -1;
+        root.offset = 0px;
+        root.pull = 0;
+        root.loose = false;
+        DragNow.aimless = false;
+    }
+
+    public function drop() {
+        root.cancelled = false;
+        if root.from >= 0 && root.into >= 0 {
+            root.dropped-into(root.from, root.into);
+        } else if root.from >= 0 && root.gap >= 0 {
+            root.reordered(root.from, root.place);
+        }
+        root.clear();
+    }
+
+    // Escape, or the window losing focus: the row goes back where it was.
+    public function cancel() {
+        if root.from >= 0 {
+            root.cancelled = true;
+        }
+        root.clear();
+    }
+
+    if root.from >= 0 && root.label != "": DragLabel {
+        x: min(DragNow.x + 14px, root.width - self.width - 8px);
+        y: min(DragNow.y + 6px, root.height - self.height - 8px);
+        text: root.label;
+    }
+
+    pointer-event(event) => {
+        if event.kind == PointerEventKind.move {
+            DragNow.x = self.mouse-x;
+            DragNow.y = self.mouse-y;
+            root.follow(root.from, self.mouse-y - root.anchor - root.at);
+        }
+        if event.kind == PointerEventKind.up || event.kind == PointerEventKind.down {
+            root.drop();
+        }
+    }
+}
+
+// Every scroll area: the wheel, a touchpad and a finger scroll it, a mouse held
+// down doesn't, as it drags what is under it.
+export component Scroller inherits Flickable {
+    mouse-drag-pan-enabled: false;
+}
+
+// A song being dragged somewhere else in the window. Any row or card showing
+// one starts it (`SongSource`). A `SongDrop` takes the song in, and a
+// `SongGap` between two rows of a list. The window keeps the drag itself, so it
+// goes on when the row it started from is gone, as when a page opens under it.
+export global SongDrag {
+    // What every source carries, as nothing starts no drag. Which song it is
+    // Rust keeps, from `picked`.
+    in property <data-transfer> data;
+    in property <bool> on;
+    in property <string> title;
+    // The list it is a row of, 0 the page's playlist and 1 the queue's Next
+    // up, and which row; -1 for neither.
+    in property <int> list: -1;
+    in property <int> row: -1;
+    // Whether the queue takes it at any place, or only next and last, as the
+    // Party's or another device's does.
+    in property <bool> queue-places;
+    // By the source and id a right click gives `show-menu`.
+    callback picked(source: int, id: int);
+    // Whether it is known which playlists in Quick access take songs.
+    in property <bool> pins-known;
+    // Whether the page is a playlist that takes songs at a place now.
+    pure callback page-takes() -> bool;
+    // Dropped above row `gap` of the list, or under its last. -1 is just the
+    // queue, at no place in it.
+    callback into-queue(gap: int);
+    callback into-page(gap: int);
+    // On Quick access's row `slot`, and held over it.
+    callback into-pin(slot: int);
+    callback hold-pin(slot: int);
+    callback into-studio(side: int);
+    // A list moved under the pointer.
+    callback scrolled();
+}
+
+// Makes what is in it a song that can be dragged, from anywhere on it: a press
+// that stays put still clicks what is under it.
+export component SongSource inherits DragArea {
+    in property <int> source;
+    in property <int> song-id;
+    in property <bool> song;
+    enabled: root.song && root.source >= 0;
+    data: SongDrag.data;
+    allow-move: true;
+    changed dragging => {
+        if self.dragging { SongDrag.picked(root.source, root.song-id); }
+    }
+}
+
+// Takes a dragged song in. Lies over what it belongs to, which it takes no
+// clicks from.
+export component SongDrop inherits DropArea {
+    in property <bool> takes: true;
+    out property <bool> over: SongDrag.on && self.has-drag;
+    callback put();
+    // The song stayed over it a moment, as to open what it is.
+    callback held();
+    property <bool> was-held;
+    can-drop(event) => { return SongDrag.on && root.takes ? DragAction.move : DragAction.none; }
+    dropped(event) => {
+        root.put();
+        return DragAction.move;
+    }
+    changed over => { root.was-held = false; }
+    Timer {
+        interval: 800ms;
+        running: root.over && !root.was-held;
+        triggered => {
+            root.was-held = true;
+            root.held();
+        }
+    }
+}
+
+// Where a held row would drop: a thin line across the gap in the accent
+// colour. Place its middle on the gap.
+export component DropLine inherits Rectangle {
+    height: 2px;
+    border-radius: 1px;
+    background: Theme.accent;
+}
+
+// Over a list's row while a song is dragged: takes it in above or under the
+// row, whichever is nearer, with a line there. Not where the song already is.
+export component SongGap inherits DropArea {
+    in property <int> index;
+    // The list, as `SongDrag.list`.
+    in property <int> list;
+    callback put(int);
+    property <int> gap;
+    property <int> own: SongDrag.list == root.list ? SongDrag.row : -1;
+    can-drop(event) => {
+        root.gap = event.position.y > self.height / 2 ? root.index + 1 : root.index;
+        // Asked at each move, as a page opened by the drag is still loading.
+        if root.list == 0 && !SongDrag.page-takes() {
+            return DragAction.none;
+        }
+        return root.own >= 0 && (root.gap == root.own || root.gap == root.own + 1) ? DragAction.none : DragAction.move;
+    }
+    dropped(event) => {
+        root.put(root.gap);
+        return DragAction.move;
+    }
+    if root.has-drag: DropLine {
+        x: 0;
+        // The first row's whole line, which its list would cut in half.
+        y: root.gap > root.index ? root.height - self.height / 2 : root.index == 0 ? 0px : -self.height / 2;
+        width: root.width;
+    }
+}
+
+// Lies over a list, which scrolls while a song is dragged near its top or
+// bottom, or on past it, as over the player bar.
+export component DragScroll inherits Rectangle {
+    in-out property <length> scroll;
+    in property <length> view;
+    in property <length> content;
+    property <length> edge: 48px;
+    property <length> across: Pointer.x - self.absolute-position.x;
+    property <length> down: Pointer.y - self.absolute-position.y;
+    property <bool> beside: SongDrag.on && root.across >= 0 && root.across <= self.width;
+    property <bool> inside: root.beside && root.down >= 0 && root.down <= self.height;
+    // Dragged over the list and not off its side since: a song only passing
+    // above or under the list on its way elsewhere doesn't scroll it.
+    property <bool> aimed;
+    changed inside => { if root.inside { root.aimed = true; } }
+    changed beside => { if !root.beside { root.aimed = false; } }
+    property <int> pull: !root.beside || (!root.inside && !root.aimed) ? 0
+        : root.down < root.edge ? -1
+        : root.down > self.height - root.edge ? 1 : 0;
+    Timer {
+        interval: 16ms;
+        running: root.pull != 0;
+        triggered => {
+            root.scroll = root.pull > 0
+                ? max(root.scroll - Lift.scroll-step, min(0px, root.view - root.content))
+                : min(root.scroll + Lift.scroll-step, 0px);
+            SongDrag.scrolled();
+        }
+    }
+}

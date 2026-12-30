@@ -1,0 +1,409 @@
+// An artist's links, their About card and the column by their songs.
+
+import { IconRole, IconSize, IconTone, Icons } from "icons.slint";
+import { ArtistAbout, ArtistAside, ArtistLink, CreditData, ItemData } from "data.slint";
+import { Edge, Fade, Icon, Scroll, Theme } from "look.slint";
+import { Blank, Bone, Coming, Words } from "loading.slint";
+import { CardHeader, IconButton, PillButton } from "controls.slint";
+import { Art, CoverLine } from "art.slint";
+import { ArtRow } from "rows.slint";
+import { SectionHeader } from "cards.slint";
+
+// How far apart an artist's links stand.
+export global LinkRow {
+    out property <length> step: IconSize.of(IconRole.nav) + 12px;
+    out property <length> ink: IconSize.of(IconRole.nav) * 0.81;
+    // The most an artist can have, one for each of the core's sites. Their
+    // place and how close they stand go by it, so neither changes once it is
+    // known how many there are.
+    out property <int> most: 9;
+}
+
+// An artist's links elsewhere, a logo each, the last one's ink on the
+// right edge of its box. They come after the page: bones hold the place of
+// as many as most artists have, and they fade in over them.
+export component ArtistLinks inherits Rectangle {
+    in property <[ArtistLink]> links;
+    callback open(string);
+    // The room there is for them: past it they stand closer.
+    in property <length> most;
+    in property <bool> coming;
+    property <length> step: min(LinkRow.step, root.most / LinkRow.most);
+    property <float> shown: root.coming ? 0 : 1;
+    animate shown { duration: root.coming ? 0ms : Fade.arrive; easing: ease-out; }
+    width: LinkRow.most * root.step;
+    height: 36px;
+    for i in (root.shown < 1 ? 6 : 0): Bone {
+        x: root.width - i * root.step - self.width;
+        y: (root.height - self.height) / 2;
+        width: LinkRow.ink;
+        height: LinkRow.ink;
+        opacity: 1 - root.shown;
+    }
+    for link[i] in root.links: IconButton {
+        x: root.width - (root.links.length - 1 - i) * root.step - self.width + (self.width - LinkRow.ink) / 2;
+        y: 0;
+        opacity: root.shown;
+        width: min(36px, root.step);
+        icon: link.icon;
+        role: IconRole.nav;
+        tone: IconTone.soft;
+        tip: link.name;
+        clicked => { root.open(link.url); }
+    }
+}
+
+// Now playing's About the artist: their picture under the card's title,
+// their name, audience and Follow, and the start of their words. A click
+// opens their page. While it loads, bones keep room for three lines of
+// their words; fewer, or none, then ease the card shorter.
+export component ArtistAboutCard inherits Rectangle {
+    in property <ArtistAbout> data;
+    callback open(string);
+    callback follow();
+    property <length> picture-height: round(self.width * 0.62 / 1px) * 1px;
+    property <length> words-y: self.picture-height + 78px;
+    // The words and the room under them, or just the room under the name.
+    property <length> words-room: root.data.pending ? 76px
+        : root.data.about == "" ? 4px
+        : words.height + 16px;
+    animate words-room { duration: 240ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    height: self.words-y + self.words-room;
+    border-radius: Theme.radius;
+    background: #ffffff0d;
+    clip: true;
+    TouchArea {
+        enabled: !root.data.pending;
+        mouse-cursor: Scroll.active || root.data.pending ? default : pointer;
+        clicked => { root.open(root.data.id); }
+    }
+    if root.data.pending: Bone {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: root.picture-height;
+        corner: 0px;
+    }
+    if root.data.has-picture: Image {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: root.picture-height;
+        source: root.data.picture;
+        image-fit: cover;
+    }
+    // A shade under the title, so it reads on a light picture.
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: 64px;
+        background: @linear-gradient(180deg, #00000080 0%, #00000000 100%);
+    }
+    CardHeader {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        title: "About the artist";
+    }
+    HorizontalLayout {
+        x: 2 * Edge.row;
+        y: root.picture-height + 14px;
+        width: parent.width - 4 * Edge.row;
+        height: 32px;
+        spacing: 12px;
+        Text {
+            text: root.data.pending ? "" : root.data.name;
+            color: Theme.text;
+            font-size: 16px;
+            font-weight: 700;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+        if root.data.can-follow: PillButton {
+            small: true;
+            text: root.data.followed ? "Following" : "Follow";
+            clicked => { root.follow(); }
+        }
+    }
+    // Under the button too, so the audience is never cut short by it.
+    Text {
+        x: 2 * Edge.row;
+        y: root.picture-height + 48px;
+        width: parent.width - 4 * Edge.row;
+        height: 20px;
+        text: root.data.pending ? "" : root.data.line;
+        color: Theme.dim;
+        font-size: 14px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    if root.data.pending: Bone {
+        x: 2 * Edge.row;
+        y: root.picture-height + 22px;
+        width: 140px;
+        height: 16px;
+    }
+    if root.data.pending: Bone {
+        x: 2 * Edge.row;
+        y: root.picture-height + 52px;
+        width: 180px;
+        height: 12px;
+    }
+    words := Text {
+        visible: !root.data.pending;
+        x: 2 * Edge.row;
+        y: root.words-y;
+        width: parent.width - 4 * Edge.row;
+        height: min(60px, self.preferred-height);
+        text: root.data.about;
+        color: Theme.dim;
+        font-size: 14px;
+        wrap: word-wrap;
+        overflow: elide;
+    }
+    for k in (root.data.pending ? 3 : 0): Bone {
+        x: 2 * Edge.row;
+        y: root.words-y + 4px + k * 20px;
+        width: (parent.width - 4 * Edge.row) * (k == 2 ? 0.6 : 1);
+        height: 12px;
+    }
+}
+
+// A person on Now playing's Credits card: their picture (their first letter
+// until it arrives), name and roles, a chevron at the end. The whole row
+// opens their page.
+export component CreditRow inherits ArtRow {
+    in property <CreditData> credit;
+    // Which of the people still on their way, for how long its words are.
+    in property <int> seed;
+    property <ItemData> blank: Blank.item(root.seed);
+    callback chosen(string);
+    // The pointer came to the row: its link can be looked up ahead of a click.
+    callback looked-at(string);
+    item: {
+        bones: root.credit.pending,
+        title: root.credit.pending ? root.blank.title : root.credit.names,
+        subtitle: root.credit.pending ? root.blank.subtitle : root.credit.role,
+        art: root.credit.art,
+        has-art: root.credit.has-art,
+        round: true,
+    };
+    letter: root.credit.pending ? "" : root.credit.letter;
+    links: false;
+    end: Edge.row + 24px;
+    hovered: touch.has-hover && !root.credit.pending && !Scroll.active;
+    touch := TouchArea {
+        enabled: !root.credit.pending;
+        mouse-cursor: Scroll.active || root.credit.pending ? default : pointer;
+        clicked => { root.chosen(root.credit.link); }
+        changed has-hover => {
+            if self.has-hover && !root.credit.pending {
+                root.looked-at(root.credit.link);
+            }
+        }
+    }
+    Icon {
+        visible: !root.credit.pending;
+        x: root.width - Edge.row - self.width;
+        y: (root.height - self.height) / 2;
+        width: 20px;
+        text: Icons.right;
+        tone: IconTone.idle;
+        role: IconRole.small;
+    }
+}
+
+// The sizes of an artist page's column (ArtistSide): how wide, its gap
+// from Popular, and how tall what it holds makes it.
+export global ArtistColumn {
+    out property <length> width: 340px;
+    out property <length> gap: 40px;
+    public pure function height(aside: ArtistAside) -> length {
+        // Each part is a heading over its content.
+        return (aside.songs != "" ? 56px + 88px : 0px) + (aside.has-latest ? 56px + 180px : 0px);
+    }
+}
+
+// An artist page's column of the listener's own: their songs by the
+// artist (a click opens them), then the artist's latest release as a card
+// over its cover. YouTube Music has no artist's pick to show.
+export component ArtistSide inherits Rectangle {
+    in property <ArtistAside> data;
+    // The artist's picture, round, and whether it is here or never will be.
+    in property <image> picture;
+    in property <bool> has-picture;
+    in property <bool> no-picture;
+    callback songs-clicked();
+    callback latest-activated();
+    // A right click on the release.
+    callback latest-menu();
+    width: ArtistColumn.width;
+    height: ArtistColumn.height(root.data);
+    VerticalLayout {
+        if root.data.songs != "": Rectangle {
+            height: 56px;
+            SectionHeader {
+                x: 0;
+                width: parent.width;
+                title: "Your songs";
+                bones: root.data.songs-bones;
+            }
+        }
+        if root.data.songs != "": Rectangle {
+            height: 88px;
+            property <bool> hot: songs-touch.has-hover && !Scroll.active;
+            Art {
+                x: 0;
+                width: 88px;
+                y: 0;
+                height: 88px;
+                round: true;
+                source: root.picture;
+                has: root.has-picture && !root.data.songs-bones;
+                coming: root.data.songs-bones || !root.no-picture;
+            }
+            // The heart, on the picture's foot, ringed in the page colour.
+            Rectangle {
+                opacity: songs-count.shown;
+                x: 88px - self.width + 2px;
+                y: 88px - self.height - 2px;
+                width: 30px;
+                height: 30px;
+                border-radius: self.width / 2; // round: a badge on a round picture
+                background: Theme.island;
+                Rectangle {
+                    x: 3px;
+                    y: 3px;
+                    width: 24px;
+                    height: 24px;
+                    border-radius: self.width / 2; // round: the heart's badge
+                    background: Theme.accent;
+                    Icon {
+                        text: Icons.heart;
+                        fill: true;
+                        role: IconRole.mark;
+                        tone: IconTone.dark;
+                    }
+                }
+            }
+            VerticalLayout {
+                x: 88px + 16px;
+                width: parent.width - self.x;
+                alignment: center;
+                spacing: 2px;
+                songs-count := Words {
+                    bones: root.data.songs-bones;
+                    text: root.data.songs;
+                    font-size: 15px;
+                    font-weight: 700;
+                    overflow: elide;
+                }
+                Words {
+                    bones: root.data.songs-bones;
+                    text: root.data.songs-line;
+                    tone: Theme.dim;
+                    font-size: 14px;
+                    overflow: elide;
+                }
+            }
+            songs-touch := TouchArea {
+                enabled: !root.data.songs-bones;
+                mouse-cursor: Scroll.active ? default : pointer;
+                clicked => { root.songs-clicked(); }
+            }
+        }
+        if root.data.has-latest: Rectangle {
+            height: 56px;
+            SectionHeader {
+                x: 0;
+                width: parent.width;
+                title: "Latest release";
+                bones: root.data.latest.bones;
+            }
+        }
+        if root.data.has-latest: latest-room := Coming {
+            bones: root.data.latest.bones;
+            height: 180px;
+            tall: self.height;
+            corner: Theme.cover-corner(self.tall);
+            Rectangle {
+                opacity: latest-room.shown;
+                border-radius: Theme.cover-corner(self.height);
+                clip: true;
+                background: #2a2a30;
+                Image {
+                    width: 100%;
+                    height: 100%;
+                    source: root.data.latest.art;
+                    image-fit: cover;
+                }
+                Rectangle {
+                    background: @linear-gradient(180deg, #00000020 0%, #00000040 45%, #000000c8 100%);
+                }
+                Rectangle {
+                    background: (latest-touch.has-hover && !Scroll.active) ? #ffffff10 : transparent;
+                    animate background { duration: Fade.hover; }
+                }
+                CoverLine { border-radius: parent.border-radius; }
+                if root.data.latest-new: Rectangle {
+                    x: 14px;
+                    y: 14px;
+                    width: out-now.preferred-width + 24px;
+                    height: 26px;
+                    border-radius: self.height / 2; // round: a tag, not a button
+                    background: #ffffff;
+                    out-now := Text {
+                        text: "Out now";
+                        color: #08080a;
+                        font-size: 13px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+                HorizontalLayout {
+                    x: 14px;
+                    y: parent.height - self.height - 14px;
+                    width: parent.width - 28px;
+                    height: 76px;
+                    spacing: 14px;
+                    Art {
+                        width: 76px;
+                        height: 76px;
+                        source: root.data.latest.art;
+                        has: root.data.latest.has-art;
+                    }
+                    VerticalLayout {
+                        alignment: end;
+                        spacing: 2px;
+                        Text {
+                            text: root.data.latest.title;
+                            color: #ffffff;
+                            font-size: 15px;
+                            font-weight: 700;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: root.data.latest.card-line;
+                            color: Theme.soft;
+                            font-size: 13px;
+                            overflow: elide;
+                        }
+                    }
+                }
+                latest-touch := TouchArea {
+                    enabled: !root.data.latest.bones;
+                    mouse-cursor: Scroll.active ? default : pointer;
+                    clicked => { root.latest-activated(); }
+                    pointer-event(event) => {
+                        if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                            root.latest-menu();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

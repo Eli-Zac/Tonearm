@@ -1,0 +1,396 @@
+// Tonearm Lab's lists, and a playlist's sync.
+
+import { IconRole, IconTone, Icons } from "icons.slint";
+import { LabSong, LabStage, ServiceBadge, SyncRowData } from "data.slint";
+import { CoverRows, Edge, Icon, Scroll, Theme } from "look.slint";
+import { Blank, IconBeside } from "loading.slint";
+import { Heading, LiveTag, PillButton, Tick } from "controls.slint";
+import { ArtRow } from "rows.slint";
+import { HeroIcon } from "player.slint";
+
+// A song in Tonearm Lab: a tick until it is done, a shared ArtRow, and at its
+// end how often it was played or how its work goes.
+export component LabRow inherits ArtRow {
+    in property <LabSong> song;
+    // What it says while it is worked on, and once it is done.
+    in property <string> working;
+    in property <string> done;
+    // Off while a batch runs: its songs stay as they are.
+    in property <bool> enabled;
+    callback clicked;
+    property <bool> pickable: root.enabled && root.song.stage != LabStage.done;
+    property <length> column: 108px;
+    item: root.song.item;
+    song-source: 11;
+    art-x: Edge.row + 36px; // uneven: after its tick
+    end: Edge.row + root.column + 12px;
+    links: false;
+    line: root.song.problem != "" ? root.song.problem : root.song.item.subtitle;
+    hovered: touch.has-hover && root.pickable && !Scroll.active;
+    name-live: touch.has-hover && !Scroll.active && root.item.song;
+    touch := TouchArea {
+        mouse-cursor: (root.pickable || root.name-over) && !Scroll.active ? pointer : default;
+        clicked => {
+            if root.pickable { root.clicked(); }
+        }
+    }
+    if root.song.stage != LabStage.done: Tick {
+        opacity: root.enabled ? 1 : 0.35;
+        x: Edge.row;
+        y: (root.height - self.height) / 2;
+        on: root.song.on;
+    }
+    if root.song.stage != LabStage.idle: LiveTag {
+        x: root.width - Edge.row - self.width;
+        y: (root.height - self.height) / 2;
+        fill: Theme.text;
+        says-busy: root.song.stage == LabStage.working;
+        says-quiet: root.song.stage != LabStage.working && root.song.stage != LabStage.done;
+        says: root.song.stage == LabStage.queued ? "Queued"
+            : root.song.stage == LabStage.working ? root.working
+            : root.song.stage == LabStage.waiting ? "Waiting"
+            : root.song.stage == LabStage.done ? root.done : "Failed";
+    }
+    if root.song.stage == LabStage.idle: Text {
+        x: root.width - Edge.row - self.width;
+        y: 0;
+        width: root.column;
+        height: root.height;
+        text: root.song.plays;
+        color: Theme.dim;
+        font-size: 13px;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+// A part of Tonearm Lab: what it is for, over what it holds.
+export component LabSection inherits VerticalLayout {
+    in property <string> title;
+    in property <string> about;
+    // A button by the title. None when empty.
+    in property <string> action;
+    in property <bool> action-enabled;
+    callback acted;
+    max-width: 880px;
+    alignment: start;
+    spacing: 20px;
+    VerticalLayout {
+        spacing: 4px;
+        Heading {
+            title: root.title;
+            if root.action != "": PillButton {
+                text: root.action;
+                small: true;
+                enabled: root.action-enabled;
+                clicked => { root.acted(); }
+            }
+        }
+        Text {
+            text: root.about;
+            color: Theme.dim;
+            font-size: 14px;
+            wrap: word-wrap;
+        }
+    }
+    @children
+}
+
+// One of Tonearm Lab's lists, with a button that ticks its songs or, once any
+// is, clears them.
+export component LabList inherits VerticalLayout {
+    in property <string> title;
+    in property <string> none;
+    in property <string> tick-text;
+    in property <int> ticked;
+    in property <bool> loading;
+    in property <bool> enabled;
+    in property <[LabSong]> songs;
+    // What its rows say, as LabRow's.
+    in property <string> working;
+    in property <string> done;
+    callback tick(int);
+    callback tick-all(bool);
+    // How many show until it is asked for all.
+    property <int> few: 5;
+    property <bool> all;
+    property <int> shown: root.all ? root.songs.length : min(root.few, root.songs.length);
+    alignment: start;
+    spacing: 8px;
+    Heading {
+        title: root.title + (root.songs.length > 0 ? " • " + root.songs.length : "");
+        small: true;
+        if root.songs.length > root.few: PillButton {
+            text: root.all ? "Show less" : "Show all";
+            small: true;
+            clicked => { root.all = !root.all; }
+        }
+        if root.songs.length > 0: PillButton {
+            text: root.ticked > 0 ? "Clear" : root.tick-text;
+            small: true;
+            enabled: root.enabled;
+            clicked => { root.tick-all(root.ticked == 0); }
+        }
+    }
+    // The songs' places held while they come in.
+    if root.loading && root.songs.length == 0: VerticalLayout {
+        for i in 3: Rectangle {
+            height: CoverRows.height;
+            LabRow {
+                x: -Edge.row;
+                width: parent.width + Edge.row;
+                song: { item: Blank.item(i), stage: LabStage.idle };
+            }
+        }
+    }
+    if !root.loading && root.songs.length == 0: Text {
+        text: root.none;
+        color: Theme.dim;
+        font-size: 14px;
+        wrap: word-wrap;
+    }
+    Rectangle {
+        height: root.shown * CoverRows.height;
+        for entry[i] in root.songs: LabRow {
+            visible: i < root.shown;
+            x: -Edge.row;
+            y: i * CoverRows.height;
+            width: parent.width + Edge.row;
+            song: entry;
+            working: root.working;
+            done: root.done;
+            enabled: root.enabled;
+            clicked => { root.tick(entry.item.id); }
+        }
+    }
+}
+
+// One side of a sync on the Syncs page: the playlist's cover, badged with
+// its service, and beside it its name and the service's. Clicking opens
+// the playlist.
+export component SyncSide inherits ArtRow {
+    in property <string> title;
+    in property <string> label;
+    in property <int> service;
+    in property <image> art;
+    in property <bool> has-art;
+    callback clicked;
+    art-size: 64px;
+    links: false;
+    item: { title: root.title, subtitle: root.label, art: root.art, has-art: root.has-art };
+    hovered: touch.has-hover && !Scroll.active;
+    touch := TouchArea {
+        mouse-cursor: Scroll.active ? default : pointer;
+        clicked => { root.clicked(); }
+    }
+    if root.service > 0: ServiceBadge {
+        x: root.art-x + 2px;
+        y: (root.height - root.art-size) / 2 + 2px;
+        size: 18px;
+        service: root.service;
+    }
+}
+
+// The line from a sync's source to its destination. A comet runs along it
+// as the one in a mixed playlist runs down to the next song: a bright head
+// with a tail of dots that shrink and fade behind it. It sweeps every few
+// seconds, and back to back while the pair syncs. Between sweeps nothing
+// moves, so the window can rest.
+export component SyncLine inherits Rectangle {
+    in property <bool> busy;
+    in property <string> when;
+    // Where along its height the line runs: the covers' middle.
+    in property <length> line-y: 40px;
+    property <length> x0: 6px;
+    property <length> x1: root.width - 14px;
+    // Each sweep is one step of `sweeps`; `at` follows it smoothly, and the
+    // part after the decimal point is how far the comet has got.
+    property <int> sweeps;
+    property <float> at: root.sweeps;
+    animate at { duration: root.busy ? 900ms : 1500ms; easing: ease-in-out; }
+    property <float> p: root.at - floor(root.at);
+    Timer {
+        interval: root.busy ? 1000ms : 4500ms;
+        running: true;
+        triggered => { root.sweeps += 1; }
+    }
+    // The line, faint, and an arrowhead into the destination.
+    Rectangle {
+        x: root.x0;
+        y: root.line-y;
+        width: root.x1 - root.x0;
+        height: 1px;
+        background: #ffffff38;
+    }
+    Icon {
+        x: root.x1 - 4px;
+        y: root.line-y - self.height / 2;
+        width: 14px;
+        height: 14px;
+        text: Icons.right;
+        tone: IconTone.off;
+        role: IconRole.mark;
+    }
+    // The comet, fading in as it leaves and out as it arrives.
+    property <float> env: clamp(min(root.p / 0.08, (1 - root.p) / 0.1), 0, 1);
+    property <length> head: root.x0 + root.p * (root.x1 - root.x0);
+    if root.p > 0.001: Rectangle {
+        opacity: root.env * root.env * (3 - 2 * root.env);
+        // The way behind it, lit.
+        Rectangle {
+            x: root.x0;
+            y: root.line-y;
+            width: root.head - root.x0;
+            height: 1px;
+            background: #ffffff70;
+        }
+        for k in 56: Rectangle {
+            property <length> dist: root.head - k * 0.75px;
+            property <float> fade: 1 - k / 56;
+            property <length> size: 0.6px + 1.8px * self.fade;
+            visible: self.dist > root.x0;
+            x: self.dist - self.size / 2;
+            y: root.line-y + 0.5px - self.size / 2;
+            width: self.size;
+            height: self.size;
+            border-radius: self.size / 2;
+            background: #ffffff.with-alpha(0.55 * self.fade * self.fade);
+        }
+        Rectangle {
+            x: root.head - 1.5px;
+            y: root.line-y + 0.5px - 1.5px;
+            width: 3px;
+            height: 3px;
+            border-radius: 1.5px;
+            background: #ffffff;
+        }
+    }
+    // When it last synced, on the line's middle, as the mix chip sits on
+    // the line between two songs.
+    Rectangle {
+        x: (root.x0 + root.x1 - self.width) / 2;
+        y: root.line-y - self.height / 2;
+        width: 9px + 12px + 5px + when-label.preferred-width + 10px;
+        height: 22px;
+        border-radius: self.height / 4;
+        background: #26262c;
+        border-width: 1px;
+        border-color: root.busy ? Theme.accent.with-alpha(0.6) : #ffffff14;
+        IconBeside {
+            x: 9px;
+            label-size: 12px;
+            width: 12px;
+            text: Icons.repeat;
+            tone: root.busy ? IconTone.on : IconTone.idle;
+            role: IconRole.mark;
+        }
+        when-label := Text {
+            x: 9px + 12px + 5px;
+            width: self.preferred-width;
+            text: root.when;
+            color: Theme.text;
+            font-size: 12px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// A sync on the Syncs page: source, line, destination, and its actions.
+export component SyncRowView inherits Rectangle {
+    in property <SyncRowData> pair;
+    // 0 the source, 1 the destination.
+    callback open(int);
+    // 0 sync now, 1 undo, 2 review removals, 3 songs not synced, 4 stop.
+    callback act(int);
+    border-radius: Theme.radius;
+    background: #ffffff08;
+    height: 96px;
+    // One band: source, line, destination, then the actions at the right.
+    HorizontalLayout {
+        padding: 8px;
+        padding-right: 16px;
+        spacing: 0px;
+        SyncSide {
+            min-width: 150px;
+            preferred-width: 220px;
+            max-width: 260px;
+            horizontal-stretch: 1;
+            title: root.pair.from-title;
+            label: root.pair.from-label;
+            service: root.pair.from-service;
+            art: root.pair.from-art;
+            has-art: root.pair.from-has-art;
+            clicked => { root.open(0); }
+        }
+        SyncLine {
+            min-width: 120px;
+            preferred-width: 220px;
+            max-width: 280px;
+            horizontal-stretch: 1;
+            busy: root.pair.busy;
+            when: root.pair.when;
+        }
+        SyncSide {
+            min-width: 150px;
+            preferred-width: 220px;
+            max-width: 260px;
+            horizontal-stretch: 1;
+            title: root.pair.to-title;
+            label: root.pair.to-label;
+            service: root.pair.to-service;
+            art: root.pair.to-art;
+            has-art: root.pair.to-has-art;
+            clicked => { root.open(1); }
+        }
+        // Room between, so the actions sit at the right edge.
+        Rectangle { horizontal-stretch: 2; }
+        HorizontalLayout {
+            spacing: 6px;
+            alignment: end;
+            if root.pair.held > 0: VerticalLayout {
+                alignment: center;
+                PillButton {
+                    text: "Review " + root.pair.held;
+                    clicked => { root.act(2); }
+                }
+            }
+            if root.pair.missing > 0: VerticalLayout {
+                alignment: center;
+                PillButton {
+                    text: root.pair.missing + " not synced";
+                    clicked => { root.act(3); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                PillButton {
+                    text: root.pair.busy ? "Syncing…" : "Sync now";
+                    primary: !root.pair.busy;
+                    clicked => { root.act(0); }
+                }
+            }
+            if root.pair.can-undo: VerticalLayout {
+                alignment: center;
+                HeroIcon {
+                    icon: Icons.back;
+                    role: IconRole.control;
+                    rest: IconTone.idle;
+                    tip: "Undo last sync";
+                    clicked => { root.act(1); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                HeroIcon {
+                    icon: Icons.trash;
+                    role: IconRole.control;
+                    rest: IconTone.idle;
+                    tip: "Stop syncing";
+                    clicked => { root.act(4); }
+                }
+            }
+        }
+    }
+}

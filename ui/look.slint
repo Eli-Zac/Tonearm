@@ -1,0 +1,324 @@
+// The app's colours, fades and icons, and the edges and sizes everything is
+// laid out by.
+
+import { IconColor, IconRole, IconSize, IconTone, Palette } from "icons.slint";
+
+// How long every control takes to light up or dim as the mouse comes and
+// goes or it is pressed, its background, border, icon or text. One figure,
+// so no button is slower to answer than the one beside it. Short enough that
+// each row of a list lights up under a mouse swept down it.
+export global Fade {
+    out property <duration> hover: 50ms;
+    // What was waited for, words or a picture, taking its Bone's place.
+    out property <duration> arrive: 260ms;
+}
+
+// The page's own rows have just taken over from what stood in for them
+// (`App::arrive`): whatever is made now fades in over its Bone.
+export global Arriving {
+    in property <bool> now;
+}
+
+export global Theme {
+    in property <string> font: "Figtree Edge";
+    out property <color> bg: Palette.bg;
+    out property <color> island: #131316;
+    out property <color> raised: #1c1c21;
+    out property <color> hover: #ffffff12;
+    out property <color> line: #ffffff14;
+    out property <color> text: Palette.text;
+    out property <color> dim: Palette.dim;
+    // Quieter words on a cover or its colour, where dim goes muddy.
+    out property <color> soft: Palette.soft;
+    out property <color> faint: Palette.faint;
+    out property <color> accent: Palette.accent;
+    // The corners of a panel, a card, a row with a cover and a big cover, as the
+    // phone's Tonearm.panel.
+    out property <length> radius: 12px;
+    // A cover's corners, by its size: small covers small corners. The phone's
+    // Tonearm.artShape has the same steps, which its build checks.
+    public pure function cover-corner(size: length) -> length {
+        return size < 40px ? 4px : size < 48px ? 6px : size < 100px ? 8px : self.radius;
+    }
+    // The same for a picture that may be a person's, on a circle, and for
+    // whatever lies over or under it.
+    public pure function art-corner(size: length, round: bool) -> length {
+        return round ? size / 2 : self.cover-corner(size);
+    }
+    // Every button, chip, icon button and search box has corners a
+    // quarter of its height (`self.height / 4`), on both apps (the phone's
+    // Tonearm.iconShape): 8 on a 32 tall chip, 12 on a 48 tall button, so
+    // short and tall ones look the same shape. Circles only for what is
+    // round itself (a picture, a filled play button).
+}
+
+// Phosphor icons (phosphoricons.com), subset to the glyphs we use, in two
+// weights: phosphor.ttf (regular) and phosphor-fill.ttf (fill). Both use
+// the same code points, so Icon picks the weight. See icons-LICENSE.txt.
+// Redo the subsets with pyftsubset when adding an icon.
+// One of the Icons glyphs, at its role's size and in its tone's colour
+// (assets/icons/icons.json): the one element that sets the icon font, and
+// the build refuses an Icon given a size or colour of its own. fill draws
+// it from the fill weight.
+export component Icon inherits Text {
+    in property <bool> fill;
+    in property <IconRole> role: IconRole.control;
+    in property <IconTone> tone: IconTone.strong;
+    font-family: root.fill ? "Phosphor-Fill" : "Phosphor";
+    font-size: IconSize.of(root.role);
+    color: IconColor.of(root.tone);
+    // Every icon eases to a new tone, whoever sets it, so none lights up
+    // instantly beside another that fades.
+    animate color { duration: Fade.hover; }
+    horizontal-alignment: center;
+    vertical-alignment: center;
+}
+
+// A glyph drawn as part of a picture, as a placeholder's: sized from the
+// picture, `box` across, rather than by a role.
+export component ArtGlyph inherits Icon {
+    in property <length> box;
+    font-size: root.box * 0.4;
+}
+
+// An icon beside a label of `label-size`, centred in the same height: its
+// glyph's middle meets the middle of the label's capitals on the pixel
+// grid, which two boxes merely centred alike miss by up to a pixel.
+// Parts one thing from the next on a line, as a title and its artist are.
+export component Bullet inherits Text {
+    text: "\u{2022}";
+    color: Theme.dim;
+    vertical-alignment: center;
+}
+
+// Where every page's content lines up, on the left and as far in on the
+// right: text, art and filled boxes start exactly here, and only a hover
+// fill reaches past it, by `card` (cards, videos) or `row` (headings, song
+// rows, song grids). Place each page row from these, never by hand.
+export global Edge {
+    out property <length> page: 24px;
+    out property <length> card: 10px;
+    out property <length> row: 8px;
+    // A page's row with a hover: it starts a row's room before the page's
+    // edge, so its cover or words are on it, and ends on the edge at the
+    // right, in line with the buttons of the heading over it.
+    out property <length> row-x: self.page - self.row;
+    public pure function row-width(page: length) -> length {
+        return page - self.row-x - self.page;
+    }
+    // The room inside a filled box (a field, a row's hover) before its
+    // words and pictures.
+    out property <length> box: 12px;
+    // How far in a side panel's rows start (the sidebar, the queue, the
+    // devices).
+    out property <length> panel: 12px;
+    // The room a `ScrollThumb` takes at its panel's right side: its gap to
+    // the edge, and the bar.
+    out property <length> thumb-gap: 2px;
+    out property <length> thumb-bar: 6px;
+    out property <length> thumb-room: self.thumb-gap + self.thumb-bar;
+    // How far in from its right side a scrolling list's rows end: 8 px clear
+    // of its `ScrollThumb`, as a page's rows are (`page` - `row`).
+    out property <length> thumb: self.thumb-room + 8px;
+    // An overlay's one edge, the same on every one and on both sides: all
+    // there is to see in it (title, fields, art, ticks, buttons) starts and
+    // ends on it. Only a row's hover goes past, by `row` (`OverlayRow`).
+    out property <length> overlay: 24px;
+}
+
+// A row with a cover: its height is the cover and the same room above and
+// under it as there is before it, so its box is even all round. ArtRow does
+// this from its `gap`; lists that space such rows out take the heights here.
+export global CoverRows {
+    out property <length> art: 48px;
+    out property <length> small-art: 40px;
+    out property <length> height: self.art + 2 * Edge.row;
+    // A song on a list page, with the small cover.
+    out property <length> song: self.small-art + 2 * Edge.row;
+}
+
+// The side menu. Folding it keeps every cover and icon where it was: it
+// folds to the width of a Quick access cover, a row's room either side.
+export global SideMenu {
+    out property <length> art: CoverRows.art;
+    out property <length> folded: (Edge.panel + Edge.row) * 2 + self.art;
+    out property <length> pin: CoverRows.height;
+    // A pin and the gap under it.
+    out property <length> step: self.pin + 4px;
+}
+
+// Every menu's measures: the right click menu's, a dropdown's, and an
+// overlay's that is only rows hanging from a button.
+export global Menu {
+    // The right click menu's, for what opens it lined up with itself.
+    out property <length> width: 228px;
+    // The room round the rows, and between them. A row's words sit
+    // `Edge.box` in from its own edge.
+    out property <length> pad: 6px;
+    out property <length> gap: 2px;
+    out property <length> row: 32px;
+    // The buttons over the rows, and with the line under them, as far from
+    // them as from the first row.
+    out property <length> button: 54px;
+    out property <length> buttons: self.button + self.parting;
+    // The line between two groups with its room, as much either side, beside
+    // the gap there is already.
+    out property <length> parting: 2 * self.pad + 1px - self.gap;
+    // The height of a menu of `rows`.
+    public pure function height(rows: int) -> length {
+        return rows * (self.row + self.gap) - self.gap + 2 * self.pad;
+    }
+}
+
+// The columns a song list has after the title. The list decides them, for its
+// titles and every row alike (`AppWindow.columns-of`), never a row by its own
+// song: one without an album then moved the columns before it out of line. The
+// UI crate's build refuses that.
+export struct SongColumns {
+    // The tempo and key, and how far the room for them is open: mix mode
+    // opens and closes it.
+    tempo: float,
+    votes: bool,
+    plays: bool,
+    album: bool,
+    added-by: bool,
+    actions: bool,
+}
+
+// How wide a song list's columns are, for its titles and its rows. The first
+// two are shares of its width.
+export global ListColumns {
+    // The artist's, in the Compact view.
+    out property <float> artist: 0.2;
+    out property <float> album: 0.24;
+    out property <length> gap: 12px;
+    out property <length> tempo: 52px;
+    out property <length> key: 44px;
+    // The tempo and key's room `t` of the way open, with the gap before them.
+    // None below a gap's width, as the rows' layout puts one in at once.
+    public pure function tempo-room(t: float) -> length {
+        return t * (self.tempo + self.key + 2 * self.gap) < self.gap ? 0px : t * (self.tempo + self.key + 2 * self.gap);
+    }
+    out property <length> votes: 82px;
+    out property <length> added-by: 96px;
+    // Plays, on an album and an artist's Popular songs.
+    out property <length> plays: 96px;
+    // `RowActions`' two buttons, after the length.
+    out property <length> actions: 68px;
+}
+
+// Set from wheel.rs while the wheel or touchpad is scrolling, and for a
+// moment after. Lists and cards hold their hover effects meanwhile, as
+// browsers do. Besides rows flashing as they fly past, a row reacting to
+// the mouse as it slides under it made Windows coast a touchpad flick as
+// one late jump instead of a smooth stream of small steps.
+// For text that moves up or down slowly. Text only moved is drawn on whole
+// pixels, each line rounding by itself, so it jitters as it settles. Turned
+// this little it is drawn between them; any less, and Skia calls it level.
+export global Glide {
+    out property <angle> turn: 0.03deg;
+}
+
+export global Scroll {
+    in property <bool> active;
+}
+
+// Where the mouse is in the window, from Rust, whatever is drawn over it. A
+// TouchArea only hears the mouse while nothing is on top of it, and Windows
+// says nothing when what is under a still mouse changes, so hover that has
+// to survive a view opening over it, or a menu opening, reads this instead.
+export global Pointer {
+    in property <bool> inside;
+    in property <length> x;
+    in property <length> y;
+    // Whether the mouse is in the box at (left, top) of this size.
+    public pure function over(left: length, top: length, width: length, height: length) -> bool {
+        return inside && x >= left && x < left + width && y >= top && y < top + height;
+    }
+}
+
+// The button last pressed, in the window: what a menu or card opens from.
+// It stays lit while what it opened is open.
+export global Opener {
+    out property <length> x;
+    out property <length> y;
+    out property <length> width;
+    out property <length> height;
+    // Set by AppWindow as the mouse comes and goes, so the buttons are drawn
+    // then and not on every mouse move.
+    in-out property <bool> lit;
+    public function note(x: length, y: length, width: length, height: length) {
+        self.x = x;
+        self.y = y;
+        self.width = width;
+        self.height = height;
+    }
+    public pure function over() -> bool {
+        return Pointer.over(self.x, self.y, self.width, self.height);
+    }
+    // The button whose menu or card is open now, others being pressed
+    // meanwhile.
+    property <bool> open;
+    property <length> open-x;
+    property <length> open-y;
+    public function opened(x: length, y: length) {
+        self.open-x = x;
+        self.open-y = y;
+        self.open = true;
+    }
+    public function closed(x: length, y: length) {
+        if x == self.open-x && y == self.open-y {
+            self.open = false;
+        }
+    }
+    // Whether the button with its corner here is to look hovered: its menu
+    // is open, or has just closed under a mouse that hasn't moved.
+    public pure function lights(x: length, y: length) -> bool {
+        return (self.open && x == self.open-x && y == self.open-y) || (self.lit && x == self.x && y == self.y);
+    }
+}
+
+// Dragging rows into a new order, the same in every list that has it: Edit
+// order on a playlist page, Quick access and a Party's members. (A song
+// dragged anywhere else is `SongDrag`'s.) Each row
+// presses through a `DragTouch`; each list has one `DragList`. The row
+// picked up stays where it was, shaded darker; a label with its title
+// rides beside the pointer; a `DropLine` shows where it would land, and a
+// row it would drop into is outlined. Where it would drop nowhere, the
+// pointer says so.
+export global Lift {
+    out property <brush> background: Theme.raised;
+    out property <length> blur: 20px;
+    out property <length> drop: 7px;
+    out property <color> shadow: #00000090;
+    // The held row, where it was.
+    out property <brush> held: #00000070;
+    // How far a list scrolls, 60 times a second, while a row is held near
+    // its top or bottom.
+    out property <length> scroll-step: 14px;
+}
+
+// Pulses in place of a cover that is still on its way, like the skeletons.
+// A cover that never comes (a dead link, or a song with none) stops it after
+// a while, so an idle app stays idle.
+// A picture that fills its box, cropping, at `whole` 0, and shows all of
+// itself in the middle at 1, in between on the way. A cover grows or
+// shrinks smoothly into a video that shows it whole on black.
+export component FitImage inherits Rectangle {
+    in property <image> source;
+    in property <float> whole;
+    property <float> iw: max(1, root.source.width);
+    property <float> ih: max(1, root.source.height);
+    property <float> cropped: max(root.width / 1px / iw, root.height / 1px / ih);
+    property <float> shown-whole: min(root.width / 1px / iw, root.height / 1px / ih);
+    property <float> k: cropped + (shown-whole - cropped) * root.whole;
+    clip: true;
+    Image {
+        width: iw * k * 1px;
+        height: ih * k * 1px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        source: root.source;
+        image-fit: fill;
+    }
+}

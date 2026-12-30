@@ -287,7 +287,7 @@ pub fn backdrop(src: &SharedPixelBuffer<Rgba8Pixel>) -> SharedPixelBuffer<Rgba8P
     SharedPixelBuffer::clone_from_slice(&out, n, n)
 }
 
-/// Darkens a wash picture as the shade over it did (`Wash` in app.slint):
+/// Darkens a wash picture as the shade over it did (`Wash` in backdrop.slint):
 /// black from 22% at the window's top to 44% at its bottom, the picture
 /// filling a `canvas_w` by `canvas_h` window, cut to fit. Baked in rather
 /// than drawn over it: two layers clipped at a rounded corner each smooth

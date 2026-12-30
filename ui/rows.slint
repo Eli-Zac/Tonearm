@@ -1,0 +1,1712 @@
+// Rows of a list: songs, the queue's, and those overlays offer.
+
+import { IconColor, IconRole, IconSize, IconTone, Icons, Shapes } from "icons.slint";
+import { CollabMember, ItemData, PartyAdder, Run, ServiceBadge } from "data.slint";
+import {
+    Bullet, CoverRows, Edge, Fade, FitImage, Icon, Lift, ListColumns, Scroll, SongColumns, Theme,
+} from "look.slint";
+import { AnalysisPill, Coming, DownloadRing, IconBeside, Now, PlayFace, Words } from "loading.slint";
+import { LinkText, RunLine, SongName } from "words.slint";
+import { HeadingText, IconButton, PillButton, SaveButton, Tag, Tick, TipSource } from "controls.slint";
+import { Art, ArtShade, CoverLine, Face, WaveIcon } from "art.slint";
+import { DragNow, DragTouch, SongDrop, SongSource } from "dragging.slint";
+import { ButtonMenu } from "menus.slint";
+
+// The side of a song's small badges, the same for each.
+export global Badge { out property <length> side: 16px; }
+
+export component SongBadge inherits VerticalLayout {
+    in property <string> text;
+    property <bool> letter: root.text == "E";
+    alignment: center;
+    Rectangle {
+        width: root.letter ? Badge.side : ceil((words.preferred-width + 10px) / 1px) * 1px;
+        height: Badge.side;
+        border-radius: 3px;
+        background: #ffffff1a;
+        words := Text {
+            text: root.text;
+            color: #ebebeb;
+            font-size: root.letter ? 11px : 10px;
+            font-weight: 700;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// A song saved on this computer, or how far it has got. A control's circle
+// is as big as the E beside it.
+export component SavedBadge inherits VerticalLayout {
+    in property <ItemData> item;
+    alignment: center;
+    Rectangle {
+        width: Badge.side;
+        height: Badge.side;
+        if root.item.downloaded: Icon {
+            text: Icons.download;
+            fill: true;
+            tone: IconTone.on;
+            role: IconRole.control;
+        }
+        if root.item.downloading: DownloadRing {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            role: IconRole.control;
+            progress: root.item.progress;
+        }
+    }
+}
+
+// A song's small badges: the E of an explicit one, which version it is, and
+// with `saves`, whether it is downloaded.
+export component SongBadges inherits HorizontalLayout {
+    in property <ItemData> item;
+    in property <bool> saves;
+    out property <bool> any: root.item.explicit || root.item.version != "" || (root.saves && (root.item.downloaded || root.item.downloading));
+    spacing: 4px;
+    if root.item.explicit: SongBadge { text: "E"; }
+    if root.item.version != "": SongBadge { text: root.item.version; }
+    if root.saves && (root.item.downloaded || root.item.downloading): SavedBadge { item: root.item; }
+}
+
+// The mark of a playlist with mix mode on, as Spotify draws it: a grey
+// rounded square with two mixer sliders cut out, the left knob low, the
+// right one high. `sliders` draws the two sliders alone, with no square:
+// the page's Mix button.
+export component MixedMark inherits VerticalLayout {
+    in property <IconRole> role: IconRole.mark;
+    in property <IconTone> tone: IconTone.idle;
+    // The two sliders alone: the page's Mix button.
+    in property <bool> sliders;
+    alignment: center;
+    Path {
+        width: IconSize.of(root.role);
+        height: self.width;
+        viewbox-width: root.sliders ? Shapes.mix-box : Shapes.mixed-box;
+        viewbox-height: self.viewbox-width;
+        fill: IconColor.of(root.tone);
+        animate fill { duration: Fade.hover; }
+        fill-rule: FillRule.evenodd;
+        commands: root.sliders ? Shapes.mix : Shapes.mixed;
+    }
+}
+
+// A song's key on the Camelot wheel, as its coloured chip: every row, the
+// mix picture and the player bar draw it from here.
+export component KeyChip inherits Tag { }
+
+// The dim line under an item's title, in a row or on a card: the
+// service's logo, the pin, the mixed mark, a badge, the E, then the words,
+// their links clickable. One place, so every row and card says the same.
+export component ItemLine inherits HorizontalLayout {
+    in property <ItemData> item;
+    // The words: the item's own line unless a list says otherwise.
+    in property <string> line: item.subtitle;
+    // The line's links; none for plain text.
+    in property <[Run]> runs: item.runs;
+    in property <bool> links: true;
+    in property <bool> pinned;
+    // The service a playlist lives on, as its logo (a card's).
+    in property <int> service;
+    // A small logo of the list's own (the picker's).
+    in property <image> badge;
+    in property <color> badge-color;
+    in property <length> font-size: 14px;
+    callback open(string);
+    callback menu();
+    out property <bool> hovered: run-line.hovered;
+    spacing: 4px;
+    if root.service > 0: VerticalLayout {
+        alignment: center;
+        padding-right: 2px;
+        ServiceBadge {
+            size: 16px;
+            drop-shadow-blur: 0px;
+            service: root.service;
+        }
+    }
+    if root.pinned: Icon {
+        width: 14px;
+        text: Icons.pin;
+        fill: true;
+        tone: IconTone.on;
+        role: IconRole.mark;
+        opacity: run-line.shown;
+    }
+    if root.item.mixed: MixedMark { opacity: run-line.shown; }
+    if root.badge.width > 0: VerticalLayout {
+        alignment: center;
+        Image {
+            width: 12px;
+            height: 12px;
+            source: root.badge;
+            colorize: root.badge-color;
+        }
+    }
+    if root.item.explicit || root.item.version != "": SongBadges {
+        item: root.item;
+        opacity: run-line.shown;
+    }
+    run-line := RunLine {
+        horizontal-stretch: 1;
+        runs: root.links ? root.runs : [];
+        text: root.line;
+        font-size: root.font-size;
+        bones: root.item.bones;
+        open(b) => { root.open(b); }
+        menu => { root.menu(); }
+    }
+}
+
+// A row of a compact list: art, then a title over one dim line. Every such
+// list builds from it, so they all match, at Spotify's sizes: 48 px art with
+// a 16 px title and a 14 px line on a page, 40 px with 15 and 13 in a panel.
+// The row draws only what every list needs. A list adds its own extras
+// (a folder's triangle, buttons, its touch area) as children, placed from
+// `art-x`, `art-w` and `words-x`; they sit over the art and under the words,
+// so links in the line stay clickable.
+export component ArtRow inherits Rectangle {
+    in property <ItemData> item;
+    // A panel's smaller size.
+    in property <bool> small;
+    // Lit, as the list's own touch area sees the mouse.
+    in property <bool> hovered;
+    // The play sign over the art under the mouse, and bars while it plays.
+    in property <bool> playable;
+    // The art is its own button that plays (`play`), as Spotify's side
+    // menu, while the rest of the row opens. Off, the row's own touch area
+    // decides what a click on the art does.
+    in property <bool> play-button;
+    // A plain raised square where the art goes, for an icon a child draws on
+    // it, such as a folder; its colour, clear for an icon alone.
+    in property <bool> plain;
+    in property <color> plain-color: #ffffff14;
+    // A person: their picture on a circle, or this letter until there is one,
+    // on `face-color` (a Party member's own).
+    in property <string> letter;
+    in property <color> face-color: #ffffff1c;
+    // Spotify's green pin before the line, for something pinned.
+    in property <bool> pinned;
+    // A service's small logo before the line, in its colour.
+    in property <image> badge;
+    in property <color> badge-color;
+    // The line's artists and album open their pages. Off where the whole row
+    // is one target, as in the side menu.
+    in property <bool> links: true;
+    // The second line, when it isn't the item's own.
+    in property <string> line: root.item.subtitle;
+    // How far the words show, 0 to 1 (the side menu folding).
+    in property <float> words: 1;
+    // Room kept free at the right for the row's own extras.
+    in property <length> end: Edge.row;
+    in property <length> art-size: root.small ? CoverRows.small-art : CoverRows.art;
+    // The room round the art, the same before, above and under it. A row that
+    // needs another height or place for its art says why (`// uneven: `), or
+    // the UI crate's build refuses it.
+    in property <length> gap: Edge.row;
+    in property <length> art-x: root.gap;
+    callback open(string);
+    callback menu();
+    callback play();
+    // Where its song comes from, as `show-menu` has it, for a row that can be
+    // dragged; -1 for one that can't.
+    in property <int> song-source: -1;
+    // The mouse on its name underlines it.
+    in property <bool> name-live: root.hovered && root.song-source >= 0 && root.item.song;
+    out property <bool> name-over: name.over;
+    // How far its words have faded in, for a row's own extras.
+    out property <float> shown: name.shown;
+    out property <bool> dragged: drag.dragging;
+    out property <length> art-w: root.item.wide ? root.art-size * 16 / 9 : root.art-size;
+    // The art's play button is under the mouse.
+    out property <bool> art-hovered: art-touch.has-hover && root.play-button;
+    out property <length> words-x: root.art-x + root.art-w + 12px;
+    // Playing now: the title in the accent. A list that knows better which
+    // row it is (a queue holding a song twice) says so.
+    in property <bool> is-now: Now.is-current(root.item.key);
+    // A link in the line is under the mouse, which the row no longer sees.
+    out property <bool> link-hovered: run-line.hovered;
+    property <length> title-h: root.small ? 20px : 22px;
+    property <length> line-h: root.small ? 18px : 20px;
+    property <bool> has-line: root.line != "" || root.item.explicit || root.item.version != "" || root.pinned || root.item.mixed || root.badge.width > 0;
+    // The title and line as one block, centred on the art.
+    property <length> top: (root.height - root.title-h - (root.has-line ? root.line-h : 0px)) / 2;
+    height: root.art-size + 2 * root.gap;
+    border-radius: Theme.radius;
+    background: root.hovered ? Theme.hover : transparent;
+    animate background { duration: Fade.hover; }
+    property <int> face: Now.face(root.item.key, root.is-now, root.hovered);
+    drag := SongSource {
+        source: root.song-source;
+        song-id: root.item.id;
+        song: root.item.song;
+        if !root.plain && root.letter == "": Art {
+            x: root.art-x;
+            y: (root.height - self.height) / 2;
+            width: root.art-w;
+            height: root.art-size;
+            source: root.item.art;
+            has: root.item.has-art;
+            round: root.item.round;
+            tile: root.item.tile;
+        }
+        if !root.plain && root.letter != "": Face {
+            x: root.art-x;
+            y: (root.height - self.height) / 2;
+            width: root.art-size;
+            picture: root.item.art;
+            has-picture: root.item.has-art;
+            letter: root.letter;
+            background: root.face-color;
+        }
+        if root.plain: Rectangle {
+            x: root.art-x;
+            y: (root.height - self.height) / 2;
+            width: root.art-w;
+            height: root.art-size;
+            border-radius: Theme.cover-corner(self.height);
+            background: root.plain-color;
+        }
+        if root.playable && (root.hovered || root.is-now || root.face == 1): ArtShade {
+            x: root.art-x;
+            y: (root.height - self.height) / 2;
+            width: root.art-w;
+            height: root.art-size;
+            round: root.item.round || root.letter != "";
+            face: root.face;
+        }
+        @children
+        // Over the list's own touch area, so the art plays while the row opens.
+        art-touch := TouchArea {
+            x: root.art-x;
+            y: (root.height - root.art-size) / 2;
+            width: root.play-button ? root.art-w : 0px;
+            height: root.art-size;
+            enabled: root.play-button;
+            mouse-cursor: root.play-button && !Scroll.active ? pointer : default;
+            clicked => { root.play(); }
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                    root.menu();
+                }
+            }
+        }
+        name := SongName {
+            live: root.name-live;
+            x: root.words-x;
+            y: root.top;
+            width: max(0px, root.width - self.x - root.end);
+            height: root.title-h;
+            text: root.item.title;
+            bones: root.item.bones;
+            tone: root.is-now ? Theme.accent : Theme.text;
+            font-size: root.small ? 15px : 16px;
+            font-weight: 500;
+            vertical-alignment: center;
+            overflow: elide;
+            opacity: root.words;
+        }
+        run-line := ItemLine {
+            visible: root.has-line;
+            x: root.words-x;
+            y: root.top + root.title-h;
+            width: max(0px, root.width - self.x - root.end);
+            height: root.line-h;
+            opacity: root.words;
+            item: root.item;
+            line: root.line;
+            runs: root.line == root.item.subtitle ? root.item.runs : [];
+            links: root.links;
+            pinned: root.pinned;
+            badge: root.badge;
+            badge-color: root.badge-color;
+            font-size: root.small ? 13px : 14px;
+            open(b) => { root.open(b); }
+            menu => { root.menu(); }
+        }
+    }
+}
+
+// A song's place in the Mix studio: a plus and whose place it is until one is
+// picked. A click picks one, or another.
+export component StudioSlot inherits ArtRow {
+    in property <bool> filled;
+    callback clicked;
+    // A song was dropped on it.
+    callback put();
+    border-width: drop.over ? 2px : 0px;
+    border-color: Theme.accent;
+    background: self.hovered ? #ffffff12 : #ffffff0a;
+    animate background { duration: Fade.hover; }
+    gap: Edge.box;
+    end: 12px;
+    links: false;
+    plain: !root.filled;
+    hovered: touch.has-hover && !Scroll.active;
+    touch := TouchArea {
+        mouse-cursor: Scroll.active ? default : pointer;
+        clicked => { root.clicked(); }
+    }
+    if !root.filled: Icon {
+        x: root.art-x;
+        y: 0;
+        width: root.art-w;
+        height: root.height;
+        text: Icons.plus;
+    }
+    drop := SongDrop {
+        put => { root.put(); }
+    }
+}
+
+// A song offered in an overlay, the size of a list page's.
+export component SongPickRow inherits ArtRow {
+    callback clicked;
+    art-size: CoverRows.small-art;
+    links: false;
+    hovered: touch.has-hover && !root.item.bones && !Scroll.active;
+    touch := TouchArea {
+        enabled: !root.item.bones;
+        mouse-cursor: Scroll.active || root.item.bones ? default : pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// A playlist in the Add to playlist picker: a shared ArtRow, the service's
+// logo before its line, and a tick at its end while the song is on it.
+export component PlaylistPickRow inherits ArtRow {
+    in property <string> title;
+    in property <string> subline;
+    in property <bool> spotify;
+    in property <image> art;
+    in property <bool> has-art;
+    in property <bool> on;
+    // One of the rows shown while the playlists load.
+    in property <bool> bones;
+    callback clicked;
+    item: {
+        bones: root.bones,
+        title: root.title,
+        subtitle: (root.spotify ? "Spotify" : "YouTube Music") + (root.subline != "" ? " • " + root.subline : ""),
+        art: root.art,
+        has-art: root.has-art,
+    };
+    badge: root.bones ? @image-url("") : root.spotify ? @image-url("spotify.svg") : @image-url("youtubemusic.svg");
+    badge-color: root.spotify ? #1db954 : #ff0000;
+    art-size: CoverRows.small-art;
+    end: 44px;
+    links: false;
+    hovered: touch.has-hover && !root.bones && !Scroll.active;
+    touch := TouchArea {
+        enabled: !root.bones;
+        mouse-cursor: Scroll.active || root.bones ? default : pointer;
+        clicked => { root.clicked(); }
+    }
+    Tick {
+        opacity: root.bones ? 0.35 : 1;
+        x: root.width - Edge.row - self.width;
+        y: (root.height - self.height) / 2;
+        on: root.on;
+    }
+}
+
+// A member on the Collaborate panel: a shared ArtRow, their avatar, name and
+// role. A click opens their channel; the dots offer what the server lets be
+// done, such as Remove.
+export component CollabMemberRow inherits ArtRow {
+    in property <CollabMember> member;
+    callback channel();
+    callback action(int);
+    small: true;
+    item: {
+        title: root.member.name,
+        subtitle: root.member.role,
+        art: root.member.avatar,
+        has-art: root.member.has-avatar,
+        round: true,
+    };
+    links: false;
+    end: root.member.actions.length > 0 ? 44px : Edge.row;
+    hovered: touch.has-hover && !Scroll.active;
+    touch := TouchArea {
+        mouse-cursor: Scroll.active ? default : pointer;
+        clicked => { root.channel(); }
+    }
+    if root.member.actions.length > 0: IconButton {
+        x: root.width - self.width;
+        y: (root.height - self.height) / 2;
+        icon: Icons.dots;
+        // Only the fill weight has the dots.
+        fill: true;
+        tip: "More";
+        clicked => { actions-menu.show(self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
+    }
+    actions-menu := ButtonMenu {
+        options: root.member.actions;
+        picked(i) => { root.action(i); }
+    }
+}
+
+// Add to playlist and the menu, at the end of a song's row while the mouse
+// is on it. Always there, only clear: made as the mouse came, a button would
+// take it from the row, vanish and come back.
+export component RowActions inherits Rectangle {
+    in property <bool> shown;
+    // The mouse is on a button, which the row no longer sees, or what it
+    // opened is still open.
+    out property <bool> hot: save.hovered || more.hovered;
+    callback save();
+    callback menu();
+    width: ListColumns.actions;
+    height: 32px;
+    opacity: root.shown || root.hot ? 1 : 0;
+    animate opacity { duration: Fade.hover; }
+    save := SaveButton {
+        x: 0;
+        y: 0;
+        width: 32px;
+        height: 32px;
+        clicked => { root.save(); }
+    }
+    more := IconButton {
+        x: 36px;
+        y: 0;
+        width: 32px;
+        height: 32px;
+        icon: Icons.dots;
+        // Only the fill weight has the dots.
+        fill: true;
+        tone: IconTone.idle;
+        tip: "More";
+        clicked => { root.menu(); }
+    }
+}
+
+export component SongRow inherits SongSource {
+    in property <ItemData> item;
+    in property <bool> current;
+    // 0 draws no number. Otherwise the 1-based track number sits before the title.
+    in property <int> number;
+    in property <bool> show-art: true;
+    // A chart: the number column is wider, for the up or down mark.
+    in property <bool> wide-number;
+    property <length> num-w: root.wide-number ? 46px : 28px;
+    // Which columns it keeps room for, filled or not.
+    in property <SongColumns> columns;
+    // The Compact view: no art, the title alone on its line, and the
+    // artist in a column of its own after it.
+    in property <bool> dense;
+    in property <string> bpm;
+    in property <string> camelot;
+    in property <color> key-color;
+    in property <string> mix-label;
+    // The correction library has a mix for it: the chip says Verified.
+    in property <bool> mix-verified;
+    // How open the gap under the row is, 0 to 1, as mix mode turns on or off.
+    in property <float> mix-level;
+    in property <int> analysis;
+    in property <float> analysis-progress;
+    // The Analyse now button on a song that is queued or not yet analyzed.
+    callback analyse-now;
+    // A suggestion: an Add button where the length would be.
+    in property <bool> addable;
+    // Its Add to playlist was clicked.
+    callback save();
+    callback add;
+    callback edit-mix;
+    // Plays the end of this song into the next, through the transition.
+    callback preview-mix;
+    // Its transition's preview is getting ready: a spinner for the play button.
+    in property <bool> mix-waiting;
+    // The mix under this song is the one heard now.
+    in property <bool> mix-playing;
+    // A mix on this page is heard now: its row has the bars, so no song does.
+    in property <bool> mix-hides-now;
+    callback activated;
+    // The play button: plays the song, or pauses it if it is playing.
+    callback play;
+    // The mouse has stayed on the row a moment: it may be played soon.
+    callback rested;
+    callback open(string);
+    // A right click.
+    callback menu();
+    // Edit order: a handle at the end, "was N" when it was dragged from
+    // there (`was` 1-based, 0 none), and a press that moves drags the row
+    // rather than playing it. `raised` is the copy riding on the pointer.
+    in property <bool> editing;
+    in property <int> was;
+    in property <bool> raised;
+    // Held in Edit order: shaded where it is.
+    in property <bool> held;
+    // A drag, passed on to the list's `DragList`; see `DragTouch`.
+    callback begin();
+    callback drag(length, length);
+    callback drop();
+    callback loose();
+    song-id: root.item.id;
+    song: root.item.song && !root.editing;
+    property <bool> is-now: Now.is-current(item.key) && !root.mix-hides-now;
+    property <int> face: Now.face(item.key, root.is-now, root.hovered);
+    // The mouse over a button or link inside the row leaves the row's own
+    // touch area, so each of those says when it has the mouse too.
+    property <bool> num-hot;
+    property <bool> art-hot;
+    property <bool> sub-hot;
+    property <bool> album-hot;
+    property <bool> vote-hot;
+    property <bool> people-hot;
+    property <bool> actions-hot;
+    // A vote on a collaborative playlist: up (true) or down.
+    callback vote(bool);
+    // The faces on the song were clicked.
+    callback people();
+    // Held while scrolling: see Scroll.
+    property <bool> hovered: !Scroll.active && ((touch.has-hover && !Scroll.active) || root.num-hot || root.art-hot || root.sub-hot || root.album-hot || root.vote-hot || root.people-hot || root.actions-hot);
+    // A row reused for another song starts clean: a part removed while under
+    // the mouse never says it left.
+    property <string> key: item.key;
+    changed key => {
+        root.num-hot = false;
+        root.art-hot = false;
+        root.sub-hot = false;
+        root.album-hot = false;
+        root.people-hot = false;
+        root.actions-hot = false;
+    }
+    property <length> base: root.dense ? 32px : number > 0 && !show-art ? 48px : CoverRows.song;
+    // Keep the gap in step with the row heights the page list reserves.
+    height: root.base + (root.mix-label != "" ? 34px * root.mix-level : 0px);
+    // Faded while there is nothing to play, and brightening once there is.
+    opacity: root.item.pending ? 0.4 : 1;
+    animate opacity { duration: 250ms; }
+    Timer {
+        interval: 350ms;
+        running: root.hovered;
+        triggered => { root.rested(); }
+    }
+    // Only the song itself lights up, not the transition gap under it.
+    Rectangle {
+        y: 0;
+        height: root.base;
+        border-radius: root.dense ? 8px : Theme.radius;
+        background: root.raised ? Lift.background : root.held || root.dragging ? Lift.held : root.current ? #ffffff14 : (root.editing ? edit-touch.has-hover && !Scroll.active : root.hovered) ? Theme.hover : transparent;
+        drop-shadow-blur: root.raised ? Lift.blur : 0px;
+        drop-shadow-offset-y: root.raised ? Lift.drop : 0px;
+        drop-shadow-color: root.raised ? Lift.shadow : transparent;
+        animate background { duration: Fade.hover; }
+    }
+    touch := TouchArea {
+        y: 0;
+        height: root.base;
+        mouse-cursor: root.item.pending ? default : (Scroll.active ? default : pointer);
+        clicked => {
+            if !root.item.pending { root.activated(); }
+        }
+        pointer-event(event) => {
+            if !root.item.pending && event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                root.menu();
+            }
+        }
+    }
+    HorizontalLayout {
+        y: 0;
+        height: root.base;
+        padding-left: Edge.row;
+        padding-right: 14px;
+        spacing: ListColumns.gap;
+        if root.number > 0: Rectangle {
+            width: root.num-w;
+            // A chart's mark: up green, down red, level a grey dot.
+            if item.trend != 0 && !(root.hovered || root.is-now || root.face == 1): Rectangle {
+                opacity: number-words.shown;
+                x: 2px;
+                width: 12px;
+                if item.trend == 1: Path {
+                    width: 12px; // centred
+                    height: 8px; // centred
+                    commands: "M 6 0 L 12 8 L 0 8 Z";
+                    fill: #3ec46d;
+                }
+                if item.trend == 2: Path {
+                    width: 12px; // centred
+                    height: 8px; // centred
+                    commands: "M 0 0 L 12 0 L 6 8 Z";
+                    fill: #ff4f5e;
+                }
+                if item.trend == 3: Rectangle {
+                    width: 5px; // centred
+                    height: 5px; // centred
+                    border-radius: 2.5px;
+                    background: Theme.faint;
+                }
+            }
+            number-words := Words {
+                bones: root.item.bones;
+                across: 16px;
+                x: root.wide-number ? 14px : 0px;
+                width: parent.width - self.x;
+                text: root.hovered || root.is-now || root.face == 1 ? "" : root.number;
+                tone: root.current ? Theme.accent : Theme.dim;
+                font-size: 16px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            if root.hovered || root.is-now || root.face == 1: PlayFace {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                face: root.face;
+                tone: root.hovered ? IconTone.strong : IconTone.on;
+                role: IconRole.small;
+            }
+            // Always there: made only while the row had the mouse, it took
+            // the mouse from the row, vanished, and came back, so it
+            // flickered and could not be clicked.
+            TouchArea {
+                mouse-cursor: Scroll.active ? default : pointer;
+                changed has-hover => { root.num-hot = self.has-hover; }
+                clicked => { root.play(); }
+            }
+        }
+        if root.show-art: VerticalLayout {
+            alignment: center;
+            Rectangle {
+                // A video's frame keeps its 16:9.
+                width: item.wide ? 71px : CoverRows.small-art;
+                height: CoverRows.small-art;
+                Art {
+                    width: 100%;
+                    height: 100%;
+                    source: item.art;
+                    has: item.has-art;
+                    round: item.round;
+                }
+                // With no number column, the play button sits on the art.
+                if root.number == 0 && (root.hovered || root.is-now || root.face == 1): ArtShade {
+                    round: item.round;
+                    face: Now.face(item.key, root.is-now, art-touch.has-hover && !Scroll.active);
+                }
+                art-touch := TouchArea {
+                    enabled: root.number == 0;
+                    mouse-cursor: Scroll.active ? default : pointer;
+                    changed has-hover => { root.art-hot = self.has-hover; }
+                    clicked => { root.play(); }
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            spacing: 3px;
+            // With no subtitle, as on an album, or in the Compact view, the
+            // badges follow the title. Placed by hand, so the title can elide
+            // before it.
+            title-line := Rectangle {
+                property <bool> badge: title-badges.any && (item.subtitle == "" || root.dense);
+                property <length> badge-room: self.badge ? title-badges.preferred-width + 6px : 0px;
+                height: title.preferred-height;
+                title := SongName {
+                    live: root.hovered && root.song && !root.item.pending;
+                    x: 0;
+                    width: min(self.preferred-width, parent.width - parent.badge-room);
+                    text: item.title;
+                    bones: root.item.bones;
+                    tone: current || root.is-now ? Theme.accent : Theme.text;
+                    font-size: root.dense ? 15px : 16px;
+                    font-weight: 500;
+                    overflow: elide;
+                }
+                title-badges := SongBadges {
+                    item: root.item;
+                    saves: true;
+                    visible: title-line.badge;
+                    x: title.width + 6px;
+                    width: self.preferred-width;
+                    y: (title-line.height - self.height) / 2;
+                    height: Badge.side;
+                }
+            }
+            if item.subtitle != "" && !root.dense: HorizontalLayout {
+                height: 18px;
+                spacing: 5px;
+                if title-badges.any: SongBadges {
+                    item: root.item;
+                    saves: true;
+                }
+                RunLine {
+                    bones: root.item.bones;
+                    text: root.columns.album ? item.beside-album : item.subtitle;
+                    runs: root.columns.album ? item.beside-album-runs : item.runs;
+                    changed hovered => { root.sub-hot = self.hovered; }
+                    open(b) => { root.open(b); }
+                    menu => { root.menu(); }
+                }
+            }
+        }
+        if root.dense: VerticalLayout {
+            width: ListColumns.artist * root.width;
+            alignment: center;
+            RunLine {
+                bones: root.item.bones;
+                height: 18px;
+                text: item.by;
+                runs: item.by-runs;
+                changed hovered => { root.sub-hot = self.hovered; }
+                open(b) => { root.open(b); }
+                menu => { root.menu(); }
+            }
+        }
+        if ListColumns.tempo-room(root.columns.tempo) > 0: Rectangle {
+            width: ListColumns.tempo-room(root.columns.tempo) - ListColumns.gap;
+            opacity: root.columns.tempo * root.columns.tempo;
+            HorizontalLayout {
+                x: parent.width - self.width;
+                width: ListColumns.tempo + ListColumns.gap + ListColumns.key;
+                y: 0;
+                height: parent.height;
+                spacing: ListColumns.gap;
+                if root.analysis == 0: Words {
+                    bones: root.item.bones;
+                    width: ListColumns.tempo;
+                    text: root.bpm;
+                    tone: Theme.dim;
+                    font-size: 14px;
+                    vertical-alignment: center;
+                }
+                // Not known yet: the tempo and key columns say why, as one.
+                if root.analysis != 0: Rectangle {
+                    width: ListColumns.tempo + ListColumns.gap + ListColumns.key;
+                    // Queued or not yet analyzed: hovering offers to do it now. The
+                    // label and the button take the same room, so nothing moves.
+                    analyse-area := TouchArea {
+                        enabled: root.analysis == 2 || root.analysis == 3;
+                        mouse-cursor: (root.analysis == 2 || root.analysis == 3) ? (Scroll.active ? MouseCursor.default : MouseCursor.pointer) : MouseCursor.default;
+                        clicked => { root.analyse-now(); }
+                    }
+                    // Worked out here (1) or fetched from the community's
+                    // analyses (4).
+                    if root.analysis == 1 || root.analysis == 4: AnalysisPill {
+                        x: 0;
+                        y: (parent.height - self.height) / 2;
+                        width: parent.width;
+                        fetching: root.analysis == 4;
+                        progress: root.analysis-progress;
+                    }
+                    if root.analysis == 2 || root.analysis == 3: Text {
+                        x: 0;
+                        width: parent.width;
+                        height: parent.height;
+                        text: analyse-area.has-hover ? "Analyse now" : root.analysis == 2 ? "Queued" : "After a play";
+                        color: analyse-area.has-hover ? Theme.accent : Theme.faint;
+                        animate color { duration: Fade.hover; }
+                        font-size: 13px;
+                        font-italic: root.analysis == 3 && !analyse-area.has-hover;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+                if root.analysis == 0: VerticalLayout {
+                    width: ListColumns.key;
+                    alignment: center;
+                    if root.camelot != "": HorizontalLayout {
+                        alignment: start;
+                        key-room := Coming {
+                            bones: root.item.bones;
+                            width: key-chip.width;
+                            height: key-chip.height;
+                            tall: self.height;
+                            corner: 5px;
+                            key-chip := KeyChip {
+                                x: 0;
+                                y: 0;
+                                opacity: key-room.shown;
+                                text: root.camelot;
+                                fill: root.key-color;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Its vote while voting is on: up, the count, down. The one cast
+        // is lit; pressing it again takes it back.
+        if root.columns.votes: HorizontalLayout {
+            width: ListColumns.votes;
+            spacing: 2px;
+            VerticalLayout {
+                alignment: center;
+                visible: item.can-vote;
+                IconButton {
+                    width: 28px;
+                    height: 28px;
+                    icon: Icons.arrow-fat-up;
+                    fill: true;
+                    role: IconRole.small;
+                    tone: item.vote-mine == 1 ? IconTone.on : IconTone.idle;
+                    tip: item.vote-mine == 1 ? "Upvote pressed" : "Upvote";
+                    changed hovered => { root.vote-hot = self.hovered; }
+                    clicked => { root.vote(true); }
+                }
+            }
+            Text {
+                width: 22px;
+                visible: item.can-vote;
+                text: item.votes;
+                color: item.vote-mine != 0 ? Theme.text : Theme.dim;
+                font-size: 13px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            VerticalLayout {
+                alignment: center;
+                visible: item.can-vote;
+                IconButton {
+                    width: 28px;
+                    height: 28px;
+                    icon: Icons.arrow-fat-down;
+                    fill: true;
+                    role: IconRole.small;
+                    tone: item.vote-mine == 2 ? IconTone.on : IconTone.idle;
+                    tip: item.vote-mine == 2 ? "Downvote pressed" : "Downvote";
+                    changed hovered => { root.vote-hot = self.hovered; }
+                    clicked => { root.vote(false); }
+                }
+            }
+        }
+        if root.columns.plays: Words {
+            bones: root.item.bones;
+            width: ListColumns.plays;
+            text: item.plays;
+            tone: Theme.dim;
+            font-size: 14px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if root.columns.album: LinkText {
+            // Add is wider than the length, and takes the rest from here.
+            width: root.width * ListColumns.album - (root.addable ? 22px : 0px);
+            bones: root.item.bones;
+            text: item.album;
+            browse: item.album-browse;
+            changed hovered => { root.album-hot = self.hovered; }
+            open(b) => { root.open(b); }
+            menu => { root.menu(); }
+        }
+        // Added by: who added it, or who a Blend has it for, as Spotify's
+        // column after the album: their faces, each a little over the
+        // last. A click says who they are.
+        if root.columns.added-by: VerticalLayout {
+            width: ListColumns.added-by;
+            alignment: center;
+            if item.has-added-by: Rectangle {
+                height: 24px;
+                for face[i] in item.faces: Rectangle {
+                    visible: i < 3;
+                    x: i * 16px;
+                    width: 24px;
+                    height: 24px; // centred
+                    border-radius: 12px;
+                    background: #404047;
+                    clip: true;
+                    Image {
+                        width: 100%;
+                        height: 100%;
+                        source: face;
+                        image-fit: cover;
+                    }
+                    CoverLine { border-radius: parent.border-radius; }
+                }
+                TouchArea {
+                    x: 0;
+                    width: (min(item.faces.length, 3) - 1) * 16px + 24px;
+                    mouse-cursor: Scroll.active ? default : pointer;
+                    changed has-hover => { root.people-hot = self.has-hover; }
+                    clicked => { root.people(); }
+                }
+            }
+        }
+        if root.addable: VerticalLayout {
+            width: 40px + 22px;
+            alignment: center;
+            Rectangle {
+                x: parent.width - self.width;
+                width: 62px;
+                height: 32px;
+                border-radius: self.height / 4;
+                border-width: 1px;
+                border-color: (add-touch.has-hover && !Scroll.active) ? Theme.text : #ffffff80;
+                animate border-color { duration: Fade.hover; }
+                background: add-touch.pressed ? #ffffff14 : transparent;
+                animate background { duration: Fade.hover; }
+                Text {
+                    text: "Add";
+                    color: Theme.text;
+                    font-size: 14px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                add-touch := TouchArea {
+                    mouse-cursor: Scroll.active ? default : pointer;
+                    changed has-hover => { root.album-hot = self.has-hover; }
+                    clicked => { root.add(); }
+                }
+            }
+        }
+        if !root.addable: Rectangle {
+            width: 40px;
+            // An hour or longer reaches out to the left, keeping the columns in line.
+            Words {
+                bones: root.item.bones;
+                x: parent.width - self.width;
+                y: (parent.height - self.height) / 2;
+                text: item.duration;
+                tone: Theme.dim;
+                font-size: 14px;
+            }
+        }
+        if root.columns.actions && !root.editing: VerticalLayout {
+            width: ListColumns.actions;
+            alignment: center;
+            if root.song && !root.item.pending: RowActions {
+                shown: root.hovered;
+                changed hot => { root.actions-hot = self.hot; }
+                save => { root.save(); }
+                menu => { root.menu(); }
+            }
+        }
+        // Edit order: "was 4" in a slot of its own, then the handle.
+        if root.editing: Rectangle {
+            width: 56px;
+            if root.was > 0: Rectangle {
+                x: parent.width - self.width;
+                y: (parent.height - self.height) / 2;
+                width: was-tag.preferred-width + 14px;
+                height: 22px;
+                border-radius: 6px;
+                background: Theme.accent.with-alpha(0.14);
+                was-tag := Text {
+                    text: "was " + root.was;
+                    color: Theme.accent;
+                    font-size: 11px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+        if root.editing: Rectangle {
+            width: 22px;
+            Path {
+                x: (parent.width - 18px) / 2;
+                y: (parent.height - 18px) / 2;
+                width: 18px;
+                height: 18px;
+                viewbox-width: 18;
+                viewbox-height: 18;
+                commands: "M 3 6.5 L 15 6.5 M 3 11.5 L 15 11.5";
+                stroke: root.raised || edit-touch.has-hover ? Theme.text : Theme.dim;
+                animate stroke { duration: Fade.hover; }
+                stroke-width: 1.8px;
+                stroke-line-cap: round;
+            }
+        }
+    }
+    // The transition into the next song, in the gap under this one: a line
+    // from this song's art down to the next one's, with the chip on it.
+    if root.mix-level > 0.01 && root.mix-label != "": Rectangle {
+        opacity: root.mix-level;
+        property <length> art-x: root.number > 0 ? 8px + root.num-w + 12px : 8px;
+        property <length> art-bottom: (root.base + 40px) / 2;
+        Rectangle {
+            // It would show through the chip's Bone.
+            opacity: chip-room.shown;
+            x: parent.art-x + 20px;
+            y: parent.art-bottom;
+            width: 1px;
+            // On to where the next song's art starts.
+            height: root.height - parent.art-bottom + (root.base - 40px) / 2;
+            background: #ffffff59;
+        }
+        // The gap under the row, apart from the row, so it does not light it.
+        gap-touch := TouchArea {
+            y: root.base;
+            height: root.height - root.base;
+        }
+        // In the number column, beside the chip, while the mouse is anywhere
+        // in the gap (the room between it and the chip included), and while
+        // the mix starts or is heard.
+        if root.number > 0 && (root.mix-waiting || root.mix-playing || ((gap-touch.has-hover || chip-touch.has-hover || preview-touch.has-hover) && !Scroll.active)): Rectangle {
+            x: 8px;
+            y: root.base + (root.height - root.base - self.height) / 2;
+            width: 28px;
+            height: 28px;
+            border-radius: self.height / 4;
+            background: (preview-touch.has-hover && !Scroll.active) ? #ffffff24 : transparent;
+            animate background { duration: Fade.hover; }
+            PlayFace {
+                // Hovered while heard: play, to hear it again from the start.
+                face: root.mix-waiting ? 1 : root.mix-playing && !(preview-touch.has-hover && !Scroll.active) ? 2 : 0;
+                tone: root.mix-playing ? IconTone.on : (preview-touch.has-hover && !Scroll.active) ? IconTone.strong : IconTone.idle;
+            }
+        }
+        TipSource {
+            x: 8px;
+            y: root.base;
+            width: root.number > 0 ? 28px : 0px;
+            height: root.height - root.base;
+            tip: "Preview the transition";
+            hovered: (preview-touch.has-hover && !Scroll.active);
+            pressed: preview-touch.pressed;
+        }
+        preview-touch := TouchArea {
+            x: 8px;
+            y: root.base;
+            width: root.number > 0 ? 28px : 0px;
+            height: root.height - root.base;
+            mouse-cursor: Scroll.active ? default : pointer;
+            clicked => { root.preview-mix(); }
+        }
+        chip-room := Coming {
+            bones: root.item.bones;
+            x: parent.art-x;
+            y: root.base + (root.height - root.base - self.height) / 2;
+            width: chip.width;
+            height: chip.height;
+            tall: self.height;
+            corner: self.height / 4;
+            chip := Rectangle {
+                x: 0;
+                y: 0;
+                opacity: chip-room.shown;
+                // Padding, the icon, a gap, the label, padding: the size of
+                // Spotify's, 28 tall with 13px words, cornered as every button.
+                // A verified mix adds a bullet, the seal and its word.
+                width: 10px + 14px + 6px + chip-label.preferred-width + (root.mix-verified ? verified-end : 0px) + 12px;
+                // How far the bullet, seal and word reach past the label.
+                property <length> verified-end: 6px + verified-dot.preferred-width + 6px + IconSize.small + 6px + verified-word.preferred-width;
+                height: 28px;
+                border-radius: self.height / 4;
+                background: chip-touch.pressed ? #3a3a42 : (chip-touch.has-hover && !Scroll.active) ? #34343b : #26262c;
+                border-width: 1px;
+                border-color: (chip-touch.has-hover && !Scroll.active) ? #ffffff30 : #ffffff14;
+                animate background, border-color { duration: Fade.hover; }
+                // Hovered, as Spotify's: a pencil in place of its own icon.
+                if chip-touch.has-hover && !Scroll.active: Icon {
+                    x: 10px;
+                    width: 14px;
+                    text: Icons.edit;
+                    tone: IconTone.strong;
+                    role: IconRole.mark;
+                }
+                if root.mix-label == "Auto" && !(chip-touch.has-hover && !Scroll.active): Icon {
+                    x: 10px;
+                    width: 14px;
+                    text: Icons.mix;
+                    fill: false;
+                    tone: IconTone.on;
+                    role: IconRole.mark;
+                }
+                if root.mix-label != "Auto" && !(chip-touch.has-hover && !Scroll.active): WaveIcon {
+                    x: 10px;
+                    tint: Theme.text;
+                }
+                chip-label := Text {
+                    x: 10px + 14px + 6px;
+                    width: self.preferred-width;
+                    text: root.mix-label;
+                    color: Theme.text;
+                    font-size: 13px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+                // After the label, as a title and artist are parted in a song's
+                // line: a bullet, then the seal and its word in the accent.
+                verified-dot := Bullet {
+                    visible: root.mix-verified;
+                    x: 10px + 14px + 6px + chip-label.preferred-width + 6px;
+                    width: self.preferred-width;
+                    font-size: 13px;
+                }
+                Icon {
+                    visible: root.mix-verified;
+                    x: verified-dot.x + verified-dot.width + 6px;
+                    // A step up from the mark before the label, which fills its
+                    // size, as the seal's glyph does not.
+                    width: IconSize.small;
+                    text: Icons.seal-check;
+                    fill: true;
+                    tone: IconTone.on;
+                    role: IconRole.small;
+                }
+                verified-word := Text {
+                    visible: root.mix-verified;
+                    x: verified-dot.x + verified-dot.width + 6px + IconSize.small + 6px;
+                    width: self.preferred-width;
+                    text: "Verified";
+                    color: Theme.accent;
+                    font-size: 13px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+                TipSource {
+                    tip: "Edit the transition";
+                    hovered: (chip-touch.has-hover && !Scroll.active);
+                    pressed: chip-touch.pressed;
+                }
+                chip-touch := TouchArea {
+                    mouse-cursor: Scroll.active ? default : pointer;
+                    clicked => { root.edit-mix(); }
+                }
+            }
+        }
+    }
+    // Edit order: over the whole song, so nothing in it plays or opens; a
+    // press that moves picks it up, as a queue row.
+    edit-touch := DragTouch {
+        y: 0;
+        height: root.base;
+        visible: root.editing && !root.raised;
+        mouse-cursor: self.dragging ? DragNow.cursor : grab;
+        begin => { root.begin(); }
+        drag(offset, pressed-at) => { root.drag(offset, pressed-at); }
+        drop => { root.drop(); }
+        loose => { root.loose(); }
+    }
+}
+
+// A small bold heading inside a side panel, such as "Next up".
+export component SectionLabel inherits HeadingText {
+    small: true;
+    height: 24px;
+}
+
+// A heading in the sidebar over a group of entries, such as Quick access.
+// Folded, a line stands in for it.
+export component SideHeading inherits Rectangle {
+    in property <string> text;
+    in property <bool> collapsed;
+    height: 40px;
+    Text {
+        x: 14px;
+        y: 12px;
+        text: root.text;
+        color: Theme.dim;
+        font-size: 13px;
+        font-weight: 600;
+        opacity: root.collapsed ? 0 : 1;
+        animate opacity { duration: 160ms; }
+    }
+    Rectangle {
+        x: 10px;
+        y: 20px;
+        width: parent.width - 20px;
+        height: 1px;
+        background: #ffffff18;
+        opacity: root.collapsed ? 1 : 0;
+        animate opacity { duration: 160ms; }
+    }
+}
+
+// A point on a cover's border, for the light running round it.
+export struct EdgeAt {
+    x: length,
+    y: length,
+}
+
+// The mix animation: the two covers side by side, as a mid-mix Now
+// playing has it, with light sweeping beneath them like stage lights and
+// light running round their borders. The side panel and the full
+// screen view each draw one, filling their cover's place.
+export component MixCovers inherits Rectangle {
+    // Behind the pair: the panel's colour, or nothing over the full
+    // screen view's backdrop.
+    in property <brush> back;
+    // 0 for square covers, 1 for two videos' 16:9.
+    in property <float> video-t;
+    // The song going out and the one coming in, still and moving.
+    in property <image> fade-art;
+    in property <bool> fade-has-art;
+    in property <image> fade-motion;
+    in property <bool> fade-motion-on;
+    in property <image> track-art;
+    in property <bool> track-has-art;
+    in property <image> track-motion;
+    in property <float> motion-t;
+    // How much each still is shown whole on black, as a music video that is
+    // only its square cover is when settled, so the covers keep that look
+    // through the mix instead of changing shape as it starts and ends.
+    in property <float> fade-whole;
+    in property <float> track-whole;
+    // How far their thin line shows (`CoverLine`), where the mix's rim doesn't:
+    // none where the cover fills its panel.
+    in property <float> lined;
+    // How far each keeps its still's own shape at full size, in the middle,
+    // rather than filling the whole place.
+    in property <float> fade-fit;
+    in property <float> track-fit;
+    property <float> tf: root.track-fit;
+    animate tf { duration: 450ms; easing: ease-in-out; }
+    // The size and place each has at full size.
+    property <length> fw: self.full-width(root.fade-art, root.fade-fit);
+    property <length> fh: self.full-height(root.fade-art, root.fade-fit);
+    property <length> fx: (self.width - self.fw) / 2;
+    property <length> fy: (self.height - self.fh) / 2;
+    property <length> tw: self.full-width(root.track-art, root.tf);
+    property <length> th: self.full-height(root.track-art, root.tf);
+    property <length> tx: (self.width - self.tw) / 2;
+    property <length> ty: (self.height - self.th) / 2;
+    pure function full-width(art: image, fit: float) -> length {
+        return root.width + (min(root.width, root.height * max(1, art.width) / max(1, art.height)) - root.width) * fit;
+    }
+    pure function full-height(art: image, fit: float) -> length {
+        return root.height + (min(root.height, root.width * max(1, art.height) / max(1, art.width)) - root.height) * fit;
+    }
+    // Corners at full size (the cover's place) and as the small pair.
+    in property <length> corner-full;
+    in property <length> corner: 8px;
+    background: root.back;
+    // The small covers' size, the gap between them,
+    // and where the pair sits: in the middle.
+    // Between two videos they are 16:9, and sit between
+    // the heading and the title. Room is left beside them
+    // for the light's glow, which is cut off at the edge.
+    property <length> c: self.width * (0.43 - 0.02 * root.video-t);
+    property <length> ch: self.c * (1 - 7 / 16 * root.video-t);
+    property <length> g: self.width * 0.05;
+    property <length> cy: (self.height - self.ch) / 2 - 11px * root.video-t;
+    property <length> lx: self.width / 2 - self.c - self.g / 2;
+    property <length> rx: self.width / 2 + self.g / 2;
+    in property <float> oe;
+    in property <float> ol;
+    in property <float> ie;
+    in property <float> il;
+    // How settled the pair is side by side: 0 while
+    // they move apart or together, 1 in between.
+    property <float> hold: clamp(min(self.oe, self.ie), 0, 1) * (1 - clamp(max(self.ol, self.il), 0, 1));
+    // Seconds into the mix, for the light's motion.
+    in property <float> t;
+    // Where each cover is now, for the light round it.
+    property <length> ox: self.fx + (self.lx - self.fx) * self.oe + (-self.c - 24px - self.lx) * self.ol;
+    property <length> oy: self.fy + (self.cy - self.fy) * min(1, self.oe);
+    property <length> ix: (self.width + 24px) + (self.rx - self.width - 24px) * self.ie + (self.tx - self.rx) * self.il;
+    // Each cover's size and top as drawn below, which
+    // the light round its border follows while they
+    // scale.
+    property <length> ow: self.fw + (self.c - self.fw) * self.oe;
+    property <length> oh: self.fh + (self.ch - self.fh) * self.oe;
+    property <length> iy: self.cy + (self.ty - self.cy) * min(1, self.il);
+    property <length> iw: self.c + (self.tw - self.c) * min(1, self.il);
+    property <length> ih: self.ch + (self.th - self.ch) * min(1, self.il);
+    // Rays of light falling from beneath the covers, as
+    // stage lights: two from each, one leaning out and
+    // one more upright, each sweeping slowly from side
+    // to side at its own pace and shimmering.
+    for ray in [
+        { side: -1, r: 0 }, { side: -1, r: 1 },
+        { side: 1, r: 0 }, { side: 1, r: 1 },
+    ]: Path {
+        property <length> x0: ray.side < 0 ? root.lx : root.rx;
+        property <length> tc: self.x0 + root.c * (0.5 + ray.side * (ray.r == 0 ? 0.2 : -0.18));
+        property <length> th: root.c * 0.16;
+        property <length> top: root.cy + root.ch - 2px;
+        property <length> len: root.c * 1.9;
+        property <float> phase: ray.r * 0.37 + (ray.side > 0 ? 0.5 : 0);
+        property <length> lean: ray.side * root.c * (ray.r == 0 ? 0.55 : 0.05) + root.c * 0.35 * sin((root.t / (ray.r == 0 ? 4.2 : 5.6) + self.phase) * 360deg);
+        property <length> bh: root.c * 0.42;
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        viewbox-width: root.width / 1px;
+        viewbox-height: root.height / 1px;
+        clip: true;
+        opacity: root.hold * (0.75 + 0.25 * sin((root.t * 0.9 + ray.r * 0.4 + ray.side * 0.2) * 360deg));
+        fill: @linear-gradient(180deg, #ffffff26 0%, #ffffff10 40%, #ffffff00 100%);
+        MoveTo {
+            x: (parent.tc - parent.th) / 1px;
+            y: parent.top / 1px;
+        }
+        LineTo {
+            x: (parent.tc + parent.th) / 1px;
+            y: parent.top / 1px;
+        }
+        LineTo {
+            x: (parent.tc + parent.lean + parent.bh) / 1px;
+            y: (parent.top + parent.len) / 1px;
+        }
+        LineTo {
+            x: (parent.tc + parent.lean - parent.bh) / 1px;
+            y: (parent.top + parent.len) / 1px;
+        }
+        Close { }
+    }
+    // Going out: full size to the left slot, then off.
+    Rectangle {
+        drop-shadow-blur: 26px * root.hold;
+        drop-shadow-offset-y: 8px * root.hold;
+        drop-shadow-color: #000000.with-alpha(0.35 * root.hold);
+        x: root.ox;
+        y: root.oy;
+        width: root.ow;
+        height: root.oh;
+        border-radius: root.corner-full + (root.corner - root.corner-full) * min(1, parent.oe);
+        clip: true;
+        // Fading as it slides off the left edge, rather than cut there.
+        opacity: (1 - clamp(parent.ol, 0, 1)) * clamp(1 + self.x / max(self.width, 1px), 0, 1);
+        Rectangle {
+            background: black;
+            opacity: root.fade-whole;
+        }
+        if root.fade-has-art: FitImage {
+            source: root.fade-art;
+            whole: root.fade-whole;
+        }
+        // Its moving cover keeps going right through the
+        // mix, as on the phone.
+        if root.fade-motion-on: Image {
+            width: 100%;
+            height: 100%;
+            source: root.fade-motion;
+            image-fit: cover;
+        }
+        CoverLine {
+            border-radius: root.o-r;
+            opacity: root.lined * (1 - root.hold);
+        }
+        // A thin rim of light.
+        Rectangle {
+            border-radius: parent.border-radius;
+            border-width: 1px;
+            border-color: #ffffff.with-alpha(0.14 * root.hold);
+        }
+    }
+    // Coming in: from the right to the right slot, then
+    // to the middle and full size.
+    Rectangle {
+        x: root.ix;
+        y: root.iy;
+        // Fading in as it slides in over the right edge, rather than cut there.
+        opacity: clamp((parent.width - self.x) / max(self.width, 1px), 0, 1);
+        // Never past full size, which would spill out
+        // of the cover's place.
+        width: root.iw;
+        height: root.ih;
+        border-radius: root.corner + (root.corner-full - root.corner) * min(1, parent.il);
+        clip: true;
+        drop-shadow-blur: 26px * root.hold;
+        drop-shadow-offset-y: 8px * root.hold;
+        drop-shadow-color: #000000.with-alpha(0.35 * root.hold);
+        Rectangle {
+            background: black;
+            opacity: root.track-whole;
+        }
+        if root.track-has-art: FitImage {
+            source: root.track-art;
+            whole: root.track-whole;
+        }
+        // Its moving cover, fading in over the still
+        // one once its frames arrive, and playing on.
+        if root.motion-t > 0: Image {
+            width: 100%;
+            height: 100%;
+            source: root.track-motion;
+            image-fit: cover;
+            opacity: root.motion-t;
+        }
+        CoverLine {
+            border-radius: root.i-r;
+            opacity: root.lined * (1 - root.hold);
+        }
+        Rectangle {
+            border-radius: parent.border-radius;
+            border-width: 1px;
+            border-color: #ffffff.with-alpha(0.14 * root.hold);
+        }
+    }
+    // Light running round each cover's border, a lap every 2.6 s, half a
+    // lap apart: a bright head with a glow, and a tail of light fading
+    // behind it, drawn as short strokes along the border, each a little
+    // thinner and fainter, so it is one smooth line at any size.
+    property <length> o-r: root.corner-full + (root.corner - root.corner-full) * min(1, root.oe);
+    property <length> i-r: root.corner + (root.corner-full - root.corner) * min(1, root.il);
+    property <float> lap: root.t / 2.6;
+    // The point a fraction u round cover k's border (0 the one going out,
+    // 1 the one coming in), as drawn now.
+    pure function edge-of(k: int, u: float) -> EdgeAt {
+        if k == 0 {
+            return root.edge-at(root.ox, root.oy, root.ow, root.oh, root.o-r, u);
+        }
+        return root.edge-at(root.ix, root.iy, root.iw, root.ih, root.i-r, u);
+    }
+    // Round a box's border clockwise from its top side's start, following
+    // the rounded corners: four sides and four quarter circles.
+    pure function edge-at(x0: length, y0: length, bw: length, bh: length, r: length, u: float) -> EdgeAt {
+        return root.edge-on(x0, y0, bw, bh, r, max(0px, bw - 2 * r), max(0px, bh - 2 * r), r * 1.5708,
+            mod(u + 10, 1.0) * (2 * max(0px, bw - 2 * r) + 2 * max(0px, bh - 2 * r) + 4 * r * 1.5708));
+    }
+    pure function edge-on(x0: length, y0: length, bw: length, bh: length, r: length, sa: length, sb: length, q: length, l: length) -> EdgeAt {
+        if l < sa {
+            return { x: x0 + r + l, y: y0 };
+        }
+        if l < sa + q {
+            return root.round-at(x0 + bw - r, y0 + r, r, (l - sa) / max(r, 0.01px) * 1rad);
+        }
+        if l < sa + q + sb {
+            return { x: x0 + bw, y: y0 + r + (l - sa - q) };
+        }
+        if l < sa + 2 * q + sb {
+            return root.round-at(x0 + bw - r, y0 + bh - r, r, 90deg + (l - sa - q - sb) / max(r, 0.01px) * 1rad);
+        }
+        if l < 2 * sa + 2 * q + sb {
+            return { x: x0 + bw - r - (l - sa - 2 * q - sb), y: y0 + bh };
+        }
+        if l < 2 * sa + 3 * q + sb {
+            return root.round-at(x0 + r, y0 + bh - r, r, 180deg + (l - 2 * sa - 2 * q - sb) / max(r, 0.01px) * 1rad);
+        }
+        if l < 2 * sa + 3 * q + 2 * sb {
+            return { x: x0, y: y0 + bh - r - (l - 2 * sa - 3 * q - sb) };
+        }
+        return root.round-at(x0 + r, y0 + r, r, 270deg + (l - 2 * sa - 3 * q - 2 * sb) / max(r, 0.01px) * 1rad);
+    }
+    // A point on a corner's quarter circle, at an angle clockwise from up.
+    pure function round-at(cx: length, cy: length, r: length, a: angle) -> EdgeAt {
+        return { x: cx + r * sin(a), y: cy - r * cos(a) };
+    }
+    if root.hold > 0.01: Rectangle {
+        opacity: root.hold;
+        // Ten strokes behind each head, together an eighth of a lap.
+        for s in 20: Path {
+            property <int> k: s >= 10 ? 1 : 0;
+            property <int> j: mod(s, 10);
+            property <float> fade: 1 - self.j / 10;
+            property <float> u: root.lap + self.k * 0.5 - self.j * 0.012;
+            property <EdgeAt> p0: root.edge-of(self.k, self.u);
+            property <EdgeAt> p1: root.edge-of(self.k, self.u - 0.004);
+            property <EdgeAt> p2: root.edge-of(self.k, self.u - 0.008);
+            property <EdgeAt> p3: root.edge-of(self.k, self.u - 0.012);
+            x: 0;
+            y: 0;
+            width: root.width;
+            height: root.height;
+            viewbox-width: root.width / 1px;
+            viewbox-height: root.height / 1px;
+            stroke: #ffffff.with-alpha(0.9 * self.fade * self.fade);
+            stroke-width: 1.5px + 2.5px * self.fade;
+            MoveTo {
+                x: parent.p0.x / 1px;
+                y: parent.p0.y / 1px;
+            }
+            LineTo {
+                x: parent.p1.x / 1px;
+                y: parent.p1.y / 1px;
+            }
+            LineTo {
+                x: parent.p2.x / 1px;
+                y: parent.p2.y / 1px;
+            }
+            LineTo {
+                x: parent.p3.x / 1px;
+                y: parent.p3.y / 1px;
+            }
+        }
+        // The heads' glow.
+        for k in 2: Rectangle {
+            property <EdgeAt> p: root.edge-of(k, root.lap + k * 0.5);
+            property <length> size: root.c * 0.16;
+            width: self.size;
+            height: self.size;
+            x: self.p.x - self.size / 2;
+            y: self.p.y - self.size / 2;
+            border-radius: self.size / 2;
+            background: @radial-gradient(circle, #ffffffd0 0%, #ffffff40 30%, #ffffff00 70%);
+        }
+    }
+}
+
+// A mix's two songs side by side, cover, name and artist, the old one
+// first: Report last mix and the Mixes to fix list.
+export component MixPair inherits HorizontalLayout {
+    in property <string> from;
+    in property <string> from-artist;
+    in property <image> from-art;
+    in property <string> to;
+    in property <string> to-artist;
+    in property <image> to-art;
+    spacing: 10px;
+    ArtRow {
+        horizontal-stretch: 1;
+        small: true;
+        height: 52px; // uneven: no box
+        art-x: 0px; // uneven: no box
+        links: false;
+        background: transparent;
+        item: { title: root.from, subtitle: root.from-artist, art: root.from-art, has-art: root.from-art.width > 0 };
+    }
+    Icon {
+        width: 18px;
+        text: Icons.right;
+        role: IconRole.small;
+        tone: IconTone.idle;
+        accessible-label: "into";
+    }
+    ArtRow {
+        horizontal-stretch: 1;
+        small: true;
+        height: 52px; // uneven: no box
+        art-x: 0px; // uneven: no box
+        links: false;
+        background: transparent;
+        item: { title: root.to, subtitle: root.to-artist, art: root.to-art, has-art: root.to-art.width > 0 };
+    }
+}
+
+// A waiting song's votes in a Party, and the press that gives or takes back
+// yours.
+export component VoteButton inherits Rectangle {
+    in property <int> votes;
+    in property <bool> voted;
+    out property <bool> has-hover: touch.has-hover;
+    callback clicked();
+    width: 48px;
+    height: 32px;
+    border-radius: self.height / 4;
+    background: touch.has-hover && !Scroll.active ? #ffffff24 : #ffffff14;
+    animate background { duration: Fade.hover; }
+    IconBeside {
+        x: 6px;
+        label-size: 13px;
+        text: Icons.arrow-up;
+        role: IconRole.small;
+        tone: root.voted ? IconTone.on : IconTone.idle;
+    }
+    Text {
+        x: 26px;
+        y: 0;
+        width: 16px;
+        height: parent.height;
+        text: root.votes;
+        color: root.voted ? Theme.accent : Theme.text;
+        animate color { duration: Fade.hover; }
+        font-size: 13px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    touch := TouchArea {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        mouse-cursor: Scroll.active ? default : pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// A song in the queue: a shared ArtRow with its artist and album links, and
+// who added it in a Party at its end.
+export component QueueRow inherits ArtRow {
+    in property <bool> current;
+    // Who in the Party added it; an empty letter for none.
+    in property <PartyAdder> adder;
+    // A Party guest's row the host doesn't let them move or play: only the
+    // menu, for adding songs.
+    in property <bool> still;
+    callback activated;
+    callback vote();
+    callback swap();
+    property <bool> swap-hot;
+    is-now: root.current;
+    song-source: 1;
+    property <length> avatar-room: root.adder.letter != "" ? 42px : 12px;
+    property <length> adder-room: root.avatar-room + (root.adder.voting ? vote-button.width + 10px : root.adder.swaps ? 36px + 6px : 0px);
+    property <bool> has-sound: root.item.bpm != "" || root.item.camelot != "";
+    end: root.adder-room + (root.has-sound ? sound.width + 10px : 0px);
+    hovered: (touch.has-hover || vote-button.has-hover || root.swap-hot || self.link-hovered) && !Scroll.active && !root.dragged;
+    background: root.dragged ? Lift.held : root.hovered ? Theme.hover : transparent;
+    animate background { duration: Fade.hover; }
+    touch := TouchArea {
+        mouse-cursor: (root.still && !root.name-over) || Scroll.active ? default : pointer;
+        clicked => { root.activated(); }
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                root.menu();
+            }
+        }
+    }
+    // Its key over its tempo, so they take little of the title's room.
+    sound := VerticalLayout {
+        x: root.width - root.adder-room - self.width;
+        y: (root.height - self.height) / 2;
+        width: self.preferred-width;
+        height: self.preferred-height;
+        visible: root.has-sound;
+        opacity: root.shown;
+        spacing: 2px;
+        if root.item.camelot != "": HorizontalLayout {
+            alignment: end;
+            KeyChip {
+                text: root.item.camelot;
+                fill: root.item.key-color;
+            }
+        }
+        if root.item.bpm != "": Text {
+            text: root.item.bpm + " BPM";
+            color: Theme.dim;
+            font-size: 12px;
+            horizontal-alignment: right;
+        }
+    }
+    vote-button := VoteButton {
+        x: root.width - root.avatar-room - self.width;
+        y: (root.height - self.height) / 2;
+        visible: root.adder.voting;
+        votes: root.adder.votes;
+        voted: root.adder.voted;
+        clicked => { root.vote(); }
+    }
+    if root.adder.swaps: IconButton {
+        x: root.width - root.avatar-room - self.width;
+        y: (root.height - self.height) / 2;
+        icon: Icons.swap;
+        tone: IconTone.idle;
+        tip: "Swap song";
+        changed hovered => { root.swap-hot = self.hovered; }
+        clicked => { root.swap(); }
+    }
+    // Who added it, as Spotify's Jam marks a guest's song.
+    if root.adder.letter != "": Rectangle {
+        x: root.width - 12px - self.width;
+        y: (root.height - self.height) / 2;
+        width: 22px;
+        height: 22px;
+        border-radius: 11px;
+        background: root.adder.color;
+        Text {
+            text: root.adder.letter;
+            color: #ffffff;
+            font-size: 10px;
+            font-weight: 700;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// Tonearm DJ in the queue, where its picks would be: what it plays, and
+// "Switch it up".
+export component DjRow inherits ArtRow {
+    // Another vibe is on its way.
+    in property <bool> switching;
+    callback switch-up;
+    links: false;
+    end: switch-button.width + Edge.row + 10px;
+    switch-button := PillButton {
+        x: parent.width - self.width - Edge.row;
+        y: (parent.height - self.height) / 2;
+        small: true;
+        text: "Switch it up";
+        enabled: !root.switching;
+        clicked => { root.switch-up(); }
+    }
+}

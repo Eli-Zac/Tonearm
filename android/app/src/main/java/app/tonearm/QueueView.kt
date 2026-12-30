@@ -47,7 +47,7 @@ import uniffi.tonearm_android.SongTempo
 import uniffi.tonearm_android.Tonearm as Core
 import kotlin.math.roundToInt
 
-// The desktop's queue panel (QueueRow and the queue in ui/app.slint): the
+// The desktop's queue panel (QueueRow in ui/rows.slint, the queue in ui/app.slint): the
 // song playing, then what plays next, which can be dragged into a new
 // order. Keep the two alike.
 

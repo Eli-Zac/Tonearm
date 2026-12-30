@@ -1,6 +1,6 @@
 //! A frame counter for measuring how smoothly the window draws, on only
 //! when `TONEARM_FRAMES` names a file. The window then redraws without
-//! stop (app.slint's `Frames`), and each second adds a line to the file:
+//! stop (backdrop.slint's `Frames`), and each second adds a line to the file:
 //! the frames drawn, the longest gap between two, and how many gaps were
 //! over 8 and over 16 ms (each a frame a 120 or 60 Hz screen would miss).
 

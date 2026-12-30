@@ -1,0 +1,311 @@
+// The side menu's rows, and a friend's in Friend activity.
+
+import { IconRole, IconSize, IconTone } from "icons.slint";
+import { FriendRow, PinRow } from "data.slint";
+import { Edge, Fade, Lift, Scroll, SideMenu, Theme } from "look.slint";
+import { Bars, IconBeside } from "loading.slint";
+import { MoreButton, TipSource } from "controls.slint";
+import { DragTouch, SongDrag, SongDrop } from "dragging.slint";
+import { ButtonMenu } from "menus.slint";
+import { ArtRow } from "rows.slint";
+
+// What a row of the side menu wears while its page is the one open.
+export component SideLit inherits Rectangle {
+    in property <bool> lit;
+    border-radius: 10px;
+    background: root.lit ? #ffffff18 : transparent;
+    animate background { duration: Fade.hover; }
+    Rectangle {
+        x: 0;
+        y: (root.height - self.height) / 2;
+        width: 3px;
+        height: round(root.height * 0.43 / 2px) * 2px;
+        border-radius: 2px;
+        background: Theme.accent;
+        opacity: root.lit ? 1 : 0;
+        animate opacity { duration: 150ms; }
+    }
+}
+
+export component NavItem inherits Rectangle {
+    in property <string> icon;
+    in property <string> label;
+    in property <bool> selected;
+    // Whether the icon has a filled version to show while selected. The
+    // icon font's filled weight lacks some, such as Syncs' arrows.
+    in property <bool> can-fill: true;
+    // The menu is folded to its icons: the label fades, and shows as a
+    // tooltip instead.
+    in property <bool> collapsed;
+    callback clicked;
+    // Its page takes songs: it opens as one is held over it.
+    in property <bool> takes-songs;
+    height: 42px;
+    clip: true;
+    border-radius: 10px;
+    background: !selected && touch.has-hover && !Scroll.active ? Theme.hover : transparent;
+    animate background { duration: Fade.hover; }
+    SideLit { lit: root.selected; }
+    TipSource {
+        tip: root.collapsed ? root.label : "";
+        // Above or under would cover the next item in the menu.
+        beside: true;
+        hovered: touch.has-hover;
+        pressed: touch.pressed;
+    }
+    touch := TouchArea {
+        mouse-cursor: Scroll.active ? default : pointer;
+        clicked => { root.clicked(); }
+    }
+    // On the centre line of Quick access's covers, so folding the menu
+    // leaves it where it is.
+    property <length> icon-x: Edge.row + (SideMenu.art - IconSize.nav) / 2;
+    // The page you are on shows its icon solid.
+    IconBeside {
+        x: root.icon-x;
+        label-size: 16px;
+        width: IconSize.nav;
+        text: icon;
+        fill: root.selected && root.can-fill;
+        role: IconRole.nav;
+        tone: selected ? IconTone.strong : IconTone.idle;
+    }
+    Text {
+        x: root.icon-x + IconSize.nav + 14px;
+        width: self.preferred-width;
+        text: label;
+        color: selected ? Theme.text : Theme.dim;
+        font-size: 16px;
+        font-weight: selected ? 600 : 500;
+        vertical-alignment: center;
+        opacity: root.collapsed ? 0 : 1;
+        animate opacity { duration: 160ms; }
+    }
+    if root.takes-songs: SongDrop {
+        held => { root.clicked(); }
+    }
+}
+
+// An entry in Quick access in the side menu: a shared ArtRow, its art and,
+// while the menu is open, its name over a line saying what it is.
+export component PinnedItem inherits ArtRow {
+    // A folder, or a pin inside an open one.
+    in property <PinRow> kind;
+    in property <bool> collapsed;
+    // Picked up: it hides, and the list draws a raised copy that follows
+    // the pointer. `raised` is that copy.
+    in property <bool> lifted;
+    in property <bool> raised;
+    // A folder the held row would drop into.
+    in property <bool> target;
+    callback clicked;
+    // A drag, passed on to the list's `DragList`; see `DragTouch`.
+    callback begin();
+    callback drag(length, length);
+    callback drop();
+    callback loose();
+    // The whole row is one target, so its line holds no links; open, the
+    // art is a play button, and folded, the cover alone, which opens it.
+    links: false;
+    plain: root.kind.folder;
+    playable: !root.kind.folder && !root.raised && !root.lifted && !root.collapsed;
+    play-button: !root.kind.folder && !root.raised && !root.collapsed;
+    pinned: root.kind.depth == 0;
+    line: root.kind.folder
+        ? root.kind.count + (root.kind.count == 1 ? " playlist" : " playlists")
+        : root.item.subtitle;
+    words: root.collapsed ? 0 : 1;
+    animate words { duration: 160ms; }
+    end: root.kind.folder ? 32px : Edge.row;
+    art-size: SideMenu.art;
+    // Pins in an open folder sit in from it, by the width of the line that
+    // runs down beside them; folded, the menu only has room for the covers.
+    art-x: root.gap + (root.collapsed ? 0px : root.kind.depth * 20px); // uneven: in from its folder
+    animate art-x { duration: 240ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    hovered: (touch.has-hover || root.art-hovered) && !Scroll.active && !touch.dragging;
+    clip: !root.raised;
+    background: root.raised ? Lift.background : root.lifted ? Lift.held : root.hovered ? Theme.hover : transparent;
+    animate background { duration: Fade.hover; }
+    drop-shadow-blur: root.raised ? Lift.blur : 0px;
+    drop-shadow-offset-y: root.raised ? Lift.drop : 0px;
+    drop-shadow-color: root.raised ? Lift.shadow : transparent;
+    border-width: root.target || drop.over ? 2px : 0px;
+    border-color: Theme.accent;
+    TipSource {
+        tip: root.collapsed ? root.item.title : "";
+        // Above or under would cover the next item in the menu.
+        beside: true;
+        hovered: touch.has-hover || root.art-hovered;
+        pressed: touch.pressed;
+    }
+    touch := DragTouch {
+        enabled: !root.raised;
+        tapped => { root.clicked(); }
+        menu => { root.menu(); }
+        begin => { root.begin(); }
+        drag(offset, pressed-at) => { root.drag(offset, pressed-at); }
+        drop => { root.drop(); }
+        loose => { root.loose(); }
+    }
+    // A folder: a folder drawn on the plain square where a pin has its art.
+    if root.kind.folder: Path {
+        x: root.art-x + (root.art-w - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        width: 22px;
+        height: self.width * 13 / 16;
+        viewbox-width: 16;
+        viewbox-height: 13;
+        stroke: Theme.dim;
+        stroke-width: 1.75px;
+        fill: transparent;
+        commands: "M 1 2.5 Q 1 1 2.5 1 L 6 1 L 7.5 2.5 L 13.5 2.5 Q 15 2.5 15 4 L 15 10.5 Q 15 12 13.5 12 L 2.5 12 Q 1 12 1 10.5 Z";
+    }
+    // A small triangle, down while the folder is shut, turning up as it opens.
+    if root.kind.folder && !root.collapsed: Path {
+        x: root.width - 24px;
+        y: (root.height - self.height) / 2;
+        width: 10px;
+        height: 6px;
+        viewbox-width: 10;
+        viewbox-height: 6;
+        fill: Theme.dim;
+        commands: "M 0 0 L 10 0 L 5 6 Z";
+        transform-rotation: root.kind.open ? 180deg : 0deg;
+        animate transform-rotation { duration: 180ms; easing: ease-out; }
+    }
+    drop := SongDrop {
+        takes: root.kind.shown && (root.kind.folder || root.kind.takes);
+        put => { SongDrag.into-pin(root.kind.slot); }
+        held => { SongDrag.hold-pin(root.kind.slot); }
+    }
+}
+
+// A friend in Friend activity: their picture (with a dot while they
+// listen), name, and the song, which plays here when clicked. A friend
+// hosting a Party has Ask to join under it; while this computer hosts one,
+// friends have Invite.
+export component FriendActivityLine inherits Rectangle {
+    in property <FriendRow> friend;
+    in property <bool> hosting;
+    callback play();
+    callback ask();
+    callback invite();
+    callback remove();
+    callback lastfm();
+    // A third line for a Party: theirs to ask to join, or this computer's
+    // to invite them to.
+    property <bool> party-line: root.friend.party != "" || root.hosting;
+    height: party-line ? 96px : 70px;
+    border-radius: Theme.radius;
+    background: (touch.has-hover && !Scroll.active) ? Theme.hover : transparent;
+    animate background { duration: Fade.hover; }
+    // Everything sits in the touch area, so it stays hovered over the buttons too.
+    touch := TouchArea {
+        mouse-cursor: root.friend.song != "" ? (Scroll.active ? default : pointer) : default;
+        clicked => {
+            if root.friend.song != "" {
+                root.play();
+            }
+        }
+        // Their picture, name and song: the shared row, its right end left
+        // for the bars, the time or the menu.
+        ArtRow {
+            y: 0;
+            width: parent.width;
+            height: 70px; // uneven: the box is the friend's, with a Party's line under this
+            small: true;
+            art-x: 10px; // uneven: as its height
+            end: 96px;
+            links: false;
+            background: transparent;
+            item: {
+                title: root.friend.name,
+                subtitle: root.friend.song == "" ? "Nothing played lately"
+                    : root.friend.artist == "" ? root.friend.song
+                    : root.friend.song + " • " + root.friend.artist,
+                art: root.friend.picture,
+                has-art: root.friend.has-picture,
+                round: true,
+            };
+            letter: root.friend.letter;
+        }
+        // On the right: bars while they listen, else how long ago. The
+        // menu takes their place under the mouse.
+        if !touch.has-hover && root.friend.playing: Bars {
+            x: parent.width - self.width - 14px;
+            y: 15px;
+            height: 12px;
+            running: false;
+        }
+        if !touch.has-hover && !root.friend.playing: Text {
+            x: parent.width - 84px - 12px;
+            y: 13px;
+            width: 84px;
+            text: root.friend.when;
+            color: Theme.dim;
+            font-size: 12px;
+            font-weight: 600;
+            horizontal-alignment: right;
+        }
+        if touch.has-hover: MoreButton {
+            x: parent.width - self.width - 4px;
+            y: 2px;
+            bare: true;
+            tip: "More";
+            clicked => { friend-menu.show(self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
+        }
+        if root.party-line: Text {
+            x: 62px;
+            y: 54px;
+            height: 28px;
+            width: parent.width - 62px - party-button.width - 20px;
+            text: root.friend.party != "" ? "Hosting " + root.friend.party : root.friend.beside ? "In your Party" : "Not in your Party";
+            color: Theme.dim;
+            font-size: 12px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        party-button := Rectangle {
+            visible: root.party-line && !root.friend.beside;
+            x: parent.width - self.width - 10px;
+            y: 54px;
+            height: 28px;
+            width: party-label.preferred-width + 24px;
+            border-radius: self.height / 4;
+            property <bool> done: root.friend.party != "" ? root.friend.asked : root.friend.invited;
+            background: self.done ? #ffffff14
+                : (party-touch.has-hover && !Scroll.active) ? #ffffff : #f0f0f3;
+            animate background { duration: Fade.hover; }
+            party-label := Text {
+                text: root.friend.party != ""
+                    ? (root.friend.asked ? "Asked" : "Ask to join")
+                    : (root.friend.invited ? "Invited" : "Invite");
+                color: parent.done ? Theme.text : #08080a;
+                font-size: 12px;
+                font-weight: 700;
+            }
+            party-touch := TouchArea {
+                mouse-cursor: parent.done ? default : (Scroll.active ? default : pointer);
+                clicked => {
+                    if root.friend.party != "" {
+                        root.ask();
+                    } else {
+                        root.invite();
+                    }
+                }
+            }
+        }
+    }
+    friend-menu := ButtonMenu {
+        options: root.friend.lastfm != "" ? ["Last.fm stats", "Remove friend"] : ["Remove friend"];
+        danger: self.options.length - 1;
+        menu-width: 180px;
+        picked(i) => {
+            if i == self.danger {
+                root.remove();
+            } else {
+                root.lastfm();
+            }
+        }
+    }
+}

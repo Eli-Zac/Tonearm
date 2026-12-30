@@ -1,0 +1,148 @@
+// Words that are links, or run along when they don't fit.
+
+import { Run } from "data.slint";
+import { Pointer, Scroll, Theme } from "look.slint";
+import { Words } from "loading.slint";
+
+// The line under a link while the mouse is on it, just below its letters: the
+// baseline sits about a third of the font size below the middle of the line.
+export component LinkLine inherits Rectangle {
+    in property <length> line-height;
+    in property <length> font-size;
+    y: round((root.line-height / 1px) / 2 + (root.font-size / 1px) * 0.36 + 1) * 1px;
+    height: 1px;
+}
+
+// The name of a song that can be dragged: underlined while the mouse is on
+// it. It asks where the mouse is rather than taking it from its row, and only
+// while the row has the mouse (`live`). A row that isn't a click all over gives
+// the hand where `over` says, so the two always go together.
+export component SongName inherits Words {
+    in property <bool> live;
+    out property <bool> over: root.live && Pointer.over(root.absolute-position.x, root.absolute-position.y, min(root.width, root.preferred-width), root.height);
+    if root.over: LinkLine {
+        x: 0;
+        width: min(root.width, root.preferred-width);
+        line-height: root.height;
+        font-size: root.font-size;
+        background: root.color;
+    }
+}
+
+// Text that opens a page when it carries a browse id, such as an artist
+// name in a subtitle. Under the mouse it is underlined and nothing else
+// changes, as every link in the app (see RunLine).
+// A right click passes through as `menu`, so the row's menu still opens.
+export component LinkText inherits Words {
+    in property <string> browse;
+    in property <color> rest-color: Theme.dim;
+    callback open(string);
+    callback menu();
+    // The link is under the mouse. A row it sits in no longer sees the mouse
+    // then, so the row asks this to stay lit.
+    out property <bool> hovered: (link.has-hover && !Scroll.active);
+    tone: root.rest-color;
+    font-size: 14px;
+    overflow: elide;
+    vertical-alignment: center;
+    if root.hovered && root.browse != "": LinkLine {
+        x: 0;
+        width: min(root.width, root.preferred-width);
+        line-height: root.height;
+        font-size: root.font-size;
+        background: root.rest-color;
+    }
+    link := TouchArea {
+        // Only the drawn text is a link, not the room the layout gives it.
+        x: 0;
+        width: min(root.width, root.preferred-width);
+        enabled: root.browse != "";
+        mouse-cursor: root.browse != "" ? (Scroll.active ? default : pointer) : default;
+        clicked => { root.open(root.browse); }
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                root.menu();
+            }
+        }
+    }
+}
+
+// A subtitle with links in it. The line is drawn as one text, so it elides
+// at the end like any other. Each link lays a click area over its own
+// words, placed by measuring the text before it.
+export component RunLine inherits Rectangle {
+    // Empty means plain text: `text` shows and nothing links.
+    in property <[Run]> runs;
+    in property <string> text;
+    in property <color> text-color: Theme.dim;
+    in property <length> font-size: 14px;
+    in property <int> font-weight: 400;
+    in property <bool> bones;
+    callback open(string);
+    callback menu();
+    property <string> line: root.runs.length > 0
+        ? root.runs[root.runs.length - 1].before + root.runs[root.runs.length - 1].text
+        : root.text;
+    // How wide the whole line is when nothing is cut off.
+    out property <length> line-width: base.preferred-width;
+    // How many of the links are under the mouse: zero or one.
+    property <int> hot;
+    // A link is under the mouse, which the row around it no longer sees.
+    out property <bool> hovered: root.hot > 0 && !Scroll.active;
+    // How far it has faded in, for what stands beside it.
+    out property <float> shown: base.shown;
+    // A link removed while under the mouse never says it left. New text
+    // means new links, so start the count again.
+    changed line => { root.hot = 0; }
+    // One text for the whole line, which keeps its colour under the mouse:
+    // a link only gains its underline, as Spotify's.
+    base := Words {
+        bones: root.bones;
+        width: 100%;
+        height: 100%;
+        text: root.line;
+        tone: root.text-color;
+        font-size: root.font-size;
+        font-weight: root.font-weight;
+        overflow: elide;
+        vertical-alignment: center;
+    }
+    for run in root.runs: Rectangle {
+        // An empty text still measures a few pixels wide, so a link at the
+        // start of the line would sit (and underline) past its words.
+        x: run.before == "" ? 0px : lead.preferred-width;
+        y: 0;
+        width: max(0px, min(piece.preferred-width, root.width) - self.x);
+        height: root.height;
+        visible: run.browse != "" && self.x < root.width - 12px;
+        lead := Text {
+            text: run.before;
+            font-size: root.font-size;
+        font-weight: root.font-weight;
+            visible: false;
+        }
+        piece := Text {
+            text: run.before + run.text;
+            font-size: root.font-size;
+        font-weight: root.font-weight;
+            visible: false;
+        }
+        if (hit.has-hover && !Scroll.active): LinkLine {
+            x: 0;
+            width: parent.width;
+            line-height: parent.height;
+            font-size: root.font-size;
+            background: root.text-color;
+        }
+        hit := TouchArea {
+            mouse-cursor: Scroll.active ? default : pointer;
+            changed has-hover => { root.hot += self.has-hover ? 1 : -1; }
+            clicked => { root.open(run.browse); }
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                    root.menu();
+                }
+            }
+        }
+    }
+}

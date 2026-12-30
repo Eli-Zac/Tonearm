@@ -22,7 +22,7 @@ PHONE_HELP = (
     "setting's choices; rows from `SwitchSetting`, `SubpageRow`, `ItemRow`."
 )
 DESKTOP_HELP = (
-    "Use the desktop's shared `Overlay` (ui/app.slint; centred, or anchored at a button with "
+    "Use the desktop's shared `Overlay` (ui/overlays.slint; centred, or anchored at a button with "
     "`anchored`/`drop`) with `ChoiceRow`, `SettingRow` and `SubpageRow` inside."
 )
 

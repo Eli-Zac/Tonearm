@@ -1,0 +1,327 @@
+// The transition editor's parts.
+
+import { IconRole, IconTone, Icons } from "icons.slint";
+import { MixSong } from "data.slint";
+import { Fade, Icon, Scroll, Theme } from "look.slint";
+import { Switch, TipSource } from "controls.slint";
+import { Art } from "art.slint";
+import { Dropdown } from "menus.slint";
+import { KeyChip } from "rows.slint";
+
+// A layer of the transition picture, drawn at its own size.
+export component MixPath inherits Path {
+    // The units the commands are in, stretched to the element: Rust draws
+    // the picture 340 by 230 (`PICTURE_WIDTH`, `PICTURE_HEIGHT`), and the
+    // picture is wider in the panel and wider still full screen. 0: pixels.
+    in property <float> units-x: 0;
+    in property <float> units-y: 0;
+    width: 100%;
+    height: 100%;
+    viewbox-width: self.units-x > 0 ? self.units-x : self.width / 1px;
+    viewbox-height: self.units-y > 0 ? self.units-y : self.height / 1px;
+    fill: transparent;
+    stroke-width: 0px;
+}
+
+// The line or shape of one of the editor's settings. While the pointer is on
+// a setting (`hover` is its `key`) its own is drawn thicker and the others
+// dim, so it stands out; none is hovered, all show in full.
+export component MixLine inherits MixPath {
+    in property <int> key;
+    in property <int> hover;
+    // How faint it goes while another setting is hovered.
+    in property <float> dim: 0.2;
+    stroke-width: self.hover == self.key ? 3px : 2px;
+    opacity: self.hover < 0 || self.hover == self.key ? 1 : self.dim;
+    animate opacity { duration: 150ms; }
+}
+
+// One end of a transition in the editor: art, name, tempo and key.
+export component MixSongLine inherits HorizontalLayout {
+    in property <MixSong> song;
+    height: 32px;
+    spacing: 10px;
+    Art {
+        width: 32px;
+        height: 32px;
+        source: root.song.art;
+        has: root.song.has-art;
+    }
+    Text {
+        text: root.song.title + (root.song.artist != "" ? "  \u{2022}  " + root.song.artist : "");
+        color: Theme.text;
+        font-size: 14px;
+        font-weight: 600;
+        overflow: elide;
+        vertical-alignment: center;
+        horizontal-stretch: 1;
+    }
+    // The tempo, in orange with a warning mark when the songs cannot be
+    // beat matched. The reason shows above it on hover.
+    Rectangle {
+        width: tempo-row.preferred-width;
+        tempo-row := HorizontalLayout {
+            spacing: 5px;
+            if root.song.warning != "": VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 14px;
+                    height: 14px;
+                    border-radius: 7px;
+                    background: #f5a524;
+                    Text {
+                        text: "!";
+                        color: #101014;
+                        font-size: 11px;
+                        font-weight: 800;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+            Text {
+                text: root.song.bpm;
+                color: root.song.warning != "" ? #f5a524 : Theme.dim;
+                font-size: 13px;
+                font-weight: root.song.warning != "" ? 600 : 400;
+                vertical-alignment: center;
+            }
+        }
+        tempo-touch := TouchArea { }
+        // At most 240 wide, on two lines if need be, so a long reason stays
+        // inside the panel rather than running off its left edge.
+        if (tempo-touch.has-hover && !Scroll.active) && root.song.warning != "": Rectangle {
+            property <length> wide: min(tip-measure.preferred-width + 20px, 240px);
+            x: parent.width - self.width;
+            y: -self.height - 6px;
+            width: self.wide;
+            height: tip.preferred-height + 12px;
+            border-radius: 6px;
+            background: #2a2a30;
+            border-width: 1px;
+            border-color: Theme.line;
+            drop-shadow-blur: 10px;
+            drop-shadow-color: #00000080;
+            tip-measure := Text {
+                visible: false;
+                text: root.song.warning;
+                font-size: 12px;
+            }
+            tip := Text {
+                x: 10px;
+                y: 6px;
+                width: parent.width - 20px;
+                text: root.song.warning;
+                color: Theme.text;
+                font-size: 12px;
+                wrap: word-wrap;
+                horizontal-alignment: center;
+            }
+        }
+    }
+    if root.song.camelot != "": VerticalLayout {
+        alignment: center;
+        KeyChip {
+            text: root.song.camelot;
+            fill: root.song.key-color;
+        }
+    }
+}
+
+// One of the arrows at the ends of a song in the mix picture, shown while
+// it is hovered: moves the song a beat that way.
+export component MixNudge inherits Rectangle {
+    in property <bool> right;
+    in property <bool> shown;
+    callback clicked;
+    // Over the transition's lines, drawn after it.
+    z: 2;
+    width: 24px;
+    height: 28px;
+    border-radius: 6px;
+    background: nudge-touch.pressed ? #6a6a70 : nudge-touch.has-hover ? #5a5a60 : #48484d;
+    animate background { duration: Fade.hover; }
+    opacity: root.shown || nudge-touch.has-hover ? 1 : 0;
+    animate opacity { duration: Fade.hover; }
+    Path {
+        width: 12px; // centred
+        height: 12px; // centred
+        viewbox-width: 12;
+        viewbox-height: 12;
+        stroke: #ffffff;
+        stroke-width: 1.8px;
+        commands: root.right ? "M 4 2 L 8 6 L 4 10" : "M 8 2 L 4 6 L 8 10";
+    }
+    nudge-touch := TouchArea {
+        mouse-cursor: Scroll.active ? default : pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Where a song's singing stops or starts in the mix picture: a line down its
+// half with a grip on it, dragged along the mix. `at` and `shown` are across
+// the picture, 0 to 1.
+export component MixVocalsHandle inherits TouchArea {
+    // The song coming in's, its grip at the bottom.
+    in property <bool> incoming;
+    in property <float> at;
+    in property <float> card-from;
+    in property <float> card-to;
+    // How far apart the lines it snaps to are, 0 for none.
+    in property <length> snap;
+    in property <length> across;
+    property <length> dragged;
+    property <length> from: root.across * root.card-from;
+    out property <float> shown: root.pressed ? root.dragged / root.across : root.at;
+    // Let go somewhere new, 0 to 1 through the mix.
+    callback dropped(float);
+    // Over the transition's lines, and the arrows.
+    z: 3;
+    x: root.across * root.shown - self.width / 2;
+    width: 30px;
+    mouse-cursor: ew-resize;
+    property <bool> exact;
+    moved => {
+        if root.pressed {
+            let at = root.x + root.mouse-x - root.pressed-x + root.width / 2 - root.from;
+            let snapped = root.exact || root.snap <= 0 ? at : round(at / root.snap) * root.snap;
+            root.dragged = root.from + clamp(snapped, 0px, root.across * (root.card-to - root.card-from));
+        }
+    }
+    pointer-event(event) => {
+        if event.kind == PointerEventKind.down {
+            root.exact = event.modifiers.shift;
+            root.dragged = root.across * root.at;
+        }
+        if event.kind == PointerEventKind.up && root.dragged != root.across * root.at {
+            root.dropped((root.dragged / root.across - root.card-from) / (root.card-to - root.card-from));
+        }
+    }
+    Rectangle {
+        width: 3px; // centred
+        height: 100%;
+        border-radius: 1.5px;
+        background: #ff7ab6;
+    }
+    Rectangle {
+        x: 0;
+        y: root.incoming ? parent.height - self.height : 0px;
+        height: 24px;
+        border-radius: 8px;
+        background: root.has-hover || root.pressed ? #ff97c6 : #ff7ab6;
+        animate background { duration: Fade.hover; }
+        Icon {
+            text: Icons.lyrics;
+            role: IconRole.small;
+            tone: IconTone.dark;
+        }
+    }
+}
+
+// A row of the mix editor: its box and hover, which `MixChoice` and
+// `MixToggle` fill.
+export component MixRow inherits Rectangle {
+    in property <bool> hovered;
+    // Which setting the row is (-1 for none) and the editor's, hovered one:
+    // the pointer on the row has the picture show only its line.
+    in property <int> key: -1;
+    in-out property <int> current: -1;
+    changed hovered => {
+        if self.key < 0 {
+            return;
+        }
+        if self.hovered {
+            self.current = self.key;
+        } else if self.current == self.key {
+            self.current = -1;
+        }
+    }
+    // A stale one from a row that went with the editor closing.
+    init => {
+        if self.key >= 0 && self.current == self.key {
+            self.current = -1;
+        }
+    }
+    height: 52px;
+    border-radius: Theme.radius;
+    background: self.hovered ? #ffffff12 : #ffffff0a;
+    animate background { duration: Fade.hover; }
+}
+
+// A part of a transition and how it is set, as a row with a menu.
+export component MixChoice inherits MixRow {
+    in property <string> title;
+    in property <color> accent;
+    in property <[string]> options;
+    in property <bool> enabled: true;
+    in-out property <int> selected;
+    callback changed(int);
+    // As `ButtonMenu`'s.
+    callback tried(int);
+    hovered: menu-button.hovered;
+    Rectangle {
+        x: 14px;
+        y: (parent.height - self.height) / 2;
+        width: 3px;
+        height: 16px;
+        border-radius: 1.5px;
+        background: root.accent;
+    }
+    Text {
+        x: 26px;
+        text: root.title;
+        color: root.enabled ? Theme.text : Theme.dim;
+        font-size: 15px;
+        font-weight: 600;
+        vertical-alignment: center;
+    }
+    menu-button := Dropdown {
+        plain: true;
+        enabled: root.enabled;
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        options: root.options;
+        menu-min: 300px;
+        selected <=> root.selected;
+        tried(i) => { root.tried(i); }
+        changed(i) => { root.changed(i); }
+    }
+}
+
+// A switch on the right of a row in the mix editor.
+export component MixToggle inherits MixRow {
+    in property <string> title;
+    in property <bool> on;
+    in property <bool> enabled: true;
+    // Says what it does, when the mouse rests on it.
+    in property <string> tip;
+    callback toggled();
+    hovered: row-touch.has-hover && !Scroll.active;
+    if root.tip != "": TipSource {
+        tip: root.tip;
+        hovered: root.hovered;
+        pressed: row-touch.pressed;
+    }
+    Text {
+        x: 16px;
+        text: root.title;
+        color: root.enabled ? Theme.text : Theme.faint;
+        font-size: 15px;
+        font-weight: 600;
+        vertical-alignment: center;
+    }
+    Switch {
+        x: parent.width - self.width - 16px;
+        y: (parent.height - self.height) / 2;
+        on: root.on && root.enabled;
+        enabled: root.enabled;
+    }
+    // Over the switch: a click anywhere on the row flips it.
+    row-touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: Scroll.active ? default : pointer;
+        clicked => { root.toggled(); }
+    }
+}

@@ -1,0 +1,154 @@
+// The window's own frame: its buttons and the grip at the top.
+
+import { Fade, Theme } from "look.slint";
+
+// The window's own frame, on Windows: src/frame.rs takes the title bar off,
+// and the top bar has minimise, maximise and close at its end. Not `own` on a
+// Mac, which keeps its title bar.
+export global Frame {
+    in property <bool> own;
+    in property <bool> maximised;
+    // The mouse on the maximise button, from Rust: Windows takes it there, to
+    // offer its snap layouts.
+    in property <bool> maximise-over;
+    in property <bool> maximise-down;
+    // The three buttons, each this wide, `tall` and this far apart, clear of
+    // the window's edges, and as far over the page under the bar as two panels
+    // are apart.
+    out property <length> button: 40px;
+    out property <length> tall: 48px;
+    out property <length> gap: 4px;
+    out property <length> side: 12px;
+    out property <length> top: 8px;
+    out property <length> maximise-right: side + button + gap;
+    // The end of the top bar they take.
+    out property <length> room: own ? side + 3 * button + 2 * gap - 4px : 0px;
+    callback minimise();
+    callback maximise();
+    callback close();
+    // The window goes with the mouse, whose button is down.
+    callback drag();
+    callback menu();
+}
+
+// What the window is moved by, as a title bar: dragged, double clicked to
+// maximise, right clicked for the window's menu. `tapped` is a plain click.
+export component BarGrip inherits TouchArea {
+    callback tapped();
+    property <bool> dragged;
+    enabled: Frame.own;
+    moved => {
+        if !root.dragged && root.pressed && (abs(root.mouse-x - root.pressed-x) > 4px || abs(root.mouse-y - root.pressed-y) > 4px) {
+            root.dragged = true;
+            Frame.drag();
+        }
+    }
+    clicked => {
+        if !root.dragged {
+            root.tapped();
+        }
+    }
+    double-clicked => { Frame.maximise(); }
+    pointer-event(event) => {
+        if event.kind == PointerEventKind.down {
+            root.dragged = false;
+        } else if event.kind == PointerEventKind.up && event.button == PointerEventButton.right {
+            Frame.menu();
+        }
+    }
+}
+
+// Minimise, maximise or close, a rounded square as every icon button. Its
+// sign is as Windows draws it, thinner than the app's icons.
+export component FrameButton inherits Rectangle {
+    in property <bool> over;
+    in property <bool> down;
+    in property <bool> danger;
+    width: Frame.button;
+    height: Frame.tall;
+    border-radius: self.height / 4;
+    background: root.danger ? (root.down ? #c42b1c : root.over ? #e81123 : #e8112300)
+        : root.down ? #ffffff24 : root.over ? #ffffff1c : #ffffff00;
+    animate background { duration: Fade.hover; }
+}
+
+export component FrameButtons inherits Rectangle {
+    width: Frame.side + 3 * Frame.button + 2 * Frame.gap;
+    height: 64px;
+    FrameButton {
+        x: 0;
+        y: Frame.top;
+        over: minimise.has-hover;
+        down: minimise.pressed;
+        Rectangle {
+            x: 15px;
+            y: 24px;
+            width: 10px;
+            height: 1px;
+            background: Theme.text;
+        }
+        minimise := TouchArea {
+            accessible-role: button;
+            accessible-label: "Minimise";
+            clicked => { Frame.minimise(); }
+        }
+    }
+    FrameButton {
+        x: Frame.button + Frame.gap;
+        y: Frame.top;
+        over: Frame.maximise-over;
+        down: Frame.maximise-down;
+        accessible-role: button;
+        accessible-label: Frame.maximised ? "Restore" : "Maximise";
+        accessible-action-default => { Frame.maximise(); }
+        if !Frame.maximised: Rectangle {
+            x: 15px;
+            y: 19px;
+            width: 10px;
+            height: 10px;
+            border-width: 1px;
+            border-color: Theme.text;
+        }
+        // Two windows, one behind the other.
+        if Frame.maximised: Path {
+            x: 15px;
+            y: 19px;
+            width: 10px;
+            height: 10px;
+            viewbox-width: 10;
+            viewbox-height: 10;
+            stroke: Theme.text;
+            stroke-width: 1px;
+            commands: "M 0.5 2.5 H 7.5 V 9.5 H 0.5 Z M 2.5 2.5 V 0.5 H 9.5 V 7.5 H 7.5";
+        }
+    }
+    FrameButton {
+        x: 2 * (Frame.button + Frame.gap);
+        y: Frame.top;
+        danger: true;
+        over: close.has-hover;
+        down: close.pressed;
+        Path {
+            x: 15px;
+            y: 19px;
+            width: 10px;
+            height: 10px;
+            viewbox-width: 10;
+            viewbox-height: 10;
+            stroke: Theme.text;
+            stroke-width: 1px;
+            commands: "M 0.2 0.2 L 9.8 9.8 M 9.8 0.2 L 0.2 9.8";
+        }
+    }
+    // Maximised, close takes the screen's corner too, where the mouse is
+    // thrown to without aiming.
+    close := TouchArea {
+        x: 2 * (Frame.button + Frame.gap);
+        y: Frame.maximised ? 0px : Frame.top;
+        width: Frame.button + (Frame.maximised ? Frame.side : 0px);
+        height: Frame.tall + (Frame.maximised ? Frame.top : 0px);
+        accessible-role: button;
+        accessible-label: "Close";
+        clicked => { Frame.close(); }
+    }
+}

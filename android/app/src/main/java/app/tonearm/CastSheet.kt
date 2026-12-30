@@ -32,7 +32,7 @@ import uniffi.tonearm_android.CastState
 import uniffi.tonearm_android.ConnectView
 
 /**
- * The devices' icons, the desktop's `DeviceIcons` (ui/app.slint), as
+ * The devices' icons, the desktop's `DeviceIcons` (ui/data.slint), as
  * outlines in a 24 unit box. The icon font has none for devices.
  */
 object DeviceKind {
