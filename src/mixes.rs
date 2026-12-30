@@ -15,11 +15,13 @@ impl App {
         let being_made = dj::is_being_made(&shelf);
         let mut items = shelf.items.into_iter();
         let Some(lead) = items.next() else { return };
-        let picture = |file: &str| Image::load_from_path(std::path::Path::new(file.trim_start_matches("file:"))).unwrap_or_default();
-        let record = dj::record();
+        self.show_record();
+        std::thread::spawn(|| {
+            if dj::cut_record() {
+                on_ui(|app| app.show_record());
+            }
+        });
         let look = self.ui.global::<DjLead>();
-        look.set_disc(picture(&record.disc));
-        look.set_glow(picture(&record.glow));
         look.set_line(lead.subtitle.as_str().into());
         look.set_making(being_made);
         look.set_none(dj::NONE_YET.0.into());
@@ -52,6 +54,14 @@ impl App {
         if being_made {
             self.watch_mixes();
         }
+    }
+
+    fn show_record(&self) {
+        let picture = |file: &str| Image::load_from_path(std::path::Path::new(file.trim_start_matches("file:"))).unwrap_or_default();
+        let record = dj::record();
+        let look = self.ui.global::<DjLead>();
+        look.set_disc(picture(&record.disc));
+        look.set_glow(picture(&record.glow));
     }
 
     fn mixes_at(&self) -> Option<usize> {

@@ -218,6 +218,7 @@ export component Card inherits Rectangle {
         }
         // Shows on hover, and stays while its item plays.
         Rectangle {
+            visible: !item.page-only;
             x: 118px;
             y: 118px;
             width: 40px;

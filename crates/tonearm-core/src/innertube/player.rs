@@ -44,7 +44,13 @@ const NOT_AVAILABLE: &str = "This song isn't available on YouTube.";
 /// Whether what a resolve told the listener is about that one song, so the
 /// next may well play. Anything else would stop the next one too.
 pub fn only_this_song(message: &str) -> bool {
-    message == AGE_LIMIT || message == NOT_AVAILABLE
+    message == AGE_LIMIT || is_gone(message)
+}
+
+/// Whether what a resolve told the listener is that YouTube no longer has
+/// this upload.
+pub fn is_gone(message: &str) -> bool {
+    message == NOT_AVAILABLE
 }
 
 /// What a song says that YouTube only gives to someone signed in.

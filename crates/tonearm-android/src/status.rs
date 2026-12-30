@@ -114,7 +114,7 @@ impl Tonearm {
         let Some(song) = self.current_song() else { return String::new() };
         let playback = self.playback();
         if matches!(playback.state, PlayState::Failed) {
-            return "Couldn't play this song".into();
+            return tonearm_core::plain::short(&playback.error).into();
         }
         let (next, videos) = {
             let queue = self.queue.lock().unwrap();

@@ -60,6 +60,17 @@ pub struct Record {
 const DISC: u32 = 640;
 const GLOW: u32 = 24;
 
+/// Cuts the record from the covers there are, if it isn't yet: mixes made
+/// before there was one, or by an older Tonearm. Whether it did. Blocks.
+pub fn cut_record(looks: &[Look]) -> bool {
+    let Some(folder) = crate::store::data_dir().map(|d| d.join("dj")) else { return false };
+    let (disc, glow) = record_files(&folder, looks);
+    if sliced(looks).next().is_none() || disc.exists() && glow.exists() {
+        return false;
+    }
+    draw_record(looks, &disc, &glow).map_err(|e| eprintln!("Tonearm DJ's record: {e}")).is_ok()
+}
+
 /// The record cut from these mixes' covers: drawn by `draw_all`, a plain
 /// black one until then.
 pub fn record(looks: &[Look]) -> Record {

@@ -1982,6 +1982,7 @@ impl App {
             has_art: art.is_some(),
             art: art.unwrap_or_default(),
             tile,
+            page_only: item.browse_id.as_deref().is_some_and(|id| id.starts_with("FEmusic_")),
             round: item.kind == Kind::Artist,
             downloaded: item
                 .video_id
@@ -5743,7 +5744,7 @@ impl App {
             .map_or(0.0, |(_, s)| s);
         self.seek_hold.open_at((resume.max(0.0) * 1000.0) as u64);
         self.extend_with_radio();
-        let video_id = item.video_id.unwrap_or_default();
+        let video_id = item.video_id.clone().unwrap_or_default();
         // A downloaded or cached copy needs no stream lookup and no network.
         if let Some(path) = offline::local_file(&video_id) {
             self.show_loading(true);
@@ -5760,6 +5761,7 @@ impl App {
         };
         self.show_loading(true);
         let latest = self.latest_pick.clone();
+        let client = self.client.clone();
         self.play.run(move || {
             // Skipping on quickly queues a lookup for each song passed, and
             // the pool is small: one the player has moved past is not asked.
@@ -5767,9 +5769,15 @@ impl App {
                 return;
             }
             let result = resolver.resolve(&video_id);
+            let instead = result.as_ref().err().and_then(|m| tonearm_core::song_version::in_place_of_gone(&client, &item, m));
             on_ui(move |app| {
                 if app.player.borrow().generation != generation {
                     return;
+                }
+                if let Some(song) = instead {
+                    let index = app.player.borrow().queue.index();
+                    app.put_song_in(index, &video_id, song);
+                    return app.start_index(index);
                 }
                 match result {
                     Ok(stream) => {

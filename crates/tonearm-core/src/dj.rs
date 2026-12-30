@@ -1826,6 +1826,11 @@ pub fn made(client: &Client) -> Vec<Mix> {
     if elsewhere { mixes(client) } else { current() }
 }
 
+/// Cuts that record if it isn't yet, and says whether it did. Blocks.
+pub fn cut_record() -> bool {
+    crate::dj_cover::cut_record(&current().iter().map(|m| m.look.clone()).collect::<Vec<_>>())
+}
+
 /// The record on Tonearm DJ's card, cut from the covers of the mixes here.
 pub fn record() -> crate::dj_cover::Record {
     crate::dj_cover::record(&current().iter().map(|m| m.look.clone()).collect::<Vec<_>>())

@@ -418,7 +418,7 @@ pub(crate) fn shelf(s: &model::Shelf) -> Shelf {
                 out.row_line = item_line::line(i, Place::ShortRow, list);
                 // All of them are mixed playlists, so a row says whose songs.
                 if s.layout == model::Layout::Mixes {
-                    (out.mixed, out.row_line) = (false, i.subtitle.clone());
+                    (out.mixed, out.row_line, out.subtitle) = (false, i.subtitle.clone(), i.subtitle.clone());
                 }
                 // A big card nearly the screen's width wants sharper art.
                 if s.layout == model::Layout::Feature {

@@ -91,6 +91,14 @@ pub fn plain(message: &str) -> String {
     said
 }
 
+/// A failed song's reason in the little room under the seek bar: what
+/// happened, without what follows from it or what to do.
+pub fn short(message: &str) -> &str {
+    let first = message.split(". ").next().unwrap_or(message);
+    let first = first.split(", so ").next().unwrap_or(first).trim_end_matches('.');
+    if first.is_empty() { "Couldn't play this song" } else { first }
+}
+
 fn put_plainly(message: &str) -> String {
     // Only ASCII changes case, so places in one are places in the other.
     let low = message.to_ascii_lowercase();
@@ -287,6 +295,14 @@ mod tests {
             let once = put_plainly(&raw);
             assert_eq!(put_plainly(&once), once);
         }
+    }
+
+    #[test]
+    fn a_reason_is_cut_to_what_happened() {
+        assert_eq!(short("Can't reach YouTube. Check your internet connection."), "Can't reach YouTube");
+        assert_eq!(short("YouTube has an age limit on this song, so it can't play here."), "YouTube has an age limit on this song");
+        assert_eq!(short("This song isn't available on YouTube."), "This song isn't available on YouTube");
+        assert_eq!(short(""), "Couldn't play this song");
     }
 
     #[test]

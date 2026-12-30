@@ -8,6 +8,9 @@
 //! recording: the same title once "Official Video" and the like are gone,
 //! the same artist, and a length within a few seconds. Anything less sure
 //! plays the video as it is.
+//!
+//! An upload YouTube no longer has is played as another of the same song,
+//! found the same way.
 
 use crate::innertube::model::Item;
 use crate::innertube::Client;
@@ -66,6 +69,30 @@ pub fn instead_of(client: &Client, item: &Item) -> Option<Item> {
     // A failed lookup counts as no song, so it isn't tried over and over.
     let found = client.song_version(item).unwrap_or(None);
     cache().lock().unwrap().insert(id.to_string(), found.clone());
+    found
+}
+
+/// The uploads YouTube no longer has, and the one to play for each: None
+/// for no sure one.
+fn gone() -> &'static Mutex<HashMap<String, Option<Item>>> {
+    static GONE: OnceLock<Mutex<HashMap<String, Option<Item>>>> = OnceLock::new();
+    GONE.get_or_init(Default::default)
+}
+
+/// The upload to play in place of `item`, whose stream was refused with
+/// `message`: another of the same song when that one is gone. Never one
+/// found gone itself. Blocks on the network the first time.
+pub fn in_place_of_gone(client: &Client, item: &Item, message: &str) -> Option<Item> {
+    let id = item.video_id.as_deref()?;
+    if !crate::innertube::player::is_gone(message) {
+        return None;
+    }
+    let asked = gone().lock().unwrap().get(id).cloned();
+    let found = asked.unwrap_or_else(|| client.song_version(item).unwrap_or(None));
+    let mut gone = gone().lock().unwrap();
+    gone.insert(id.to_string(), found.clone());
+    let found = found.filter(|f| f.video_id.as_ref().is_some_and(|other| !gone.contains_key(other)));
+    eprintln!("song {id} is gone: {}", found.as_ref().and_then(|f| f.video_id.as_deref()).unwrap_or("no other upload"));
     found
 }
 
@@ -313,6 +340,25 @@ pub fn same_artist(video_artist: &str, song_artist: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "asks YouTube Music"]
+    fn a_gone_upload_plays_as_the_one_there_is() {
+        const GONE: &str = "This song isn't available on YouTube.";
+        let item = Item {
+            title: "2 MUCH $ (feat. THE-DREAM)".into(),
+            subtitle: "Don Toliver & THE-DREAM".into(),
+            duration: "3:06".into(),
+            video_id: Some("36eSrl5HO6k".into()),
+            ..Item::default()
+        };
+        let client = Client::new();
+        assert!(in_place_of_gone(&client, &item, "Can't reach YouTube. Check your internet connection.").is_none());
+        let other = in_place_of_gone(&client, &item, GONE).expect("no other upload");
+        assert_eq!(other.video_id.as_deref(), Some("gkAjgpJi1_U"));
+        // Were that one gone too, it isn't sent back to the first.
+        assert!(in_place_of_gone(&client, &other, GONE).is_none_or(|i| i.video_id.as_deref() != Some("36eSrl5HO6k")));
+    }
 
     #[test]
     fn a_file_matches_its_song_across_edition_labels() {

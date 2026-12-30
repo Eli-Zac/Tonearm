@@ -2049,6 +2049,17 @@ impl Tonearm {
                     }
                     found = self.resolver.resolve(&song.video_id);
                 }
+                let mut song = song;
+                if let Some(instead) = found.as_ref().err().and_then(|message| self.in_place_of_gone(&song, message)) {
+                    if self.request.load(Ordering::SeqCst) != request {
+                        return Ok(());
+                    }
+                    if self.swap_version(None, &song.video_id, &instead) {
+                        self.changed();
+                    }
+                    song = instead;
+                    found = self.resolver.resolve(&song.video_id);
+                }
                 if self.request.load(Ordering::SeqCst) != request {
                     return Ok(());
                 }
@@ -2122,6 +2133,11 @@ impl Tonearm {
             ..Default::default()
         };
         tonearm_core::song_version::instead_of(&self.client, &item).as_ref().and_then(crate::song)
+    }
+
+    /// Another upload of `song`, when `message` says YouTube no longer has it.
+    fn in_place_of_gone(&self, song: &Song, message: &str) -> Option<Song> {
+        tonearm_core::song_version::in_place_of_gone(&self.client, &song_item(song), message).as_ref().and_then(crate::song)
     }
 
     /// The song playing has run out: what the queue says comes next.
@@ -2566,6 +2582,7 @@ pub struct DjRecord {
 
 #[uniffi::export]
 pub fn dj_record() -> DjRecord {
+    tonearm_core::dj::cut_record();
     let record = tonearm_core::dj::record();
     DjRecord { disc: record.disc, glow: record.glow }
 }
