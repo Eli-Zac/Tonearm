@@ -40,11 +40,14 @@ struct Shown {
     marked: bool,
     places: Vec<StatusPart>,
     busy: bool,
+    /// The whole line in words.
+    full: String,
 }
 
 impl Shown {
     /// With `tempo`, the tempo and key follow Mixing.
     fn new(line: &str, details: &str, tempo: bool) -> Self {
+        let full = [line, details].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" • ");
         let rest = line.strip_prefix("Downloaded");
         let line = if tempo { "Mixing:" } else { rest.map_or(line, |r| r.trim_start_matches(" • ")) };
         let mut places = places(line, PLACES);
@@ -54,7 +57,7 @@ impl Shown {
         for place in places.iter_mut().filter(|p| says_something(p)) {
             place.led = std::mem::replace(&mut led, true);
         }
-        Shown { marked: rest.is_some(), places, busy: play_status::is_busy(line) || play_status::is_busy(details) }
+        Shown { marked: rest.is_some(), places, busy: play_status::is_busy(line) || play_status::is_busy(details), full }
     }
 }
 
@@ -242,4 +245,5 @@ fn show(ui: &crate::AppWindow, shown: Shown) {
     ui.set_play_status_downloaded(shown.marked);
     ui.set_play_status_downloaded_out(false);
     ui.set_play_status_busy(shown.busy);
+    ui.set_play_status_full(shown.full.into());
 }

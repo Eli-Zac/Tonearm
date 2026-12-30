@@ -736,11 +736,6 @@ impl App {
         let settings_given = settings.is_some();
         *self.previewing.borrow_mut() = settings.map(|s| (a.clone(), b.clone(), s));
         self.forget_plan();
-        STARTING.with(|s| {
-            if let Some(s) = s.borrow_mut().as_mut().filter(|s| s.song == a) {
-                s.started = Some(Instant::now());
-            }
-        });
         let chosen = self.transition_settings(&a, &b);
         let out = self.analysis_of(&a);
         let inn = self.analysis_of(&b);
@@ -748,7 +743,7 @@ impl App {
         let voices = transition::Voices::of(&a, &b);
         let run = tonearm_core::mix_editor::preview_run(chosen, out.as_deref(), length, inn.as_deref(), self.mix_length(), Some(&voices));
         eprintln!("preview: {a} into {b} at {:.1} s, from {:.1}, analysed {} {}", run.out_start, run.start, out.is_some(), inn.is_some());
-        *self.preview_track.borrow_mut() = Some(PreviewTrack {
+        let track = PreviewTrack {
             from: a.clone(),
             to: b.clone(),
             out_start: run.out_start,
@@ -757,12 +752,42 @@ impl App {
             left: run.left,
             right: run.right,
             began: Instant::now(),
-        });
-        // The editor's preview (it comes with the choices on screen) plays
-        // the pair alone and sets the queue aside; the page's play button
-        // starts a queue.
-        self.preview_start.set(settings_given);
-        self.start_queue(items, 0, playing_from, false, Some(run.start as f32));
+        };
+        let start = run.start as f32;
+        // Out of the song playing it is only a seek.
+        let seeks = self.plays_into(items.first(), items.get(1));
+        let play = move |app: &Rc<App>| {
+            STARTING.with(|s| {
+                if let Some(s) = s.borrow_mut().as_mut().filter(|s| s.song == track.from) {
+                    s.started = Some(Instant::now());
+                }
+            });
+            *app.preview_track.borrow_mut() = Some(PreviewTrack { began: Instant::now(), ..track });
+            // The editor's preview (it comes with the choices on screen)
+            // plays the pair alone and sets the queue aside; the page's play
+            // button starts a queue.
+            app.preview_start.set(settings_given);
+            app.start_queue(items, 0, playing_from, false, Some(start));
+        };
+        if seeks {
+            play(self);
+        } else {
+            self.open_ahead(a, start, play);
+        }
+    }
+
+    /// Whether `from` is the song playing, with `to` after it.
+    pub(crate) fn plays_into(&self, from: Option<&Item>, to: Option<&Item>) -> bool {
+        let player = self.player.borrow();
+        let queue = &player.queue;
+        let id = |item: Option<&Item>| item.and_then(|i| i.video_id.clone());
+        let playing = id(queue.current());
+        playing.is_some() && playing == id(from) && id(queue.follows().and_then(|n| queue.items().get(n))) == id(to)
+    }
+
+    /// The preview on its way won't play: its row's spinner goes.
+    pub(crate) fn preview_not_starting(&self) {
+        STARTING.with(|s| s.borrow_mut().take());
     }
 
     /// Where the preview of `from` into `to` starts, in seconds of `from`,
@@ -1006,6 +1031,7 @@ impl App {
     /// Ends the preview: the queue set aside comes back as `editor_left`
     /// says.
     pub fn end_preview(self: &Rc<Self>) {
+        self.drop_ahead();
         self.connect_end_preview();
         if let Some(index) = self.put_held_back() {
             self.play_index(index);
@@ -1037,6 +1063,7 @@ impl App {
     /// device this one controls. Set first, as a preview with both analyses
     /// plays at once.
     fn preview_starting(&self, from: &Item, to: &Item) {
+        self.drop_ahead();
         for item in [from, to] {
             let (artist, seconds) = credits(item);
             tonearm_core::vocals::prefetch(&self.client, item.video_id.as_deref().unwrap_or_default(), &item.title, &artist, seconds);

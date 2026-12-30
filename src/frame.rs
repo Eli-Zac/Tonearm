@@ -39,12 +39,13 @@ const WM_POPUPSYSTEMMENU: u32 = 0x0313;
 struct Button {
     right: f32,
     top: f32,
-    size: f32,
+    width: f32,
+    height: f32,
 }
 
 thread_local! {
     static UI: RefCell<slint::Weak<AppWindow>> = RefCell::default();
-    static MAXIMISE: Cell<Button> = const { Cell::new(Button { right: 0.0, top: 0.0, size: 0.0 }) };
+    static MAXIMISE: Cell<Button> = const { Cell::new(Button { right: 0.0, top: 0.0, width: 0.0, height: 0.0 }) };
     static OVER: Cell<bool> = const { Cell::new(false) };
     static DOWN: Cell<bool> = const { Cell::new(false) };
     /// The bar is being dragged by us, and the app still waits for the
@@ -65,7 +66,7 @@ pub fn attach(ui: &AppWindow) {
         return;
     }
     UI.set(ui.as_weak());
-    MAXIMISE.set(Button { right: frame.get_maximise_right(), top: frame.get_top(), size: frame.get_button() });
+    MAXIMISE.set(Button { right: frame.get_maximise_right(), top: frame.get_top(), width: frame.get_button(), height: frame.get_tall() });
     frame.on_minimise(move || command(hwnd, SC_MINIMIZE));
     frame.on_maximise(move || toggle(hwnd));
     frame.on_close(move || command(hwnd, SC_CLOSE));
@@ -124,7 +125,7 @@ unsafe fn on_maximise(hwnd: HWND, mut at: POINT) -> bool {
     let scale = GetDpiForWindow(hwnd) as f32 / 96.0;
     let button = MAXIMISE.get();
     let (x, y) = ((inside.right - at.x) as f32 / scale, at.y as f32 / scale);
-    x > button.right && x <= button.right + button.size && y >= button.top && y < button.top + button.size
+    x > button.right && x <= button.right + button.width && y >= button.top && y < button.top + button.height
 }
 
 /// Shows the maximise button under the mouse, and pressed: Windows keeps its

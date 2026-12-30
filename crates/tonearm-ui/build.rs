@@ -13,6 +13,7 @@ fn main() {
     check_cover_rows("../../ui/app.slint");
     check_play_signs("../../ui/app.slint");
     check_opening("../../ui/app.slint");
+    check_components("../../ui/app.slint", "components.txt");
     let config = slint_build::CompilerConfiguration::new().with_style("fluent-dark".into());
     slint_build::compile_with_config("../../ui/app.slint", config).expect("slint build failed");
 }
@@ -220,10 +221,31 @@ fn check_icons(path: &str) {
     }
 }
 
+/// Stops the build when a component is not in the list of them, so a new one
+/// is only made once the shared ones were looked through, or when the list
+/// has one that is gone.
+fn check_components(path: &str, list: &str) {
+    println!("cargo:rerun-if-changed={list}");
+    let text = std::fs::read_to_string(path).expect("ui/app.slint");
+    let made: Vec<&str> = text
+        .lines()
+        .filter_map(|l| l.strip_prefix("export ").unwrap_or(l).strip_prefix("component "))
+        .filter_map(|l| l.split([' ', '{']).next())
+        .collect();
+    let list = std::fs::read_to_string(list).expect("components.txt");
+    let listed: Vec<&str> = list.lines().filter(|l| !l.starts_with('#')).map(|l| l.split(':').next().unwrap_or(l).trim()).collect();
+    if let Some(new) = made.iter().find(|c| !listed.contains(c)) {
+        panic!("ui/app.slint: {new} is a new component. Look in crates/tonearm-ui/components.txt for one that does its job or nearly does, and give that the setting it lacks. Only if there is none, add {new} there with what it is for.");
+    }
+    if let Some(gone) = listed.iter().find(|c| !made.contains(c)) {
+        panic!("crates/tonearm-ui/components.txt: {gone} is no longer in ui/app.slint; take its line out");
+    }
+}
+
 /// Stops the build when an `Overlay` is missing from `overlay-open` (one
 /// left out could not be scrolled up: the page under it took the scroll),
 /// leaves the two edges every overlay keeps, or opens from a button without
-/// growing out of it.
+/// growing out of it. And when a raised card is made anywhere but in it.
 fn check_overlays(path: &str) {
     let text = std::fs::read_to_string(path).expect("ui/app.slint");
     // `overlay-open` and, right after it, the `dialog-open` it includes.
@@ -246,6 +268,15 @@ fn check_overlays(path: &str) {
         .collect();
     if !missing.is_empty() {
         panic!("overlays missing from overlay-open in ui/app.slint:\n{}", missing.join("\n"));
+    }
+    let shared = text.find("\ncomponent Overlay inherits").expect("ui/app.slint has no Overlay");
+    let end = shared + text[shared..].find("\n}").expect("Overlay has no end");
+    let mut at = 0;
+    for (i, line) in text.split_inclusive('\n').enumerate() {
+        if line.contains("RaisedCard {") && !line.contains("// no overlay") && !(shared..end).contains(&at) {
+            panic!("ui/app.slint:{}: a raised card of its own; use Overlay, giving it the setting it lacks (CLAUDE.md, UI)", i + 1);
+        }
+        at += line.len();
     }
     // Every overlay on the same two edges (Edge.overlay for its boxes,
     // Edge.overlay-text for its words): no edge of its own, and no words
@@ -291,15 +322,20 @@ fn check_overlays(path: &str) {
 }
 
 /// Stops the build when a part of Home's top is not in a `ComesIn`, or a
-/// page's rows are not `PageRow`s: it would be there at once while the rest
+/// page's rows are not `PageRow`s, or a row's items take no turn: it would be there at once while the rest
 /// of Home comes in. The greeting comes in its own way.
 fn check_opening(path: &str) {
     let text = std::fs::read_to_string(path).expect("ui/app.slint");
     let (mut inside, mut found) = (false, 0);
     let mut wrong = Vec::new();
-    for (i, line) in text.lines().enumerate() {
+    let lines: Vec<&str> = text.lines().collect();
+    for (i, line) in lines.iter().enumerate() {
         if line.starts_with("component ") {
             inside = line.starts_with("component HomeTopRow ");
+        }
+        let item = line.trim_start().starts_with("for ") && (line.contains(" in root.cards: ") || line.contains(" in root.chips: "));
+        if item && lines.get(i + 1).is_none_or(|next| next.trim() != "opacity: Opening.at(self.absolute-position);") {
+            wrong.push(format!("  ui/app.slint:{}: {}", i + 1, line.trim()));
         }
         let row = line.trim_start().starts_with("for row[index] in root.rows: ");
         let part = inside && line.ends_with(" {") && line.starts_with("    ") && !line.starts_with("     ") && !line.contains("=>") && !line.contains("function ");
@@ -313,7 +349,7 @@ fn check_opening(path: &str) {
         }
     }
     assert!(found > 4, "ui/app.slint: Home's top and the page's rows were not found");
-    assert!(wrong.is_empty(), "put it in a ComesIn, to come in with the rest of Home:\n{}", wrong.join("\n"));
+    assert!(wrong.is_empty(), "put it in a ComesIn, or an item's opacity from Opening.at, to come in with the rest of Home:\n{}", wrong.join("\n"));
 }
 
 /// Stops the build when a scroll area is not a `Scroller`: a mouse held down

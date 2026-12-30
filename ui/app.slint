@@ -1146,15 +1146,11 @@ component Unfolding inherits Rectangle {
     in property <length> content;
     // Fades it away with its room kept.
     in property <bool> out;
-    // Keeps its room when the row is too narrow, leaving that to the words.
-    in property <bool> firm;
     // Even pixels, so a centred row rests on whole ones.
     out property <length> grown: ceil(root.content / 2phx) * 2phx;
     animate grown { duration: 320ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
-    // What a row too narrow for everything takes off it.
-    out property <length> squeezed: max(0px, root.grown - self.width);
     preferred-width: root.grown;
-    min-width: root.firm ? root.grown : 0px;
+    min-width: root.grown;
     clip: true;
     opacity: root.content > 0px && !root.out ? 1 : 0;
     animate opacity { duration: 200ms; }
@@ -1246,11 +1242,15 @@ component StatusPlace inherits HorizontalLayout {
     in property <length> light;
     in property <length> reach;
     in property <float> glow;
+    // From its start to the line's end. Words that reach past it are cut
+    // short, or left out with their bullet where too few would show.
+    in property <length> room;
+    property <length> least: root.part.percent >= 0 || root.part.mix ? said.grown : min(said.grown, 44px);
+    property <bool> left-out: root.room < led.grown + root.least;
     spacing: 0px;
-    Unfolding {
+    led := Unfolding {
         content: root.part.led ? dot.preferred-width + 10px : 0px;
-        firm: true;
-        out: root.part.dot-out;
+        out: root.part.dot-out || root.left-out;
         dot := Bullet {
             x: 5px;
             height: parent.height;
@@ -1258,12 +1258,12 @@ component StatusPlace inherits HorizontalLayout {
             color: StatusLight.at(parent.x + self.x - root.light, root.reach, root.glow);
         }
     }
-    Unfolding {
+    said := Unfolding {
         content: words.preferred-width;
-        out: root.part.out;
+        out: root.part.out || root.left-out;
         words := StatusWords {
             x: 0;
-            width: self.preferred-width - parent.squeezed;
+            width: self.preferred-width - max(0px, led.grown + said.grown - root.room);
             height: parent.height;
             part: root.part;
             light: root.light - parent.x;
@@ -5336,12 +5336,14 @@ export global Frame {
     // offer its snap layouts.
     in property <bool> maximise-over;
     in property <bool> maximise-down;
-    // The three buttons, each this square and this far apart, clear of the
-    // window's edges and of the page under the bar.
+    // The three buttons, each this wide, `tall` and this far apart, clear of
+    // the window's edges, and as far over the page under the bar as two panels
+    // are apart.
     out property <length> button: 40px;
+    out property <length> tall: 48px;
     out property <length> gap: 4px;
     out property <length> side: 12px;
-    out property <length> top: 12px;
+    out property <length> top: 8px;
     out property <length> maximise-right: side + button + gap;
     // The end of the top bar they take.
     out property <length> room: own ? side + 3 * button + 2 * gap - 4px : 0px;
@@ -5387,7 +5389,7 @@ component FrameButton inherits Rectangle {
     in property <bool> down;
     in property <bool> danger;
     width: Frame.button;
-    height: Frame.button;
+    height: Frame.tall;
     border-radius: self.height / 4;
     background: root.danger ? (root.down ? #c42b1c : root.over ? #e81123 : #e8112300)
         : root.down ? #ffffff24 : root.over ? #ffffff1c : #ffffff00;
@@ -5404,7 +5406,7 @@ component FrameButtons inherits Rectangle {
         down: minimise.pressed;
         Rectangle {
             x: 15px;
-            y: 20px;
+            y: 24px;
             width: 10px;
             height: 1px;
             background: Theme.text;
@@ -5425,7 +5427,7 @@ component FrameButtons inherits Rectangle {
         accessible-action-default => { Frame.maximise(); }
         if !Frame.maximised: Rectangle {
             x: 15px;
-            y: 15px;
+            y: 19px;
             width: 10px;
             height: 10px;
             border-width: 1px;
@@ -5434,7 +5436,7 @@ component FrameButtons inherits Rectangle {
         // Two windows, one behind the other.
         if Frame.maximised: Path {
             x: 15px;
-            y: 15px;
+            y: 19px;
             width: 10px;
             height: 10px;
             viewbox-width: 10;
@@ -5452,7 +5454,7 @@ component FrameButtons inherits Rectangle {
         down: close.pressed;
         Path {
             x: 15px;
-            y: 15px;
+            y: 19px;
             width: 10px;
             height: 10px;
             viewbox-width: 10;
@@ -5468,7 +5470,7 @@ component FrameButtons inherits Rectangle {
         x: 2 * (Frame.button + Frame.gap);
         y: Frame.maximised ? 0px : Frame.top;
         width: Frame.button + (Frame.maximised ? Frame.side : 0px);
-        height: Frame.button + (Frame.maximised ? Frame.top : 0px);
+        height: Frame.tall + (Frame.maximised ? Frame.top : 0px);
         accessible-role: button;
         accessible-label: "Close";
         clicked => { Frame.close(); }
@@ -5497,6 +5499,8 @@ component FrameButtons inherits Rectangle {
 // An anchored one grows out of its button (`Opener`) and goes back into it: a
 // `Pop` named after what opens it (`new-pop` for `new-open`) keeps it there
 // meanwhile.
+// One that `hovers` is up while the mouse is on its `button` or on it (`over`),
+// centred on the button. It never takes the keyboard, nor any press off it.
 // Anchored with no title, about or search it is a menu, on `Menu`'s measures.
 // A list to pick from has its search box and its row for a new one (`search`
 // and `action`) over the scrolling rows too, all on the title's edge.
@@ -5516,6 +5520,10 @@ component Overlay inherits Rectangle {
     // that press reaches it once it is open, and isn't one off it.
     in property <int> opened-on: -1;
     property <bool> through: root.anchored && !root.holds;
+    in property <bool> hovers;
+    in property <{x: length, y: length, width: length, height: length}> button;
+    // Over the gap to its button too.
+    out property <bool> over: root.hovers && Pointer.over(root.absolute-position.x + card.x, root.absolute-position.y + card.y - (root.side-of == OverlaySide.below ? root.gap : 0px), card.width, card.height + root.gap);
     in property <bool> anchored;
     in property <bool> open: true;
     in property <float> pop: 1;
@@ -5525,6 +5533,13 @@ component Overlay inherits Rectangle {
     property <length> from-width;
     property <length> from-height;
     function take-opener() {
+        if root.hovers {
+            root.from-x = root.button.x;
+            root.from-y = root.button.y;
+            root.from-width = root.button.width;
+            root.from-height = root.button.height;
+            return;
+        }
         root.from-x = Opener.x;
         root.from-y = Opener.y;
         root.from-width = Opener.width;
@@ -5550,8 +5565,10 @@ component Overlay inherits Rectangle {
         if self.open {
             root.opened-at = animation-tick();
             root.take-opener();
-            keys.focus();
-        } else {
+            if !root.hovers {
+                keys.focus();
+            }
+        } else if !root.hovers {
             Opener.closed(root.from-x, root.from-y);
         }
     }
@@ -5619,7 +5636,7 @@ component Overlay inherits Rectangle {
     property <int> presses: Presses.count;
     changed presses => {
         // On its button, that click closes it.
-        if root.open && root.through && root.presses != root.opened-on && !Pointer.over(root.from-x, root.from-y, root.from-width, root.from-height)
+        if root.open && root.through && !root.hovers && root.presses != root.opened-on && !Pointer.over(root.from-x, root.from-y, root.from-width, root.from-height)
             && !Pointer.over(card.absolute-position.x, card.absolute-position.y, card.width, card.height)
             && !(root.side.length > 0 && Pointer.over(root.absolute-position.x + root.side-x, root.absolute-position.y + root.side-top, card.width, root.side-height)) {
             root.closed();
@@ -5631,7 +5648,7 @@ component Overlay inherits Rectangle {
     property <length> side-x: card.x + card.width * 2 + 4px <= root.width - 8px ? card.x + card.width + 4px : max(8px, card.x - card.width - 4px);
     property <length> side-top: max(8px, min(root.height - root.side-height - 8px, card.y + body.y + body.content-y + root.side-y - Menu.pad));
     // Over the whole window, or its button alone.
-    if root.open && !(root.through && root.own-button): TouchArea {
+    if root.open && !root.hovers && !(root.through && root.own-button): TouchArea {
         x: root.through ? root.from-x - root.absolute-position.x : 0px;
         y: root.through ? root.from-y - root.absolute-position.y : 0px;
         width: root.through ? root.from-width : root.width;
@@ -5659,7 +5676,7 @@ component Overlay inherits Rectangle {
         // itself to get it back, and a click off the card never reaches
         // the TouchArea under it: the overlay wouldn't close.
         focus-on-click: false;
-        init => { self.focus(); }
+        init => { if !root.hovers { self.focus(); } }
         key-pressed(event) => {
             if root.open && event.text == Key.Escape {
                 root.closed();
@@ -5702,6 +5719,7 @@ component Overlay inherits Rectangle {
             x: !root.anchored ? (root.width - self.width) / 2
                 : max(root.clear, min(root.width - self.width - root.clear,
                     root.side-of == OverlaySide.beside ? (self.width <= root.room-right ? root.from-right + root.gap : root.from-x - root.gap - self.width)
+                    : root.hovers ? root.from-x + (root.from-width - self.width) / 2
                     : self.rightwards ? root.from-x : root.from-right - self.width));
             y: !root.anchored ? (root.height - self.height) / 2
                 : root.side-of == OverlaySide.below ? root.from-bottom + root.gap
@@ -10427,23 +10445,29 @@ export global HomeTop {
 // Home coming in as Tonearm opens (`tonearm_core::opening`), once: begun by
 // `HomeTop.here`, and over at once with a click, a scroll or another page.
 export global Opening {
-    // The milliseconds it takes, and how far in what is `down` the window is.
+    // The milliseconds it takes, and how far in what is `across` and `down`
+    // the window is.
     in property <float> whole: 1;
-    pure callback come(float, float) -> float;
+    pure callback come(float, float, float) -> float;
     in-out property <bool> over;
     // The milliseconds since it began, kept by the window.
     in-out property <float> now;
+    // The opacity of what is there in the window.
+    public pure function at(place: Point) -> float {
+        return self.over ? 1 : self.come(self.now, place.x / 1px, place.y / 1px);
+    }
 }
 
-// A row of a page. Home's `top` has parts that each take their own turn.
+// A row of a page. Home's `top` has parts that each take their own turn, as
+// has each card or chip of a row (`Opening.at`; the build refuses one without).
 component PageRow inherits Rectangle {
     in property <bool> top;
-    opacity: Opening.over || root.top ? 1 : Opening.come(Opening.now, self.absolute-position.y / 1px);
+    opacity: root.top ? 1 : Opening.at(self.absolute-position);
 }
 
 // Whatever is in it fades in as Home does, in its turn by where it is.
 component ComesIn inherits Rectangle {
-    opacity: Opening.over ? 1 : Opening.come(Opening.now, self.absolute-position.y / 1px);
+    opacity: Opening.at(self.absolute-position);
 }
 
 // Holiday themes: whether Tonearm is dressed for Christmas
@@ -10610,6 +10634,7 @@ component SongGrid inherits Rectangle {
         content-height: self.height;
         animate content-x { duration: 300ms; easing: ease-out; }
         for card[i] in root.cards: cell := ArtRow {
+            opacity: Opening.at(self.absolute-position);
             x: floor(i / 4) * root.col-w;
             y: mod(i, 4) * root.row-h;
             width: root.col-w - SongGrids.gap;
@@ -10772,6 +10797,7 @@ component VideoCarousel inherits Rectangle {
         content-height: self.height;
         animate content-x { duration: 300ms; easing: ease-out; }
         for card[i] in root.cards: VideoCard {
+            opacity: Opening.at(self.absolute-position);
             x: i * VideoCards.step;
             card: card;
             activated => { root.activated(card.id); }
@@ -10817,6 +10843,7 @@ component ChipRow inherits Rectangle {
             padding-top: 10px;
             padding-bottom: 10px;
             for chip in root.chips: Chip {
+                opacity: Opening.at(self.absolute-position);
                 text: chip.title;
                 on: chip.explicit;
                 bones: chip.bones;
@@ -11159,6 +11186,7 @@ component Carousel inherits Rectangle {
         strip := HorizontalLayout {
             alignment: start;
             for card in root.cards: Card {
+                opacity: Opening.at(self.absolute-position);
                 item: card;
                 song-source: root.song-source;
                 activated => { root.activated(card.id); }
@@ -11220,6 +11248,7 @@ component CardWrap inherits Rectangle {
     height: CardGrid.height(self.width, root.cards.length, root.wide);
     if !root.wide: Rectangle {
         for card[i] in root.cards: Card {
+            opacity: Opening.at(self.absolute-position);
             x: mod(i, root.columns) * 176px;
             y: floor(i / root.columns) * 236px;
             item: card;
@@ -11232,6 +11261,7 @@ component CardWrap inherits Rectangle {
     }
     if root.wide: Rectangle {
         for card[i] in root.cards: VideoCard {
+            opacity: Opening.at(self.absolute-position);
             x: mod(i, root.columns) * VideoCards.step;
             y: floor(i / root.columns) * 236px;
             card: card;
@@ -12534,12 +12564,16 @@ component MixBand inherits Rectangle {
     // The track's height, which grows under the mouse.
     in property <length> thick: 4px;
     property <length> least: 28px;
-    property <length> from: clamp(root.bar-width * root.zone-from, 0px, root.bar-width);
-    property <length> to: clamp(root.bar-width * max(root.zone-to, root.zone-from), 0px, root.bar-width);
+    // Parts of the bar rather than pixels glide, so the band stays put on a
+    // bar that changes width.
+    property <float> glide-from: root.zone-from;
+    property <float> glide-to: max(root.zone-to, root.zone-from);
+    animate glide-from, glide-to { duration: root.glide ? 300ms : 0ms; easing: linear; }
+    property <length> from: clamp(root.bar-width * root.glide-from, 0px, root.bar-width);
+    property <length> to: clamp(root.bar-width * root.glide-to, 0px, root.bar-width);
     property <length> span: max(self.to - self.from, self.least);
     x: clamp((self.from + self.to - self.span) / 2, 0px, max(0px, root.bar-width - self.span));
     width: min(self.span, root.bar-width);
-    animate x, width { duration: root.glide ? 300ms : 0ms; easing: linear; }
     y: 2px;
     height: 12px;
     opacity: self.on ? 1 : 0;
@@ -12562,6 +12596,14 @@ component MixBand inherits Rectangle {
 component Bar inherits Rectangle {
     in property <float> value;
     in property <bool> live;
+    // Stands on end, full at the top, as tall and wide as it is given. No
+    // mix or loading shows on it.
+    in property <bool> upright;
+    out property <bool> held-down: touch.pressed;
+    // How far along it the mouse is.
+    pure function under(x: length, y: length) -> float {
+        return clamp(root.upright ? 1 - y / root.height : x / root.width, 0, 1);
+    }
     // Where the next song mixes in, 0 to 1 along the bar, from `zone-from`
     // to `zone-to`: a still band of light covers it. 1 or more for none.
     in property <float> zone-from: 1;
@@ -12624,7 +12666,7 @@ component Bar inherits Rectangle {
         running: root.held >= 0;
         triggered => { root.held = -1; }
     }
-    property <float> shown: touch.pressed ? clamp(touch.mouse-x / self.width, 0, 1)
+    property <float> shown: touch.pressed ? root.under(touch.mouse-x, touch.mouse-y)
         : root.held >= 0 ? root.held-now
         : clamp(value + root.left, 0, 1);
     // The band's stretch of the bar, as wide as MixBand draws it at least,
@@ -12664,15 +12706,19 @@ component Bar inherits Rectangle {
         // Turned the least bit while it grows, it draws between pixels
         // rather than stepping.
         transform-rotation: root.thick > 4px && root.thick < 8px ? 0.01deg : 0deg;
+        x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
-        height: root.thick;
-        border-radius: self.height / 2;
+        width: root.upright ? root.thick : parent.width;
+        height: root.upright ? parent.height : root.thick;
+        border-radius: root.thick / 2;
         background: #ffffff24;
         clip: true;
         Rectangle {
             x: 0;
-            width: parent.width * root.shown;
-            border-radius: self.height / 2;
+            y: parent.height - self.height;
+            width: root.upright ? parent.width : parent.width * root.shown;
+            height: root.upright ? parent.height * root.shown : parent.height;
+            border-radius: root.thick / 2;
             visible: !root.sweeping;
             background: Theme.text;
         }
@@ -12766,7 +12812,7 @@ component Bar inherits Rectangle {
         mouse-cursor: self.enabled && !Scroll.active ? pointer : default;
         moved => {
             if (root.live && self.pressed) {
-                root.picked(clamp(self.mouse-x / self.width, 0, 1));
+                root.picked(root.under(self.mouse-x, self.mouse-y));
             }
         }
         // A live bar, as volume, follows the wheel: a notch (60 px, as
@@ -12783,13 +12829,13 @@ component Bar inherits Rectangle {
                 // Where it was picked is where it already shows: no glide,
                 // and held there till the value gets there too. A live bar,
                 // as volume, sets its value as it goes and needs no hold.
-                root.last-value = clamp(self.mouse-x / self.width, 0, 1);
+                root.last-value = root.under(self.mouse-x, self.mouse-y);
                 root.shift = 0;
                 if !root.live {
-                    root.held = clamp(self.mouse-x / self.width, 0, 1);
+                    root.held = root.under(self.mouse-x, self.mouse-y);
                     root.held-start = animation-tick();
                 }
-                root.picked(clamp(self.mouse-x / self.width, 0, 1));
+                root.picked(root.under(self.mouse-x, self.mouse-y));
             }
             if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right && root.over-mix) {
                 root.mix-menu();
@@ -14857,6 +14903,8 @@ export component AppWindow inherits Window {
     // quality. play-status-downloaded puts a download mark before it.
     in property <bool> play-status-downloaded;
     in property <bool> play-status-downloaded-out;
+    // All of it in words, for where it is cut short.
+    in property <string> play-status-full;
     in property <bool> play-status-busy;
     in property <[StatusPart]> play-status-parts;
     // The Status line page's part of it, after the tempo while Mixing.
@@ -15061,7 +15109,7 @@ export component AppWindow inherits Window {
     // Escape, so the app leaves it there rather than handing it back to
     // the shortcuts, and scrolls go to it, not to stretching the page under
     // it. The UI crate's build refuses an Overlay missing from this.
-    out property <bool> overlay-open: root.dialog-open || root.new-open || root.nav-menu-open || root.save-menu-open || root.save-open
+    out property <bool> overlay-open: root.dialog-open || root.new-open || root.nav-menu-open || root.volume-open || root.save-menu-open || root.save-open
         || root.video-menu-open || root.singing-open || root.context-open || root.button-menu-open;
     // The centred ones, which hold the page up; the rest hang from a button.
     property <bool> dialog-open: root.prompt-open || root.profile-edit-open || root.party-ask-open || root.discard-open || root.youtube-ask-open
@@ -16114,6 +16162,9 @@ export component AppWindow inherits Window {
     // row follows it on its own, a little later the further down it is, so
     // the lines ripple up.
     in-out property <length> lyrics-scroll;
+    // Where each line is on its way there, by `line` + 1: its rows move as
+    // one, those it has just been broken into with them.
+    in-out property <[length]> lyrics-shifts;
     // Scrolled by hand: every line sharp, and the view stays put until
     // Sync takes it back to the line being sung.
     in-out property <bool> lyrics-free;
@@ -17347,7 +17398,7 @@ export component AppWindow inherits Window {
                     // Edit order's bar, floating over the playlist: that it is
                     // being edited, what has changed, Undo and Redo as the
                     // mix editor has them, Discard and Save.
-                        if root.ro-open: RaisedCard {
+                        if root.ro-open: RaisedCard { // no overlay: a bar on the page
                             x: (parent.width - self.width) / 2;
                             y: parent.height - self.height - 24px;
                             width: bar.preferred-width;
@@ -23301,13 +23352,23 @@ export component AppWindow inherits Window {
                 init => {
                     self.active = self.lit;
                     self.near = self.in-reach;
+                    if row.first {
+                        root.lyrics-shifts[row.line + 1] = self.lead;
+                    }
                     if self.active && row.first {
                         root.follow-lyrics(self.pin, self.y);
                     }
                 }
-                // This row's own copy of the scroll. Lines below the sung one
-                // follow a beat later each.
-                property <length> shift: root.lyrics-scroll;
+                // This line's own copy of the scroll, which its first row
+                // keeps for all of them. Lines below the sung one follow a
+                // beat later each.
+                property <length> lead: row.first ? root.lyrics-scroll : 0px;
+                changed lead => {
+                    if row.first {
+                        root.lyrics-shifts[row.line + 1] = self.lead;
+                    }
+                }
+                property <length> shift: root.lyrics-shifts[row.line + 1];
                 // How far behind the view the row still is.
                 property <length> slip: root.lyrics-free ? 0px : (root.lyrics-scroll - self.shift) * root.lyrics-near;
                 property <length> scrolled: -lyrics-view.content-y - self.slip;
@@ -23319,7 +23380,7 @@ export component AppWindow inherits Window {
                 // under it 50 ms after the last, the step shrinking by 5% a
                 // line from the sung one down. Moving back up, it runs from the
                 // bottom, so no line overtakes the one it moves towards.
-                animate shift {
+                animate lead {
                     duration: root.lyrics-free || root.lyrics-settling ? 0ms : 800ms;
                     delay: root.lyrics-wait(row.line);
                     easing: cubic-bezier(0.228, 0.481, 0.069, 1.05);
@@ -23719,7 +23780,12 @@ export component AppWindow inherits Window {
 
     // player island, laid out as Spotify's: the song on the left, the
     // transport over the timeline in the middle, panels and volume right.
-    Rectangle {
+    player-island := Rectangle {
+        // The speaker's place in the window.
+        out property <length> speaker-x: self.x + speaker.x;
+        out property <length> speaker-y: self.y + speaker.y;
+        out property <length> speaker-size: speaker.width;
+        out property <bool> speaker-over: speaker.hovered;
         // The middle grows with the window. The sides share what is left.
         // Never so wide that it runs under the icons on the right, which need
         // about 260px.
@@ -24090,20 +24156,21 @@ export component AppWindow inherits Window {
             property <float> pass: clamp(status-clock.phase / 0.64, 0, 1);
             // Where the band's middle is, eased, its half width, and how
             // bright it is.
-            property <length> light: self.pass * self.pass * (3 - 2 * self.pass) * self.width;
-            property <length> reach: 0.3 * self.width;
+            property <length> light: self.pass * self.pass * (3 - 2 * self.pass) * self.seen;
+            property <length> reach: 0.3 * self.seen;
             property <float> glow: self.lit * sin(self.pass * 180deg);
             property <length> middle: round((side + centre / 2) / 1phx) * 1phx;
-            x: self.middle - self.width / 2;
+            // Its parts are laid out in full, and each ends where the room does.
+            property <length> seen: min(self.preferred-width, centre);
+            x: self.middle - self.seen / 2;
             y: transport-y + 50px;
-            width: min(self.preferred-width, centre);
+            width: self.preferred-width;
             height: 15px;
             spacing: 0px;
             // Slides between pixels.
             transform-rotation: 0.01deg;
             Unfolding {
                 content: root.play-status-downloaded ? saved-mark.width + 5px : 0px;
-                firm: true;
                 out: root.play-status-downloaded-out;
                 saved-mark := IconBeside {
                     x: 0;
@@ -24116,26 +24183,48 @@ export component AppWindow inherits Window {
             }
             for part in root.play-status-parts: StatusPlace {
                 part: part;
+                room: centre - self.x;
                 light: status-line.light - self.x;
                 reach: status-line.reach;
                 glow: status-line.glow;
             }
             for part in root.play-status-details: StatusPlace {
                 part: part;
+                room: centre - self.x;
                 light: status-line.light - self.x;
                 reach: status-line.reach;
                 glow: status-line.glow;
             }
         }
 
+        // Cut short, the whole line shows on hover.
+        TipSource {
+            x: side;
+            y: transport-y + 50px;
+            width: centre;
+            height: 15px;
+            tip: root.play-status-full;
+            hovered: status-touch.has-hover && status-line.preferred-width > centre;
+        }
+        status-touch := TouchArea {
+            x: side;
+            y: transport-y + 50px;
+            width: centre;
+            height: 15px;
+        }
+
         // right: the panels, then volume, from the right edge in. Left to
         // right they read lyrics, sleep timer, devices, queue, as on the
-        // phone's Now playing.
+        // phone's Now playing. Where the side is too narrow for them all, the
+        // volume bar goes and stands over the speaker on hover instead: the
+        // buttons all stay, down to the narrowest window.
+        out property <bool> volume-folded: side < 328px;
+        property <length> tools: self.volume-folded ? 40px : 144px;
         // The wheel sets the volume anywhere over the speaker and bar, the
         // bar's full height, not just on its thin line.
         TouchArea {
-            x: parent.width - 16px - 96px - 34px;
-            width: 16px + 96px + 34px;
+            x: parent.width - tools - 2px;
+            width: tools + 2px;
             enabled: root.connect-volume;
             scroll-event(event) => {
                 if event.delta-y == 0 {
@@ -24145,7 +24234,7 @@ export component AppWindow inherits Window {
                 accept
             }
         }
-        Bar {
+        if !volume-folded: Bar {
             x: parent.width - 16px - 96px;
             y: (parent.height - self.height) / 2;
             width: 96px;
@@ -24157,15 +24246,16 @@ export component AppWindow inherits Window {
         // The speaker shows the level. A click mutes, and another puts the
         // old level back.
         property <float> unmuted-volume: 0.5;
-        IconButton {
-            x: parent.width - 16px - 96px - 34px;
+        speaker := IconButton {
+            x: parent.width - tools - 2px;
             y: (parent.height - self.height) / 2;
             width: 32px;
             height: 32px;
             icon: root.volume <= 0 ? Icons.muted : root.volume < 0.5 ? Icons.speaker-low : Icons.speaker-high;
             tone: IconTone.idle;
             enabled: root.connect-volume;
-            tip: root.volume <= 0 ? "Unmute" : "Mute";
+            // Folded, the bar stands where the tip would.
+            tip: volume-folded ? "" : root.volume <= 0 ? "Unmute" : "Mute";
             clicked => {
                 if root.volume > 0 {
                     unmuted-volume = root.volume;
@@ -24176,7 +24266,7 @@ export component AppWindow inherits Window {
             }
         }
         IconButton {
-            x: parent.width - 16px - 96px - 28px - 4px - 36px;
+            x: parent.width - tools - 36px;
             y: (parent.height - self.height) / 2;
             icon: Icons.queue;
             role: IconRole.secondary;
@@ -24192,7 +24282,7 @@ export component AppWindow inherits Window {
             }
         }
         IconButton {
-            x: parent.width - 16px - 96px - 28px - 4px - 144px;
+            x: parent.width - tools - 144px;
             y: (parent.height - self.height) / 2;
             icon: Icons.lyrics;
             role: IconRole.secondary;
@@ -24201,9 +24291,8 @@ export component AppWindow inherits Window {
             tip: root.panel == 2 ? "Hide lyrics" : "Show lyrics";
             clicked => { root.show-panel(2); }
         }
-        // The first to go where the side is too narrow for them all.
-        if side >= 336px: IconButton {
-            x: parent.width - 16px - 96px - 28px - 4px - 180px;
+        IconButton {
+            x: parent.width - tools - 180px;
             y: (parent.height - self.height) / 2;
             icon: Icons.now-playing;
             role: IconRole.secondary;
@@ -24216,7 +24305,7 @@ export component AppWindow inherits Window {
         // cover, so it has no button here.
         // The sleep timer. The moon lights up while one runs.
         sleep-button := IconButton {
-            x: parent.width - 16px - 96px - 28px - 4px - 108px;
+            x: parent.width - tools - 108px;
             y: (parent.height - self.height) / 2;
             icon: Icons.moon;
             role: IconRole.secondary;
@@ -24231,7 +24320,7 @@ export component AppWindow inherits Window {
         // headphones, or the other device, lit up). Shows its dot while
         // the panel is open, as Queue and Lyrics do.
         IconButton {
-            x: parent.width - 16px - 96px - 28px - 4px - 72px;
+            x: parent.width - tools - 72px;
             y: (parent.height - self.height) / 2;
             line: DeviceIcons.shape(root.playing-kind);
             role: IconRole.secondary;
@@ -24242,6 +24331,47 @@ export component AppWindow inherits Window {
                 : root.cast-name == "" ? "Devices"
                 : (root.cast-connecting ? "Connecting to " : "Playing on ") + root.cast-name;
             clicked => { root.show-panel(5); }
+        }
+    }
+
+    // The volume bar stood over the speaker, where the player has no room for
+    // it: up while the mouse is on either, or on the way between them.
+    property <bool> volume-near: player-island.volume-folded && root.connect-volume && (player-island.speaker-over || root.volume-over);
+    property <bool> volume-over;
+    property <bool> volume-open;
+    // Not for a mouse only passing by.
+    Timer {
+        interval: root.volume-near ? 120ms : 250ms;
+        running: root.volume-near != root.volume-open;
+        triggered => {
+            root.volume-open = root.volume-near;
+            if !root.volume-open { root.volume-over = false; }
+        }
+    }
+    volume-pop := Pop { open: root.volume-open; }
+    if volume-pop.shown: Overlay {
+        open: root.volume-open;
+        pop: volume-pop.t;
+        width: root.width;
+        height: root.height;
+        anchored: true;
+        hovers: true;
+        button: { x: player-island.speaker-x, y: player-island.speaker-y, width: player-island.speaker-size, height: player-island.speaker-size };
+        card-width: 28px + 2 * Menu.pad;
+        property <bool> kept: self.over || upright.held-down;
+        changed kept => { root.volume-over = self.kept; }
+        Rectangle {
+            height: 136px;
+            upright := Bar {
+                x: 0;
+                y: 8px;
+                width: parent.width;
+                height: parent.height - 16px;
+                upright: true;
+                live: true;
+                value: root.volume;
+                picked(v) => { root.set-volume(v); }
+            }
         }
     }
 

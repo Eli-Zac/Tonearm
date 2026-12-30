@@ -640,6 +640,11 @@ impl Deck {
         Ok(())
     }
 
+    /// Its stream was opened `seconds` in already.
+    pub fn starts_at(&mut self, seconds: f64) {
+        self.position = seconds;
+    }
+
     fn set_speed(&mut self, speed: f64) {
         if (speed - self.speed).abs() > 1e-7 {
             self.speed = speed;

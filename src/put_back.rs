@@ -71,6 +71,7 @@ impl App {
         self.preview_track.borrow_mut().take();
         // Nothing still on its way in from the queue that goes plays after.
         self.hand_fade.borrow_mut().take();
+        self.drop_ahead();
         self.picks.set(self.picks.get() + 1);
         self.set_starting("");
         self.video_mode.set(left.queue.current().is_some_and(innertube::wide_art));

@@ -31,6 +31,7 @@ mod images;
 mod list_page;
 mod live_dj;
 mod listening_page;
+mod lyric_rows;
 mod lyrics_clock;
 mod local_files;
 #[cfg(windows)]
@@ -75,6 +76,7 @@ mod music_video;
 #[cfg(windows)]
 mod notify;
 mod onboarding;
+mod open_ahead;
 mod online;
 mod output_device;
 mod update;
@@ -856,6 +858,8 @@ struct LyricsState {
     found: Option<lyrics::Lyrics>,
     /// The rows on show, so their blurred images can be added once drawn.
     model: Option<Rc<VecModel<LyricRow>>>,
+    /// The size their words are drawn at, in the screen's pixels.
+    px: f32,
     /// Counts the times the rows were laid out, so blurred images drawn
     /// for an older layout are dropped.
     layout: u64,
@@ -1136,6 +1140,8 @@ struct App {
     crossfade_automix: Cell<bool>,
     /// The song chosen by hand that is being opened to crossfade into.
     hand_fade: RefCell<Option<HandFade>>,
+    /// A mix's preview being opened, to play once it is.
+    ahead: RefCell<Option<open_ahead::Ahead>>,
     /// Songs' analyses read from the library, by video id.
     analyses: RefCell<HashMap<String, Rc<analysis::Analysis>>>,
     /// The playing song's bass hits for the pulsing cover, by video id.
@@ -5251,16 +5257,7 @@ impl App {
         let replaces = preview && self.held.borrow().is_none()
             || hosts && (set_aside.is_some() || self.player.borrow().queue.party_dj());
         if let (Some(at), false, false) = (at, shuffle, replaces) {
-            let same = {
-                let player = self.player.borrow();
-                let queue = &player.queue;
-                let id = |item: Option<&Item>| item.and_then(|i| i.video_id.clone());
-                let playing = id(queue.current());
-                playing.is_some()
-                    && playing == id(items.get(index))
-                    && id(queue.follows().and_then(|n| queue.items().get(n))) == id(items.get(index + 1))
-            };
-            if same {
+            if self.plays_into(items.get(index), items.get(index + 1)) {
                 self.keep_playing_from(from);
                 self.seek_to(at);
                 if self.audio.status.state.load(Ordering::SeqCst) == audio::PAUSED {
@@ -5557,6 +5554,7 @@ impl App {
     /// so, it crossfades into it as a mix at a song's end does; otherwise it
     /// starts at once.
     fn play_index(self: &Rc<Self>, index: usize) {
+        self.drop_ahead();
         let pick = self.picks.get() + 1;
         self.picks.set(pick);
         // A music video that wouldn't show plays as its song, once found.
@@ -5824,6 +5822,9 @@ impl App {
     fn start_index(self: &Rc<Self>, index: usize) {
         // Any song being opened to fade into was for the last choice.
         self.hand_fade.borrow_mut().take();
+        if self.start_ahead(index) {
+            return;
+        }
         let Some((item, generation)) = self.show_track(index) else {
             return;
         };
@@ -5995,6 +5996,7 @@ impl App {
 
     fn show_track(self: &Rc<Self>, index: usize) -> Option<(Item, u64)> {
         let _span = ui_timing::span("song change");
+        self.drop_ahead();
         self.log_change(index);
         if index != self.player.borrow().queue.index() {
             let seconds = |ms: &AtomicU64| ms.load(Ordering::SeqCst) as f32 / 1000.0;
@@ -7252,13 +7254,23 @@ impl App {
             duration: 0.0,
             armed: false,
         });
+        // Songs only, as when one plays.
+        if offline::local_file(&video_id).is_some() && self.player.borrow().queue.items().get(index).is_some_and(|i| !innertube::is_video(i)) {
+            analysis::request_at(&video_id, analysis::Priority::Next);
+        }
+        self.open_song(video_id, token, 0.0, move |app, duration| {
+            let mut next = app.fade_next.borrow_mut();
+            let next = next.as_mut().filter(|n| n.token == token);
+            next.map(|n| n.duration = duration).is_some()
+        });
+    }
+
+    /// Opens `video_id` from `from` seconds in beside the song playing, as
+    /// `token` in the audio engine. `wanted` is told its length once its
+    /// stream is found, and whether it still is.
+    fn open_song(&self, video_id: String, token: u64, from: f64, wanted: impl FnOnce(&Rc<App>, f32) -> bool + Send + 'static) {
         if let Some(path) = offline::local_file(&video_id) {
-            // Songs only, as when one plays.
-            let song = self.player.borrow().queue.items().get(index).is_some_and(|i| !innertube::is_video(i));
-            if song {
-                analysis::request_at(&video_id, analysis::Priority::Next);
-            }
-            self.audio.prepare(audio::Input::File(path), token);
+            self.audio.prepare_at(audio::Input::File(path), token, from);
             return;
         }
         let Some(resolver) = self.resolver.clone() else {
@@ -7268,27 +7280,16 @@ impl App {
             // Usually at once: `prefetch_next` got the link when the
             // playing song started.
             let result = resolver.resolve(&video_id);
-            on_ui(move |app| {
-                let mut next = app.fade_next.borrow_mut();
-                let Some(next) = next.as_mut().filter(|n| n.token == token) else {
-                    return;
-                };
-                match result {
-                    Ok(stream) => {
-                        tonearm_core::play_status::streams_from(&video_id, &stream.url);
-                        next.duration = stream.duration;
-                        app.audio.prepare(
-                            audio::Input::Http {
-                                url: stream.url,
-                                headers: stream.headers,
-                                cache_as: Some(video_id),
-                            },
-                            token,
-                        );
-                    }
-                    // Left in place, so it is not tried again every tick.
-                    Err(message) => eprintln!("crossfade: {message}"),
+            on_ui(move |app| match result {
+                Ok(stream) if wanted(app, stream.duration) => {
+                    tonearm_core::play_status::streams_from(&video_id, &stream.url);
+                    let input = audio::Input::Http { url: stream.url, headers: stream.headers, cache_as: Some(video_id) };
+                    app.audio.prepare_at(input, token, from);
                 }
+                Ok(_) => {}
+                // Whoever asked still waits, so it is not tried again every
+                // tick.
+                Err(message) => eprintln!("opening the next song: {message}"),
             });
         });
     }
@@ -8362,11 +8363,7 @@ impl App {
             (state.generation, state.found.clone())
         };
         if found.is_some() {
-            // The same lines broken anew: the one being sung stays lit, so
-            // nothing loses its place until the next tick.
-            let line = self.ui.get_lyrics_line();
             self.show_lyrics(generation, found);
-            self.ui.set_lyrics_line(line);
         }
     }
 
@@ -8502,7 +8499,15 @@ impl App {
             self.ui.set_lyrics_state(if !online::now() { 4 } else if self.lyrics_unsure() { 5 } else { 3 });
             return;
         };
+        // The same lines as are up, only laid out again: they go on as they are.
+        let kept = state.model.clone().filter(|_| {
+            let starts = |l: &lyrics::Lyrics| l.lines.iter().map(|line| line.start).collect::<Vec<_>>();
+            self.ui.get_lyrics_state() == 2
+                && state.found.as_ref().is_some_and(|was| was.synced == found.synced && starts(was) == starts(&found))
+        });
         state.found = Some(found.clone());
+        state.rows.clear();
+        state.gaps.clear();
         // The space the lyrics will have, less the side padding.
         let room = (self.ui.get_lyrics_width() - 40.0).max(160.0);
         // The sizes the window draws a line, and the smaller one under it, in;
@@ -8513,7 +8518,7 @@ impl App {
         } else {
             (16.0, 14.0, 24.0)
         };
-        let rows = Rc::new(VecModel::<LyricRow>::default());
+        let mut rows: Vec<LyricRow> = Vec::new();
         let mut y = 0.0;
         // A long wait before a line gets the three interlude dots: the
         // core's rows, as the phone lays them out.
@@ -8635,14 +8640,28 @@ impl App {
         if shown.row_count() != texts.len() || texts.iter().enumerate().any(|(i, t)| shown.row_data(i).as_ref() != Some(t)) {
             self.ui.set_lyrics_preview(ModelRc::new(VecModel::from(texts)));
         }
-        self.ui.set_lyrics(ModelRc::from(rows.clone()));
-        self.ui.set_lyrics_synced(found.synced);
+        let scale = self.ui.window().scale_factor();
+        let px = self.ui.get_lyrics_font() * scale;
+        let resized = std::mem::replace(&mut state.px, px) != px;
         self.ui.set_lyrics_source(found.source.into());
-        self.ui.set_lyrics_focus(0.0);
-        self.ui.set_lyrics_sung(ModelRc::default());
-        self.ui.set_lyrics_line(-1);
-        self.ui.set_lyrics_gap(-1.0);
-        self.ui.set_lyrics_state(2);
+        let rows = if let Some(shown) = kept {
+            lyric_rows::update(&shown, rows, resized);
+            let sung = found.lines.get(self.ui.get_lyrics_line() as usize);
+            self.ui.set_lyrics_sung(sung.map_or_else(ModelRc::default, |l| syllable_data(&l.syllables)));
+            shown
+        } else {
+            let rows = Rc::new(VecModel::from(rows));
+            // One for the wait before the first line, then each line's.
+            self.ui.set_lyrics_shifts(ModelRc::new(VecModel::from(vec![0.0; found.lines.len() + 1])));
+            self.ui.set_lyrics(ModelRc::from(rows.clone()));
+            self.ui.set_lyrics_synced(found.synced);
+            self.ui.set_lyrics_focus(0.0);
+            self.ui.set_lyrics_sung(ModelRc::default());
+            self.ui.set_lyrics_line(-1);
+            self.ui.set_lyrics_gap(-1.0);
+            self.ui.set_lyrics_state(2);
+            rows
+        };
 
         // Synced lines blur with distance from the sung one. Draw each
         // line out of focus away from the window thread, and add the
@@ -8654,12 +8673,10 @@ impl App {
             return;
         }
         // The lines under lines (kind 4) blur too, at their smaller size.
-        let scale = self.ui.window().scale_factor();
-        let px = self.ui.get_lyrics_font() * scale;
         let lines: Vec<(usize, String, f32)> = rows
             .iter()
             .enumerate()
-            .filter(|(_, row)| row.kind == 0 || row.kind == 4)
+            .filter(|(_, row)| (row.kind == 0 || row.kind == 4) && row.soft_height == 0.0)
             .map(|(index, row)| (index, row.text.to_string(), if row.kind == 4 { px * 0.6 } else { px }))
             .collect();
         std::thread::spawn(move || {
@@ -8820,6 +8837,9 @@ impl App {
                     status.state.store(audio::IDLE, Ordering::SeqCst);
                     let at = status.position_ms.load(Ordering::SeqCst);
                     let length = status.duration_ms.load(Ordering::SeqCst);
+                    if self.play_ahead() {
+                        return;
+                    }
                     // Sound that ran out well before the song's end is a
                     // stream that stopped short: picked up, not skipped.
                     if !(audio::ended_early(at, length) && self.pick_up(at)) {
@@ -8842,7 +8862,9 @@ impl App {
                 self.preview_realign(self.seek_hold.heading(status.position_ms.load(Ordering::SeqCst)) as f32 / 1000.0, duration);
                 // A song chosen by hand is opened first and mixed into when
                 // ready; the end of the song can't also pick the next one.
-                let moved = if self.hand_fade.borrow().is_some() {
+                let moved = if let Some(moved) = self.ahead_check() {
+                    moved
+                } else if self.hand_fade.borrow().is_some() {
                     self.hand_fade_check()
                 } else {
                     self.crossfade_check(generation, duration)
@@ -8850,6 +8872,8 @@ impl App {
                 if moved {
                     return;
                 }
+            } else if state == audio::PAUSED {
+                self.drop_ahead();
             }
             // The audio thread reports position ten times a second. Between
             // reports we run our own clock so lyrics move smoothly.
@@ -11572,6 +11596,7 @@ fn main() -> Result<(), slint::PlatformError> {
         crossfade_manual: Cell::new(tonearm_core::settings::crossfade_manual()),
         crossfade_automix: Cell::new(tonearm_core::settings::crossfade_automix()),
         hand_fade: RefCell::new(None),
+        ahead: RefCell::new(None),
         analyses: RefCell::new(HashMap::new()),
         bass_hits: RefCell::new((String::new(), Vec::new())),
         unanalyzed: RefCell::new(HashSet::new()),

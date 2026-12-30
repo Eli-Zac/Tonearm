@@ -85,8 +85,8 @@ pub enum Input {
 
 enum Command {
     Load { input: Input, generation: u64 },
-    /// Opens the next song ahead, ready to mix into.
-    Prepare { input: Input, token: u64 },
+    /// Opens the next song ahead, `from` seconds in, ready to mix into.
+    Prepare { input: Input, token: u64, from: f64 },
     /// Mixes from the playing song into the prepared one by `plan`.
     Crossfade { token: u64, plan: Transition },
     /// Starts the prepared song the moment the playing one ends, with no
@@ -334,8 +334,13 @@ impl Audio {
     /// Opens the song after this one in the background, so a crossfade can
     /// start it without a wait. `token` names this call in `prepared`.
     pub fn prepare(&self, input: Input, token: u64) {
+        self.prepare_at(input, token, 0.0);
+    }
+    /// As `prepare`, with the song already `from` seconds in, for a plan
+    /// whose `in_from` that is.
+    pub fn prepare_at(&self, input: Input, token: u64, from: f64) {
         self.status.prepared.store(0, Ordering::SeqCst);
-        let _ = self.tx.send(Command::Prepare { input, token });
+        let _ = self.tx.send(Command::Prepare { input, token, from });
     }
     /// Mixes from the playing song into the prepared one by `plan`. The new
     /// song is reported under `generation` from now on. Call only once
@@ -822,13 +827,14 @@ fn run(rx: mpsc::Receiver<Command>, status: Arc<Status>) {
     // When a stalled output was last opened again (see the loop's end).
     let mut revived = Instant::now();
     let mut playing: Option<Playing> = None;
-    // The next song, opened ahead for a crossfade, and its `prepare` token.
-    let mut next: Option<(u64, crate::decode::Track)> = None;
+    // The next song, opened ahead for a crossfade, its `prepare` token and
+    // how far in it is.
+    let mut next: Option<(u64, crate::decode::Track, f64)> = None;
     // The latest `prepare` token. Songs opened for older ones are dropped.
     let mut wanted = 0u64;
     // Songs open on their own threads, as a stream can take seconds to
     // start, and hand themselves back here.
-    let (opened_tx, opened_rx) = mpsc::channel::<(u64, Result<crate::decode::Track, String>)>();
+    let (opened_tx, opened_rx) = mpsc::channel::<(u64, Result<(crate::decode::Track, f64), String>)>();
     // Songs the mixer is done with, freed here rather than in the callback.
     let (done_tx, done_rx) = mpsc::channel::<mix::Deck>();
     let mut volume = 1.0f32;
@@ -884,7 +890,7 @@ fn run(rx: mpsc::Receiver<Command>, status: Arc<Status>) {
                     Err(message) => fail(&status, message),
                 }
             }
-            Ok(Command::Prepare { input, token }) => {
+            Ok(Command::Prepare { input, token, from }) => {
                 wanted = token;
                 next = None;
                 // A song armed to follow was the old next one.
@@ -899,21 +905,27 @@ fn run(rx: mpsc::Receiver<Command>, status: Arc<Status>) {
                     std::thread::Builder::new()
                         .name("prepare".into())
                         .spawn(move || {
-                            let _ = opened.send((token, open_track(input, rate)));
+                            let song = open_track(input, rate).map(|mut track| {
+                                let there = from > 0.0 && rodio::Source::try_seek(&mut track, Duration::from_secs_f64(from)).is_ok();
+                                (track, if there { from } else { 0.0 })
+                            });
+                            let _ = opened.send((token, song));
                         })
                         .expect("cannot start the prepare thread");
                 }
             }
             Ok(Command::Crossfade { token, mut plan }) => {
                 status.prepared.store(0, Ordering::SeqCst);
-                let ready = next.take().filter(|(t, _)| *t == token);
+                let ready = next.take().filter(|(t, ..)| *t == token);
                 match (ready, &mut playing) {
-                    (Some((_, track)), Some(p)) => {
+                    (Some((_, track, from)), Some(p)) => {
                         status.duration_ms.store(length_ms(&track), Ordering::SeqCst);
                         p.send(mix::Command::Unfollow);
                         p.follow_length = None;
                         let mut deck = mix::Deck::new(Box::new(track), 1.0);
-                        if plan.in_from != 0.0 {
+                        if from != 0.0 && plan.in_from == from {
+                            deck.starts_at(from);
+                        } else if plan.in_from != from {
                             if let Err(message) = deck.seek(plan.in_from) {
                                 // Not lined up any more, so a plain fade.
                                 eprintln!("crossfade: {message}");
@@ -1047,7 +1059,7 @@ fn run(rx: mpsc::Receiver<Command>, status: Arc<Status>) {
                 if token == 0 {
                     p.send(mix::Command::Unfollow);
                     p.follow_length = None;
-                } else if let Some((_, track)) = next.take().filter(|(t, _)| *t == token) {
+                } else if let Some((_, track, _)) = next.take().filter(|(t, ..)| *t == token) {
                     p.follow_length = Some((token, rodio::Source::total_duration(&track)));
                     let deck = mix::Deck::new(Box::new(track), gain);
                     p.send(mix::Command::Follow { deck, token });
@@ -1103,9 +1115,9 @@ fn run(rx: mpsc::Receiver<Command>, status: Arc<Status>) {
                 continue;
             }
             match opened {
-                Ok(track) => {
+                Ok((track, from)) => {
                     status.prepared_duration_ms.store(length_ms(&track), Ordering::SeqCst);
-                    next = Some((token, track));
+                    next = Some((token, track, from));
                     status.prepared.store(token, Ordering::SeqCst);
                 }
                 // The song ends and the next starts as it did without

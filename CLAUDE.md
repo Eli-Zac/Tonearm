@@ -13,6 +13,12 @@
 
 - Build from the shared components (sheets, overlays, shapes, rows) rather
   than hand-made ones; a hook refuses hand-made overlays.
+- Before building anything new, find the shared pieces it is made of, and build
+  from those from the start, not merged in afterwards. The Windows build's are
+  listed in crates/tonearm-ui/components.txt, and its build refuses a new one
+  that isn't there.
+- A shared component that lacks a form (upright, opened on hover) gets it as a
+  setting of its own, never a copy beside it. The same goes for functions.
 - A loading state never moves other elements on the page.
 - On Windows a page, row or card draws its own loading look: the real
   component with `bones` set, its made-up words laid out by `Words`

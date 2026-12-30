@@ -681,6 +681,18 @@ impl Worker {
         let at = self.pending.partition_point(|j| j.priority <= job.priority);
         self.pending.insert(at, job);
     }
+
+    /// Whether a song is in line already, moved up in it if this is more
+    /// urgent, with the audio it holds.
+    fn move_up(&mut self, video_id: &str, priority: Priority) -> bool {
+        let Some(at) = self.pending.iter().position(|j| j.video_id == video_id) else { return false };
+        if self.pending[at].priority > priority {
+            let mut job = self.pending.remove(at).expect("found above");
+            job.priority = priority;
+            self.enqueue(job);
+        }
+        true
+    }
 }
 
 /// Tells the app a song's progress changed without the analyzer working on
@@ -869,12 +881,7 @@ pub fn want_soon(video_id: &str, priority: Priority) {
     if worker.current.as_deref() == Some(video_id) || worker.failed.contains(video_id) {
         return;
     }
-    if let Some(at) = worker.pending.iter().position(|j| j.video_id == video_id) {
-        if worker.pending[at].priority > priority {
-            let mut job = worker.pending.remove(at).expect("found above");
-            job.priority = priority;
-            worker.enqueue(job);
-        }
+    if worker.move_up(video_id, priority) {
         return;
     }
     drop(worker);
@@ -963,21 +970,16 @@ fn queue(video_id: &str, priority: Priority, audio: impl FnOnce() -> Option<Audi
     if worker.failed.contains(video_id) {
         return;
     }
-    // Already waiting: only moved up. Its audio is already held.
-    let audio = match worker.pending.iter().position(|j| j.video_id == video_id) {
-        Some(at) => std::mem::replace(&mut worker.pending[at].audio, Audio::Bytes(Vec::new())),
-        None => match audio() {
-            Some(audio) => audio,
-            // Nothing to work it out from here, but another device of the
-            // account may have.
-            None => {
-                drop(worker);
-                crate::analysis_share::want(video_id);
-                return;
-            }
-        },
-    };
-    worker.enqueue(Job { video_id: video_id.to_string(), audio, priority });
+    if !worker.move_up(video_id, priority) {
+        // With nothing to work it out from here, another device of the
+        // account may have it.
+        let Some(audio) = audio() else {
+            drop(worker);
+            crate::analysis_share::want(video_id);
+            return;
+        };
+        worker.enqueue(Job { video_id: video_id.to_string(), audio, priority });
+    }
     drop(worker);
     // Asked of the community now, with the other songs coming up, so the
     // worker finds it done when its turn comes.
@@ -1860,6 +1862,21 @@ pub fn fits_audio(analysed: f32, played: f32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_song_asked_for_again_keeps_its_audio() {
+        let mut worker = Worker { pending: VecDeque::new(), current: None, failed: HashSet::new() };
+        for id in ["first", "second"] {
+            worker.enqueue(Job { video_id: id.into(), audio: Audio::Bytes(vec![1, 2, 3]), priority: Priority::Next });
+        }
+        for priority in [Priority::Later, Priority::Next, Priority::Now] {
+            assert!(worker.move_up("second", priority));
+            assert!(worker.pending.iter().all(|j| matches!(&j.audio, Audio::Bytes(b) if b.len() == 3)));
+        }
+        assert_eq!(worker.pending[0].video_id, "second");
+        assert_eq!(worker.pending.len(), 2);
+        assert!(!worker.move_up("third", Priority::Now));
+    }
 
     #[test]
     fn an_analysis_of_another_cut_does_not_fit_the_audio() {
