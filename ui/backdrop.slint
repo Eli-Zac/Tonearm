@@ -126,8 +126,17 @@ export component HeroBanner inherits Rectangle {
     in property <image> motion;
     in property <bool> motion-on;
     in property <bool> links-up;
-    BannerArt { source: root.source; }
+    // A pixel short of the fade: at a height between pixels the moving picture
+    // reached a row past it, which showed as a line.
+    property <length> shown: root.height - 1px;
     BannerArt {
+        y: 0;
+        height: root.shown;
+        source: root.source;
+    }
+    BannerArt {
+        y: 0;
+        height: root.shown;
         opacity: root.motion-on ? 1 : 0;
         animate opacity { duration: 450ms; }
         source: root.motion;

@@ -530,7 +530,12 @@ export component DetailHeader inherits Rectangle {
     if root.banner && root.come < 1 && !root.data.art-missing: Rectangle {
         y: 0;
         height: root.top;
-        Bone { corner: 0; }
+        // A pixel short, as HeroBanner's picture is.
+        Bone {
+            y: 0;
+            height: parent.height - 1px;
+            corner: 0;
+        }
         Melt { }
     }
     if root.banner && root.data.has-art && !root.lifted: HeroBanner {
