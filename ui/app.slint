@@ -10701,95 +10701,6 @@ export component AppWindow inherits Window {
         }
     }
 
-    if root.profile-edit-open: EditProfile {
-        picture: root.me-picture;
-        has-picture: root.me-has-picture;
-        letter: root.me-letter;
-        set-picture(on) => { root.friends-set-picture(on); }
-        name <=> root.profile-edit-name;
-        save-profile(name, username) => { root.friends-save-profile(name, username); }
-        username <=> root.profile-edit-username;
-        error: root.profile-edit-error;
-        username-note: root.me-username-note;
-        busy: root.profile-edit-busy;
-        closed => { root.profile-edit-open = false; }
-    }
-
-    if root.prompt-open: NamePrompt {
-        title: root.prompt-title;
-        about: root.prompt-about;
-        confirm: root.prompt-confirm;
-        hint: root.prompt-hint;
-        text <=> root.prompt-text;
-        done(text) => { root.prompt-done(text); }
-        action-label: root.prompt-action;
-        closed => { root.prompt-open = false; }
-    }
-
-    if root.share-open: ShareMixes {
-        loading: root.share-loading;
-        note: root.share-note;
-        mixes: root.share-mixes;
-        toggle(i, on) => { root.share-toggle(i, on); }
-        all => { root.share-all(); }
-        closed => { root.share-open = false; }
-    }
-
-    if root.report-open: ReportMix {
-        about: root.report-when;
-        from: root.report-from;
-        from-artist: root.report-from-artist;
-        from-art: root.report-from-art;
-        to: root.report-to;
-        to-artist: root.report-to-artist;
-        to-art: root.report-to-art;
-        reasons: root.report-reasons;
-        toggle(i) => { root.report-toggle(i); }
-        note <=> root.report-note;
-        busy: root.report-busy;
-        send => { root.report-send(); }
-        closed => { root.report-open = false; }
-    }
-
-    if root.party-ask-open: JoinParty {
-        faces: root.party-ask-faces;
-        host: root.party-ask-host;
-        here <=> root.party-ask-here;
-        error: root.party-ask-error;
-        busy: root.party-busy;
-        join(on) => { root.party-ask-join(on); }
-        closed => { root.party-ask-open = false; }
-    }
-
-    if root.youtube-ask-open: ConfirmBox {
-        title: root.youtube-ask-title;
-        about: root.youtube-ask-about;
-        no: "Use this one here";
-        yes: "Switch to that one";
-        agreed => { root.youtube-ask-answer(true); }
-        closed => { root.youtube-ask-answer(false); }
-    }
-
-    // Asked on leaving the transition editor with changes not saved.
-    if root.discard-open: ConfirmBox {
-        title: "Discard changes?";
-        about: root.discard-then <= -2 ? "If you open another transition now, you'll lose your changes to this one." : "If you go back now, you'll lose your changes.";
-        no: "Keep editing";
-        yes: "Discard";
-        danger: true;
-        agreed => {
-            root.discard-open = false;
-            if root.discard-then <= -2 {
-                root.mix-swap(root.discard-row, root.discard-then == -3);
-            } else if root.discard-then < 0 {
-                root.close-mix-panel();
-            } else {
-                root.switch-panel(root.discard-then);
-            }
-        }
-        closed => { root.discard-open = false; }
-    }
-
     // The box focused with no list to show: a click anywhere else lets go of
     // the focus, as the list's overlay does while it is open.
     if search.focused && !search.showing: TouchArea {
@@ -11034,6 +10945,95 @@ export component AppWindow inherits Window {
     video-menu-pop := Pop { open: root.video-menu-open; }
     context-pop := Pop { open: root.context-open; }
     button-menu-pop := Pop { open: root.button-menu-open; }
+
+    if root.profile-edit-open: EditProfile {
+        picture: root.me-picture;
+        has-picture: root.me-has-picture;
+        letter: root.me-letter;
+        set-picture(on) => { root.friends-set-picture(on); }
+        name <=> root.profile-edit-name;
+        save-profile(name, username) => { root.friends-save-profile(name, username); }
+        username <=> root.profile-edit-username;
+        error: root.profile-edit-error;
+        username-note: root.me-username-note;
+        busy: root.profile-edit-busy;
+        closed => { root.profile-edit-open = false; }
+    }
+
+    if root.prompt-open: NamePrompt {
+        title: root.prompt-title;
+        about: root.prompt-about;
+        confirm: root.prompt-confirm;
+        hint: root.prompt-hint;
+        text <=> root.prompt-text;
+        done(text) => { root.prompt-done(text); }
+        action-label: root.prompt-action;
+        closed => { root.prompt-open = false; }
+    }
+
+    if root.share-open: ShareMixes {
+        loading: root.share-loading;
+        note: root.share-note;
+        mixes: root.share-mixes;
+        toggle(i, on) => { root.share-toggle(i, on); }
+        all => { root.share-all(); }
+        closed => { root.share-open = false; }
+    }
+
+    if root.report-open: ReportMix {
+        about: root.report-when;
+        from: root.report-from;
+        from-artist: root.report-from-artist;
+        from-art: root.report-from-art;
+        to: root.report-to;
+        to-artist: root.report-to-artist;
+        to-art: root.report-to-art;
+        reasons: root.report-reasons;
+        toggle(i) => { root.report-toggle(i); }
+        note <=> root.report-note;
+        busy: root.report-busy;
+        send => { root.report-send(); }
+        closed => { root.report-open = false; }
+    }
+
+    if root.party-ask-open: JoinParty {
+        faces: root.party-ask-faces;
+        host: root.party-ask-host;
+        here <=> root.party-ask-here;
+        error: root.party-ask-error;
+        busy: root.party-busy;
+        join(on) => { root.party-ask-join(on); }
+        closed => { root.party-ask-open = false; }
+    }
+
+    if root.youtube-ask-open: ConfirmBox {
+        title: root.youtube-ask-title;
+        about: root.youtube-ask-about;
+        no: "Use this one here";
+        yes: "Switch to that one";
+        agreed => { root.youtube-ask-answer(true); }
+        closed => { root.youtube-ask-answer(false); }
+    }
+
+    // Asked on leaving the transition editor with changes not saved.
+    if root.discard-open: ConfirmBox {
+        title: "Discard changes?";
+        about: root.discard-then <= -2 ? "If you open another transition now, you'll lose your changes to this one." : "If you go back now, you'll lose your changes.";
+        no: "Keep editing";
+        yes: "Discard";
+        danger: true;
+        agreed => {
+            root.discard-open = false;
+            if root.discard-then <= -2 {
+                root.mix-swap(root.discard-row, root.discard-then == -3);
+            } else if root.discard-then < 0 {
+                root.close-mix-panel();
+            } else {
+                root.switch-panel(root.discard-then);
+            }
+        }
+        closed => { root.discard-open = false; }
+    }
 
     if save-menu-pop.shown: SaveMixMenu {
         open: root.save-menu-open;
@@ -11545,7 +11545,6 @@ export component AppWindow inherits Window {
         about: root.party-host ? "Everyone in it stops listening along, and the invite link stops working." : "You can join again with the code or link.";
         yes: root.party-host ? "End" : "Leave";
         danger: true;
-        solid: false;
         agreed => {
             root.party-end-open = false;
             root.party-end();

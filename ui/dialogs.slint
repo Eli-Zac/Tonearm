@@ -29,7 +29,6 @@ export component ConfirmBox inherits Overlay {
     in property <string> yes;
     // For a `yes` that takes something away.
     in property <bool> danger;
-    in property <bool> solid: true;
     callback agreed();
     HorizontalLayout {
         alignment: end;
@@ -40,7 +39,7 @@ export component ConfirmBox inherits Overlay {
         }
         PillButton {
             text: root.yes;
-            primary: root.solid;
+            primary: true;
             danger: root.danger;
             clicked => { root.agreed(); }
         }
@@ -977,13 +976,13 @@ export component Collaborate inherits Overlay {
             }
         }
     }
-    // As the pickers' foot. The switches act at once, so this only
-    // closes the panel.
+    // The switches act at once, so this only closes the panel.
     HorizontalLayout {
         padding-top: 6px;
         alignment: end;
         PillButton {
-            text: "Cancel";
+            text: "Done";
+            primary: true;
             clicked => { root.closed(); }
         }
     }
