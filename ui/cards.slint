@@ -357,28 +357,107 @@ export component Card inherits Rectangle {
 
 // Fades at the ends of a scrolling strip, into the page's colour, where
 // there is more to scroll to: content goes out softly, not cut off at the
-// edge. Slint cannot fade content itself, so the page's colour is drawn
+// edge. All are gone right on the page's edge, however far `past` it the
+// strip reaches for its hover. Slint cannot fade content itself, so the page's colour is drawn
 // over it. Across (left and right) or, `down`, top and bottom.
 export component EdgeFades inherits Rectangle {
     in property <bool> before;
     in property <bool> after;
     in property <bool> down;
     in property <length> size: 48px;
+    in property <length> past-before;
+    in property <length> past-after;
     in property <color> tint: Theme.island;
     property <float> before-t: root.before ? 1 : 0;
     property <float> after-t: root.after ? 1 : 0;
     animate before-t, after-t { duration: 150ms; }
     for end in 2: Rectangle {
         property <bool> last: end == 1;
-        width: root.down ? parent.width : root.size;
-        height: root.down ? root.size : parent.height;
+        property <length> past: self.last ? root.past-after : root.past-before;
+        property <length> deep: root.size + self.past;
+        property <float> gone: self.past / self.deep;
+        width: root.down ? parent.width : self.deep;
+        height: root.down ? self.deep : parent.height;
         x: root.down || !self.last ? 0 : parent.width - self.width;
         y: !root.down || !self.last ? 0 : parent.height - self.height;
         opacity: self.last ? root.after-t : root.before-t;
         visible: self.opacity > 0;
         background: root.down
-            ? @linear-gradient(self.last ? 0deg : 180deg, root.tint 0%, root.tint.with-alpha(0) 100%)
-            : @linear-gradient(self.last ? 270deg : 90deg, root.tint 0%, root.tint.with-alpha(0) 100%);
+            ? @linear-gradient(self.last ? 0deg : 180deg, root.tint self.gone * 100%, root.tint.with-alpha(0) 100%)
+            : @linear-gradient(self.last ? 270deg : 90deg, root.tint self.gone * 100%, root.tint.with-alpha(0) 100%);
+    }
+}
+
+// A row of cards, songs or videos that scrolls sideways. How far (`at`, 0 or
+// less) is kept by its page, where the arrows in the heading over it move it
+// (`StripArrows`), and it says where the wheel or a finger left it (`moved`).
+export component Strip inherits Scroller {
+    in property <length> at;
+    callback moved(length);
+    // Made again as the page scrolls back to it: there already, not gliding.
+    property <bool> glides;
+    property <bool> settling;
+    out property <bool> before: self.content-x < 0;
+    out property <bool> after: self.content-x > self.width - self.content-width;
+    animate content-x { duration: root.glides ? 300ms : 0ms; easing: ease-out; }
+    init => { self.content-x = root.at; }
+    changed at => {
+        root.glides = true;
+        self.content-x = root.at;
+    }
+    changed content-x => {
+        root.glides = true;
+        root.settling = true;
+        settle.restart();
+    }
+    settle := Timer {
+        interval: 120ms;
+        running: root.settling;
+        triggered => {
+            root.settling = false;
+            if abs(root.content-x - root.at) > 0.5px { root.moved(root.content-x); }
+        }
+    }
+}
+
+// The arrows that turn a strip, in the heading over it: like its Play all,
+// and greyed at the strip's ends. For a strip with all in view, none.
+export component StripArrows inherits HorizontalLayout {
+    in property <length> at;
+    // The strip's own width, all of what is in it, and one turn.
+    in property <length> room;
+    in property <length> content;
+    in property <length> step;
+    callback moved(length);
+    spacing: 8px;
+    PillButton {
+        small: true;
+        glyph: Icons.left;
+        tip: "Scroll left";
+        enabled: root.at < -0.5px;
+        clicked => { root.moved(min(0px, root.at + root.step)); }
+    }
+    PillButton {
+        small: true;
+        glyph: Icons.right;
+        tip: "Scroll right";
+        enabled: root.at > root.room - root.content + 0.5px;
+        clicked => { root.moved(max(root.room - root.content, root.at - root.step)); }
+    }
+}
+
+// How long the strips of `RowData`'s kinds are, for the arrows over them.
+export global Strips {
+    out property <length> card: 176px;
+    // The room a strip of `kind` has on a page `page` wide, 0 for no strip.
+    public pure function room(kind: int, page: length) -> length {
+        return kind == 10 ? Edge.row-width(page) : kind == 2 || kind == 11 ? page - 2 * (Edge.page - Edge.card) : 0px;
+    }
+    public pure function content(kind: int, count: int, room: length) -> length {
+        return kind == 10 ? ceil(count / 4) * SongGrids.column(room) - SongGrids.gap : count * (kind == 11 ? VideoCards.step : self.card);
+    }
+    public pure function step(kind: int, room: length) -> length {
+        return kind == 10 ? room + SongGrids.gap : room * 0.8;
     }
 }
 
@@ -388,13 +467,16 @@ export global SongGrids {
     // Between two columns.
     out property <length> gap: 8px;
     out property <length> height: 4 * self.row-h + 8px;
+    // A column and the gap after it: up to three, each at least 272 px, always
+    // whole, so none of a song's buttons are cut off or faded.
+    public pure function column(width: length) -> length {
+        return (width + self.gap) / clamp(floor((width + self.gap) / 280px), 1, 3);
+    }
 }
 
-// Songs four to a column, three columns across, paging sideways.
+// Songs four to a column, up to three columns across, paging sideways.
 export component SongGrid inherits Rectangle {
     in property <[ItemData]> cards;
-    // Still loading: no way to scroll yet.
-    property <bool> bones: root.cards.length > 0 && root.cards[0].bones;
     callback activated(int);
     // The art's play button: plays the song, or pauses it while it plays.
     callback play(int);
@@ -403,15 +485,16 @@ export component SongGrid inherits Rectangle {
     callback menu(int);
     callback save(int);
     property <length> row-h: SongGrids.row-h;
-    // A column and the gap after it: three fill the width, the last one's
-    // rows ending on its edge, and none gets narrower than this.
-    property <length> col-w: max(280px, (root.width + SongGrids.gap) / 3);
+    property <length> col-w: SongGrids.column(root.width);
     height: SongGrids.height;
     clip: true;
-    flick := Scroller {
+    in property <length> at;
+    callback moved(length);
+    flick := Strip {
+        at: root.at;
+        moved(x) => { root.moved(x); }
         content-width: max(self.width, ceil(root.cards.length / 4) * root.col-w - SongGrids.gap);
         content-height: self.height;
-        animate content-x { duration: 300ms; easing: ease-out; }
         for card[i] in root.cards: cell := ArtRow {
             opacity: Opening.at(self.absolute-position);
             x: floor(i / 4) * root.col-w;
@@ -451,26 +534,12 @@ export component SongGrid inherits Rectangle {
             }
         }
     }
-    // Fades out at an edge with more past it, as Carousel does.
     EdgeFades {
-        before: flick.content-x < 0;
-        after: flick.content-x > flick.width - flick.content-width;
-    }
-    if flick.content-x < 0: IconButton {
-        x: 4px;
-        y: (root.height - 36px) / 2;
-        icon: Icons.left;
-        filled: true;
-        tip: "Scroll left";
-        clicked => { flick.content-x = min(0px, flick.content-x + root.col-w * 3); }
-    }
-    if flick.content-x > flick.width - flick.content-width && !root.bones: IconButton {
-        x: root.width - 40px;
-        y: (root.height - 36px) / 2;
-        icon: Icons.right;
-        filled: true;
-        tip: "Scroll right";
-        clicked => { flick.content-x = max(flick.width - flick.content-width, flick.content-x - root.col-w * 3); }
+        // Only between two columns, as the wheel can leave it.
+        property <bool> cut: mod(-flick.content-x, root.col-w) > 1px && mod(-flick.content-x, root.col-w) < root.col-w - 1px;
+        past-before: Edge.row;
+        before: flick.before && self.cut;
+        after: flick.after && self.cut;
     }
 }
 
@@ -571,10 +640,13 @@ export component VideoCarousel inherits Rectangle {
     callback menu(int);
     height: VideoCards.line;
     clip: true;
-    flick := Scroller {
+    in property <length> at;
+    callback moved(length);
+    flick := Strip {
+        at: root.at;
+        moved(x) => { root.moved(x); }
         content-width: max(self.width, root.cards.length * VideoCards.step);
         content-height: self.height;
-        animate content-x { duration: 300ms; easing: ease-out; }
         for card[i] in root.cards: VideoCard {
             opacity: Opening.at(self.absolute-position);
             x: i * VideoCards.step;
@@ -586,24 +658,10 @@ export component VideoCarousel inherits Rectangle {
     }
     // Fades out at an edge with more past it, as Carousel does.
     EdgeFades {
-        before: flick.content-x < 0;
-        after: flick.content-x > flick.width - flick.content-width;
-    }
-    if flick.content-x < 0: IconButton {
-        x: 4px;
-        y: Edge.card + (VideoCards.art-h - 36px) / 2;
-        icon: Icons.left;
-        filled: true;
-        tip: "Scroll left";
-        clicked => { flick.content-x = min(0px, flick.content-x + flick.width * 0.8); }
-    }
-    if flick.content-x > flick.width - flick.content-width: IconButton {
-        x: root.width - 40px;
-        y: Edge.card + (VideoCards.art-h - 36px) / 2;
-        icon: Icons.right;
-        filled: true;
-        tip: "Scroll right";
-        clicked => { flick.content-x = max(flick.width - flick.content-width, flick.content-x - flick.width * 0.8); }
+        past-before: Edge.card;
+        past-after: Edge.card;
+        before: flick.before;
+        after: flick.after;
     }
 }
 
@@ -631,7 +689,6 @@ export component ChipRow inherits Rectangle {
         }
     }
     EdgeFades {
-        size: 32px;
         before: flick.content-x < 0;
         after: flick.content-x > flick.width - flick.content-width;
     }
@@ -947,8 +1004,6 @@ export component SignInStrip inherits Rectangle {
 
 export component Carousel inherits Rectangle {
     in property <[ItemData]> cards;
-    // Still loading: no way to scroll yet.
-    property <bool> bones: root.cards.length > 0 && root.cards[0].bones;
     callback activated(int);
     callback play(int);
     callback rested(int);
@@ -959,10 +1014,13 @@ export component Carousel inherits Rectangle {
     in property <int> song-source;
     height: 236px;
     clip: true;
-    flick := Scroller {
+    in property <length> at;
+    callback moved(length);
+    flick := Strip {
+        at: root.at;
+        moved(x) => { root.moved(x); }
         content-width: max(self.width, strip.preferred-width);
         content-height: self.height;
-        animate content-x { duration: 300ms; easing: ease-out; }
         strip := HorizontalLayout {
             alignment: start;
             for card in root.cards: Card {
@@ -980,24 +1038,10 @@ export component Carousel inherits Rectangle {
     // The cards fade out at an edge with more past it, rather than being
     // cut off there.
     EdgeFades {
-        before: flick.content-x < 0;
-        after: flick.content-x > flick.width - flick.content-width;
-    }
-    if flick.content-x < 0: IconButton {
-        x: 4px;
-        y: 70px;
-        icon: Icons.left;
-        filled: true;
-        tip: "Scroll left";
-        clicked => { flick.content-x = min(0px, flick.content-x + flick.width * 0.8); }
-    }
-    if flick.content-x > flick.width - flick.content-width && !root.bones: IconButton {
-        x: root.width - 40px;
-        y: 70px;
-        icon: Icons.right;
-        filled: true;
-        tip: "Scroll right";
-        clicked => { flick.content-x = max(flick.width - flick.content-width, flick.content-x - flick.width * 0.8); }
+        past-before: Edge.card;
+        past-after: Edge.card;
+        before: flick.before;
+        after: flick.after;
     }
 }
 
@@ -1057,12 +1101,18 @@ export component Appear inherits Rectangle {
     init => { root.appeared(); }
 }
 
-// The heading above a shelf, with "Play all" and "Show all" when it has them.
+// The heading above a shelf, with "Play all" and "Show all" when it has them,
+// and the arrows of a strip under it (`strip-room` wide) with more than fits.
 export component SectionHeader inherits Rectangle {
     in property <string> title;
     in property <bool> bones;
     in property <bool> more;
     in property <bool> play-all;
+    in property <length> strip-at;
+    in property <length> strip-room;
+    in property <length> strip-content;
+    in property <length> strip-step;
+    callback strip-moved(length);
     callback more-clicked;
     callback play-all-clicked;
     height: 56px;
@@ -1072,6 +1122,14 @@ export component SectionHeader inherits Rectangle {
         width: parent.width;
         title: root.title;
         bones: root.bones;
+        if root.strip-content > root.strip-room + 1px: StripArrows {
+            opacity: heading.shown;
+            at: root.strip-at;
+            room: root.strip-room;
+            content: root.strip-content;
+            step: root.strip-step;
+            moved(x) => { root.strip-moved(x); }
+        }
         if root.play-all: PillButton {
             opacity: heading.shown;
             small: true;

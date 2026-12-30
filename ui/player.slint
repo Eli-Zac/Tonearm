@@ -444,7 +444,8 @@ export component Bar inherits Rectangle {
     height: 16px;
     opacity: enabled ? 1 : 0.35;
     animate opacity { duration: Fade.hover; }
-    property <bool> hot: !root.fixed && ((touch.has-hover && !Scroll.active) || touch.pressed);
+    // The wheel turns a live one, which stays thick meanwhile.
+    property <bool> hot: !root.fixed && ((touch.has-hover && (root.live || !Scroll.active)) || touch.pressed);
     // Twice as tall under the mouse, within the bar's own room, so nothing
     // round it moves: up quickly, down a little softer, on the curve of the
     // phone's spring, which sets off gently rather than with a jump.

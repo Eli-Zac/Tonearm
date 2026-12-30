@@ -2,7 +2,7 @@
 
 import { IconRole, IconTone, Icons } from "icons.slint";
 import { Edge, Fade, Menu, Opener, Scroll, Theme } from "look.slint";
-import { IconBeside } from "loading.slint";
+import { IconBeside, Words } from "loading.slint";
 
 // The frame of anything raised over the window, as every overlay's card
 // and Edit order's bar are: its corners, border and shadow. Clicks on it
@@ -74,6 +74,7 @@ export component MenuRow inherits Rectangle {
     in property <string> text;
     // Under it, smaller.
     in property <string> detail;
+    in property <bool> finding;
     in property <string> icon;
     // The choice it has now.
     in property <bool> chosen;
@@ -136,9 +137,10 @@ export component MenuRow inherits Rectangle {
                 font-weight: root.chosen ? 600 : 400;
                 overflow: elide;
             }
-            if root.detail != "": Text {
+            if root.detail != "": Words {
                 text: root.detail;
-                color: Theme.dim;
+                bones: root.finding;
+                tone: Theme.dim;
                 font-size: 12px;
                 overflow: elide;
             }

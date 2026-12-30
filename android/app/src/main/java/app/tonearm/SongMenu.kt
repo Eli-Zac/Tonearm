@@ -136,9 +136,17 @@ fun ItemMenu(request: MenuRequest, core: Core, host: MenuHost, onClose: () -> Un
     val own = edit != null || (listId != null && OwnPlaylists.has(listId))
     val followed = kept ?: (request.inLibrary || pageOf?.followed == true)
     // Only locks inside the core, so cheap enough to read as it opens.
-    val menu = remember(request, item, own, followed) {
+    var albumLooked by remember(request) { mutableStateOf(false) }
+    val menu = remember(request, item, own, followed, albumLooked) {
         val soundSync = request.nowPlaying && !CarLag.elsewhere
-        core.menu(item, MenuPlace(request.page, followed, request.onPage, request.onCard, own, queued = request.queueIndex != null, soundSync))
+        core.menu(item, MenuPlace(request.page, followed, request.onPage, request.onCard, own, queued = request.queueIndex != null, soundSync, albumLooked))
+    }
+    // The album a search's song came without, for its name under Go to album.
+    if (menu.lines.any { it.finding }) {
+        LaunchedEffect(request) {
+            runCatching { withContext(Dispatchers.IO) { core.albumOf(item) } }
+            albumLooked = true
+        }
     }
     val looks = item.videoId == null && core.signedIn() &&
         (listId != null || (item.kind == ItemKind.ARTIST && !request.inLibrary) || menu.buttons.any { it.action is MenuAction.Finding })
@@ -324,6 +332,7 @@ private fun MenuLineEntry(line: MenuLine, pick: (MenuLine) -> Unit) {
         line.label,
         { pick(line) },
         subtitle = line.detail,
+        finding = line.finding,
         trailing = if (!opens) null else ({ Icon(Icons.right, role = IconRole.Small, tone = IconTone.Idle) }),
     ) {
         Icon(glyph(line.icon), role = IconRole.Control, tone = IconTone.Idle, filled = line.icon == MenuIcon.MORE)
@@ -553,6 +562,7 @@ internal fun MenuEntry(
     label: String,
     onClick: () -> Unit,
     subtitle: String = "",
+    finding: Boolean = false,
     trailing: (@Composable () -> Unit)? = null,
     icon: (@Composable () -> Unit)?,
 ) {
@@ -566,7 +576,7 @@ internal fun MenuEntry(
         }
         Column(Modifier.weight(1f)) {
             Title(label, size = 16.sp, weight = FontWeight.Medium)
-            if (subtitle.isNotEmpty()) Dim(subtitle, 13.sp)
+            if (subtitle.isNotEmpty()) Bones(finding) { Dim(subtitle, 13.sp) }
         }
         trailing?.invoke()
     }

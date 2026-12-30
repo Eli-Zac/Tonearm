@@ -122,6 +122,15 @@ fn albums() -> &'static Mutex<HashMap<String, Option<(String, String)>>> {
     ALBUMS.get_or_init(Default::default)
 }
 
+/// The album `album_of` found for `item`, if it has been asked: None before
+/// that. No network.
+pub fn known_album(item: &Item) -> Option<Option<(String, String)>> {
+    match &item.album {
+        Some(album) => Some(Some(album.clone())),
+        None => albums().lock().unwrap().get(item.video_id.as_deref()?).cloned(),
+    }
+}
+
 /// The album (name, browse id) of a song that came without one. Search
 /// rows and Home's cards name no album ("Song • Wisp • 3:48"), but the
 /// up-next list YouTube Music gives for a song has it, the song first

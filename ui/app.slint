@@ -58,7 +58,7 @@ import {
 import { HomeSky, HomeSkyView, HomeTop, HomeTopRow, Opening, PageRow, Season } from "home.slint";
 import {
     Appear, Card, CardGrid, CardWrap, Carousel, ChipRow, DevSwitch, DjCard, DjGenre, DjMaking,
-    EdgeFades, EpisodeRow, SectionHeader, SignInStrip, SongGrid, SongGrids, VideoCarousel,
+    EdgeFades, EpisodeRow, SectionHeader, SignInStrip, SongGrid, SongGrids, StripArrows, Strips, VideoCarousel,
 } from "cards.slint";
 import { ArtistAboutCard, ArtistColumn, ArtistSide, CreditRow } from "artist.slint";
 import {
@@ -71,7 +71,7 @@ import { LabList, LabSection, SyncRowView } from "lab.slint";
 import { DetailHeader, ListTools, TrackColumns } from "lists.slint";
 import { MixChoice, MixLine, MixNudge, MixPath, MixSongLine, MixToggle, MixVocalsHandle } from "mixing.slint";
 import { ChoiceRow, Overlay, OverlayField, OverlayLinkRow, OverlayRow, Pop } from "overlays.slint";
-import { SearchBox, TopResult } from "search.slint";
+import { SearchBox, SearchList, TopResult } from "search.slint";
 import {
     AccountRow, CastLine, ChoiceSetting, CollabSwitchRow, DiscordPreview, EqualiserBands,
     FriendUserLine, PageTitle, PartyChoiceRow, PartyListenChoice, PartyViewLabel, SettingCard,
@@ -145,7 +145,7 @@ export component AppWindow inherits Window {
     default-font-family: Theme.font;
 
     // page
-    in property <[RowData]> rows;
+    in-out property <[RowData]> rows;
     in property <string> page-title;
     // The title is made up while the page's own is on its way.
     in property <bool> page-title-bones;
@@ -1198,7 +1198,7 @@ export component AppWindow inherits Window {
     // the shortcuts, and scrolls go to it, not to stretching the page under
     // it. The UI crate's build refuses an Overlay missing from this.
     out property <bool> overlay-open: root.dialog-open || root.new-open || root.nav-menu-open || root.volume-open || root.save-menu-open || root.save-open
-        || root.video-menu-open || root.singing-open || root.context-open || root.button-menu-open;
+        || root.video-menu-open || root.singing-open || root.context-open || root.button-menu-open || root.search-open;
     // The centred ones, which hold the page up; the rest hang from a button.
     property <bool> dialog-open: root.prompt-open || root.profile-edit-open || root.party-ask-open || root.discard-open || root.youtube-ask-open
         || root.collab-open || root.people-open || root.collab-confirm-open || root.invite-open || Choice.open
@@ -2913,6 +2913,13 @@ export component AppWindow inherits Window {
                                     more-clicked => { root.show-all(row.more-id); }
                                     play-all: row.play-count > 0;
                                     play-all-clicked => { root.play-shelf(row.play-from, row.play-count); }
+                                    // The arrows of the strip under it.
+                                    property <int> below: root.rows[index + 1].kind;
+                                    strip-room: Strips.room(self.below, parent.width);
+                                    strip-content: self.strip-room > 0px ? Strips.content(self.below, root.rows[index + 1].cards.length, self.strip-room) : 0px;
+                                    strip-step: Strips.step(self.below, self.strip-room);
+                                    strip-at: root.rows[index + 1].strip-at;
+                                    strip-moved(x) => { root.rows[index + 1].strip-at = x; }
                                 }
                                 if row.kind == 1: SongRow {
                                     x: Edge.row-x;
@@ -3002,6 +3009,8 @@ export component AppWindow inherits Window {
                                     x: Edge.row-x;
                                     y: 0;
                                     width: Edge.row-width(parent.width);
+                                    at: row.strip-at;
+                                    moved(x) => { row.strip-at = x; }
                                     cards: row.cards;
                                     activated(id) => { root.item-activated(id); }
                                     play(id) => { root.item-play(id); }
@@ -3013,6 +3022,8 @@ export component AppWindow inherits Window {
                                 if row.kind == 11: VideoCarousel {
                                     x: Edge.page - Edge.card;
                                     width: parent.width - 2 * (Edge.page - Edge.card);
+                                    at: row.strip-at;
+                                    moved(x) => { row.strip-at = x; }
                                     cards: row.cards;
                                     activated(id) => { root.item-activated(id); }
                                     rested(id) => { root.item-rested(id); }
@@ -3091,6 +3102,8 @@ export component AppWindow inherits Window {
                                     animate opacity { duration: 400ms; easing: ease-out; }
                                     x: Edge.page - Edge.card;
                                     width: parent.width - 2 * (Edge.page - Edge.card);
+                                    at: row.strip-at;
+                                    moved(x) => { row.strip-at = x; }
                                     cards: row.cards;
                                     activated(id) => { root.item-activated(id); }
                                     rested(id) => { root.item-rested(id); }
@@ -3807,7 +3820,16 @@ export component AppWindow inherits Window {
 
                     if root.profile-played.length > 0: VerticalLayout {
                         spacing: 8px;
-                        Heading { title: "Played lately"; }
+                        Heading {
+                            title: "Played lately";
+                            if root.profile-played.length * Strips.card > played-lately.width + 1px: StripArrows {
+                                at: played-lately.at;
+                                room: played-lately.width;
+                                content: root.profile-played.length * Strips.card;
+                                step: Strips.step(2, self.room);
+                                moved(x) => { played-lately.at = x; }
+                            }
+                        }
                         Rectangle {
                             height: played-lately.height;
                             played-lately := Carousel {
@@ -3815,6 +3837,7 @@ export component AppWindow inherits Window {
                                 y: 0;
                                 width: parent.width + 2 * Edge.card;
                                 cards: root.profile-played;
+                                moved(x) => { self.at = x; }
                                 song-source: 10;
                                 activated(id) => { root.profile-played-picked(id); }
                                 play(id) => { root.profile-played-play(id); }
@@ -10320,7 +10343,7 @@ export component AppWindow inherits Window {
                 if event.delta-y == 0 {
                     return reject;
                 }
-                root.set-volume(clamp(root.volume + event.delta-y / 1200px, 0, 1));
+                root.wheel-volume(event.delta-y);
                 accept
             }
         }
@@ -10344,6 +10367,8 @@ export component AppWindow inherits Window {
             icon: root.volume <= 0 ? Icons.muted : root.volume < 0.5 ? Icons.speaker-low : Icons.speaker-high;
             tone: IconTone.idle;
             enabled: root.connect-volume;
+            // Scrolling on it keeps its bar up.
+            follow-pointer: root.volume-open;
             // Folded, the bar stands where the tip would.
             tip: volume-folded ? "" : root.volume <= 0 ? "Unmute" : "Mute";
             clicked => {
@@ -10428,6 +10453,9 @@ export component AppWindow inherits Window {
     // it: up while the mouse is on either, or on the way between them.
     property <bool> volume-near: player-island.volume-folded && root.connect-volume && (player-island.speaker-over || root.volume-over);
     property <bool> volume-over;
+    function wheel-volume(by: length) {
+        root.set-volume(clamp(root.volume + by / 1200px, 0, 1));
+    }
     property <bool> volume-open;
     // Not for a mouse only passing by.
     Timer {
@@ -10448,6 +10476,7 @@ export component AppWindow inherits Window {
         hovers: true;
         button: { x: player-island.speaker-x, y: player-island.speaker-y, width: player-island.speaker-size, height: player-island.speaker-size };
         card-width: 28px + 2 * Menu.pad;
+        wheeled(by) => { root.wheel-volume(by); }
         property <bool> kept: self.over || upright.held-down;
         changed kept => { root.volume-over = self.kept; }
         Rectangle {
@@ -11111,9 +11140,9 @@ export component AppWindow inherits Window {
         }
     }
 
-    // While the search list is open, or the box is focused with nothing
-    // typed, a click anywhere else closes it and lets go of focus.
-    if search.showing || (search.focused && root.search-text == ""): TouchArea {
+    // The box focused with no list to show: a click anywhere else lets go of
+    // the focus, as the list's overlay does while it is open.
+    if search.focused && !search.showing: TouchArea {
         clicked => { search.close(); }
     }
 
@@ -11312,7 +11341,6 @@ export component AppWindow inherits Window {
         width: root.search-width;
         text <=> root.search-text;
         rows: root.suggestions;
-        loading: root.suggest-loading;
         edited(text) => { root.search-edited(text); }
         search(text) => {
             root.np-expanded = false;
@@ -11321,8 +11349,31 @@ export component AppWindow inherits Window {
         // A song plays where you are. A search or a page closes expanded
         // Now playing to show it, which the app does as it opens one.
         picked(index) => { root.suggestion-picked(index); }
-        open-link(b) => { root.open-browse(b); }
-        menu(index) => { root.show-menu(5, index); }
+    }
+    property <bool> search-open: search.showing;
+    search-pop := Pop { open: root.search-open; }
+    if search-pop.shown: Overlay {
+        open: root.search-open;
+        pop: search-pop.t;
+        width: root.width;
+        height: root.height;
+        anchored: true;
+        typing: true;
+        button: { x: search.x, y: search.y, width: search.width, height: search.height };
+        // The right click menu of a row in it is no click off it.
+        closed => { if !root.context-open { search.close(); } }
+        SearchList {
+            rows: root.suggestions;
+            loading: root.suggest-loading;
+            recent: root.search-text == "" && root.suggestions.length > 0;
+            highlight: search.highlight;
+            picked(index) => { search.pick(index); }
+            open-link(b) => {
+                search.close();
+                root.open-browse(b);
+            }
+            menu(index) => { root.show-menu(5, index); }
+        }
     }
 
     save-menu-pop := Pop { open: root.save-menu-open; }
@@ -13613,6 +13664,7 @@ export component AppWindow inherits Window {
             line := MenuRow {
                 y: parent.above;
                 detail: entry.detail;
+                finding: entry.finding;
                 text: entry.label;
                 icon: entry.icon;
                 chosen: entry.chosen;

@@ -13,6 +13,8 @@ use crate::{karaoke, offline, quick_access, spotify};
 /// What the app knows that the menu depends on.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Context<'a> {
+    /// Its album has been asked for since the menu opened, if it came with none.
+    pub album_looked: bool,
     /// The id of the page the menu is over, which it doesn't offer to go to.
     pub page: Option<&'a str>,
     pub signed_in: bool,
@@ -175,6 +177,8 @@ pub struct Line {
     pub label: String,
     /// Under the label: the album or artist gone to. Empty for none.
     pub detail: String,
+    /// `detail` is made up, holding the place of one being looked up.
+    pub finding: bool,
     /// The label where there is little room, as under a button's icon.
     pub short: String,
     pub icon: Icon,
@@ -186,7 +190,7 @@ pub struct Line {
 impl Line {
     fn new(label: impl Into<String>, icon: Icon, action: Action) -> Self {
         let label = label.into();
-        Line { short: label.clone(), label, detail: String::new(), icon, action, on: false }
+        Line { short: label.clone(), label, detail: String::new(), finding: false, icon, action, on: false }
     }
 
     fn short(self, short: &str) -> Self {
@@ -316,13 +320,19 @@ fn song_menu(item: &Item, video_id: &str, context: &Context) -> Menu {
             lines.push(Line::new(Pick::Now.label("", 1), Icon::Play, Action::PlayForAll));
         }
     }
-    if let Some((name, id)) = &item.album {
-        if !context.is_here(id) {
-            lines.push(Line::new("Go to album", Icon::Album, Action::Browse(id.clone())).detail(name));
+    match crate::song_version::known_album(item) {
+        Some(Some((name, id))) => {
+            if !context.is_here(&id) {
+                lines.push(Line::new("Go to album", Icon::Album, Action::Browse(id)).detail(&name));
+            }
         }
-    } else if crate::innertube::kind_label(item) != "Episode" {
         // An episode has a show, not an album.
-        lines.push(Line::new("Go to album", Icon::Album, Action::FindAlbum));
+        None if crate::innertube::kind_label(item) == "Episode" => {}
+        known => {
+            let finding = known.is_none() && !context.album_looked;
+            let line = Line::new("Go to album", Icon::Album, Action::FindAlbum);
+            lines.push(Line { finding, ..line.detail(if finding { "Album name" } else { "No album found" }) });
+        }
     }
     add_artists(&mut menu, item, context);
     if context.downloads {
@@ -754,6 +764,18 @@ mod tests {
 
     fn signed_in() -> Context<'static> {
         Context { signed_in: true, ..Context::default() }
+    }
+
+    #[test]
+    fn a_song_without_an_album_keeps_the_place_of_its_name() {
+        let bare = Item { album: None, video_id: Some("no album yet".into()), ..song() };
+        let line = |looked| {
+            let menu = menu(&bare, &Context { album_looked: looked, ..signed_in() });
+            let line = menu.lines.iter().find(|l| l.label == "Go to album").unwrap().clone();
+            (line.finding, line.detail)
+        };
+        assert_eq!(line(false), (true, "Album name".into()));
+        assert_eq!(line(true), (false, "No album found".into()));
     }
 
     #[test]

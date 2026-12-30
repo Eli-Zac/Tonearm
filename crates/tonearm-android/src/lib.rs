@@ -1184,6 +1184,7 @@ impl Tonearm {
         let playing = item.video_id.is_some()
             && self.queue.lock().unwrap().current().map(|s| &s.video_id) == item.video_id.as_ref();
         let context = tonearm_core::menu::Context {
+            album_looked: place.album_looked,
             page: place.page.as_deref(),
             signed_in: self.client.signed_in(),
             playing,

@@ -45,7 +45,19 @@ pub struct Suggested {
 /// are here, which is well before the results. Blocks, so call it from a
 /// worker.
 pub fn fetch(client: &Client, query: &str, first: impl FnOnce(Vec<String>) + Send) -> Result<Suggested, String> {
-    let (queries, page) = std::thread::scope(|scope| {
+    let (page, queries) = both(client, query, first);
+    match (queries, page) {
+        (Err(e), Err(_)) => Err(e),
+        (queries, page) => Ok(Suggested {
+            queries: queries.unwrap_or_default(),
+            page: page.unwrap_or_default(),
+            at: Instant::now(),
+        }),
+    }
+}
+
+fn both(client: &Client, query: &str, first: impl FnOnce(Vec<String>) + Send) -> (Result<Page, String>, Result<Vec<String>, String>) {
+    std::thread::scope(|scope| {
         let queries = scope.spawn(|| {
             let found = client.suggest(query);
             if let Ok((queries, _)) = &found {
@@ -58,19 +70,21 @@ pub fn fetch(client: &Client, query: &str, first: impl FnOnce(Vec<String>) + Sen
         let page = crate::youtube_songs::search_in(client, query, 0);
         let queries = queries.join().unwrap_or_else(|_| Err(String::new()));
         let page = page.map(|mut page| {
+            if let Ok((queries, _)) = &queries {
+                crate::search_results::lead_with_suggested(&mut page, query, queries);
+            }
             crate::library_search::add_to_search(&mut page, &yours.join().unwrap_or_default(), query);
             page
         });
-        (queries, page)
-    });
-    match (queries, page) {
-        (Err(e), Err(_)) => Err(e),
-        (queries, page) => Ok(Suggested {
-            queries: queries.map(|(q, _)| q).unwrap_or_default(),
-            page: page.unwrap_or_default(),
-            at: Instant::now(),
-        }),
-    }
+        (page, queries.map(|(q, _)| q))
+    })
+}
+
+/// The All tab's results for `query`, the same as `fetch` lists while it is
+/// typed. Blocks.
+pub fn results(client: &Client, query: &str) -> Result<Page, String> {
+    let (page, _) = both(client, query, |_| ());
+    page
 }
 
 /// Replies by what was typed, lower case.

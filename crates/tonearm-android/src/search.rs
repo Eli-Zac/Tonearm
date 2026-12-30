@@ -119,22 +119,15 @@ impl Tonearm {
     /// playlists, in YouTube Music's shelves. What the list fetched while
     /// typing is used when it is fresh.
     pub fn search_page(&self, query: String) -> Result<pages::Page, TonearmError> {
-        // Your playlists on YouTube Music and Spotify with the name searched
-        // for lead the results; asked for while the search runs.
         let cached = self.suggest.lock().unwrap().get(&query);
-        let mut page = std::thread::scope(|scope| {
-            let yours = scope.spawn(|| tonearm_core::my_playlists::cards(&self.client));
-            let mut page = match cached.filter(|f| !f.page.shelves.is_empty()) {
-                Some(found) => found.page.clone(),
-                None => {
-                    let mut page = tonearm_core::youtube_songs::search_in(&self.client, &query, 0)?;
-                    self.tailor(&query, &mut page, true);
-                    page
-                }
-            };
-            tonearm_core::library_search::add_to_search(&mut page, &yours.join().unwrap_or_default(), &query);
-            Ok::<_, TonearmError>(page)
-        })?;
+        let mut page = match cached.filter(|f| !f.page.shelves.is_empty()) {
+            Some(found) => found.page,
+            None => {
+                let mut page = suggest::results(&self.client, &query)?;
+                self.tailor(&query, &mut page, true);
+                page
+            }
+        };
         tonearm_core::search_results::group(&mut page, &query);
         Ok(labelled(&page))
     }

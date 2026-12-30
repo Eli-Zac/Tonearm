@@ -26,7 +26,7 @@ ButtonMenu: A button's menu: `show` opens it, and `picked` says which line was c
 Card: An album, playlist or artist as a square card, on a carousel or in a grid.
 CardHeader: The top line of a Now playing card: its title, and a button at the right.
 CardWrap: Cards in a grid that wraps to the page's width.
-Carousel: Cards in one row that scrolls sideways, with its arrows.
+Carousel: Cards in one row that scrolls sideways.
 CastLine: A line of the Devices panel: a device, or this computer, drawn from DeviceIcons (`kind` as there).
 Chip: One of a few choices, such as Home's moods or a period; the lit one is on.
 ChipRow: A row of chips that scrolls sideways, as Home's moods.
@@ -155,7 +155,8 @@ SavedBadge: A song saved on this computer, or how far it has got.
 SaveMark: Add to playlist's mark, as Spotify's: a plus in a ring, or once saved a tick cut out of a filled circle.
 Scroller: Every scroll area: the wheel, a touchpad and a finger scroll it, a mouse held down doesn't, as it drags what is under it.
 ScrollThumb: Every scroll bar.
-SearchBox: The search field with its list of suggestions underneath.
+SearchBox: The search field. It keeps the keyboard while its list is showing.
+SearchList: The search box's list, in the overlay hanging from it: the keys that work it, then the rows.
 Section: A settings page's card, with its title and status.
 SectionHeader: The heading above a shelf, with "Play all" and "Show all" when it has them.
 SectionLabel: A small bold heading inside a side panel, such as "Next up".
@@ -177,7 +178,7 @@ SongBadges: A song's small badges: the E of an explicit one, which version it is
 SongCover: The playing song's cover, fading from each song's to the next.
 SongDrop: Takes a dragged song in.
 SongGap: Over a list's row while a song is dragged: takes it in above or under the row, whichever is nearer, with a line there.
-SongGrid: Songs four to a column, three columns across, paging sideways.
+SongGrid: Songs four to a column, up to three columns across, paging sideways.
 SongName: The name of a song that can be dragged: underlined while the mouse is on it.
 SongPickRow: A song offered in an overlay, the size of a list page's.
 SongRow: A song in a list, with the transition under it in a mix.
@@ -192,6 +193,8 @@ StatusPlace: A part's place on the status line.
 StatusText: Words of the status line, with the light's middle at `light` across them.
 StatusWords: A part's words, its percentage turning.
 StepSlider: A slider that stops at labelled steps, for settings.
+Strip: A row of cards, songs or videos that scrolls sideways, its place kept by its page.
+StripArrows: The arrows that turn a strip, in the heading over it.
 StudioSlot: A song's place in the Mix studio: a plus and whose place it is until one is picked.
 SubpageRow: A row on the settings page that opens a sub page.
 SuggestRow: One row in the search list: a completed search or an item.

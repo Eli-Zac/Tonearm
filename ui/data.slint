@@ -344,6 +344,9 @@ export struct RowData {
     mixed-before: int,
     wrapped-cards-before: int,
     asides-before: int,
+    // kinds 2, 10 and 11: how far the strip is scrolled, 0 or less. The
+    // window's own; Rust leaves it.
+    strip-at: length,
     // A song the search in the page leaves out: Rust keeps its row, but the
     // list drawn is only of the others.
     hidden: bool,
@@ -804,8 +807,9 @@ export struct SyncRowData {
 // Rust fills the list for the item clicked.
 export struct MenuEntry {
     label: string,
-    // Under it, as the album it goes to.
+    // Under it, as the album it goes to; made up while that is `finding`.
     detail: string,
+    finding: bool,
     // The first of a group, with a line between it and the one before.
     divided: bool,
     icon: string,

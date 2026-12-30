@@ -463,6 +463,9 @@ export component PillButton inherits Rectangle {
     in property <string> glyph;
     // Filled, as play and pause are everywhere.
     in property <bool> glyph-fill;
+    // The glyph alone, with no label: a square. `tip` says what it does.
+    property <bool> bare: root.text == "" && root.glyph != "";
+    in property <string> tip;
     // Over a picture: the see-through grey of the fullscreen button, so it
     // reads on a dark picture and a light one.
     in property <bool> over-picture;
@@ -488,7 +491,7 @@ export component PillButton inherits Rectangle {
     height: stacked ? Menu.button : quiet ? 28px : small ? 32px : 36px;
     // As wide as its words need; given another width, they stay in its middle.
     out property <length> natural: label.preferred-width + root.start + root.end + root.chevron;
-    width: root.natural;
+    width: root.bare ? self.height : root.natural;
     property <length> slack: (root.width - root.natural) / 2;
     // Stacked, as round as a button of the usual height beside it.
     border-radius: stacked ? 9px : self.height / 4;
@@ -526,7 +529,17 @@ export component PillButton inherits Rectangle {
         fill: root.on;
         tone: !root.enabled ? IconTone.off : root.on ? IconTone.on : IconTone.strong;
     }
-    if root.glyph != "" && !root.stacked: IconBeside {
+    if root.bare: Icon {
+        text: root.glyph;
+        role: IconRole.small;
+        tone: !root.enabled ? IconTone.off : root.primary ? IconTone.dark : IconTone.strong;
+    }
+    if root.tip != "": TipSource {
+        tip: root.tip;
+        hovered: root.enabled && touch.has-hover && !Scroll.active;
+        pressed: touch.pressed;
+    }
+    if root.glyph != "" && !root.stacked && !root.bare: IconBeside {
         x: root.slack + (root.small ? 12px : 16px);
         label-size: root.small ? 13px : 14px;
         text: root.glyph;
@@ -868,6 +881,7 @@ export component Field inherits Rectangle {
     // An X at the end while something is typed, which empties the box and
     // leaves the cursor in it.
     in property <bool> clearable;
+    in property <string> clear-tip: "Clear";
     // No box while it is empty and the cursor is elsewhere: just its icon.
     in property <bool> bare;
     // The tone of its icon, X and placeholder: soft on a cover's colour.
@@ -919,7 +933,7 @@ export component Field inherits Rectangle {
     if root.clear-shown: CloseButton {
         x: parent.width - self.width - (root.large ? 6px : 2px);
         y: (parent.height - self.height) / 2;
-        tip: "Clear";
+        tip: root.clear-tip;
         rest: root.rest;
         clicked => {
             input.text = "";

@@ -2363,14 +2363,7 @@ impl App {
             let Some(asked) = self.show_kept(generation, &route) else { return };
             let query = query.clone();
             self.api.run(move || {
-                let result = std::thread::scope(|scope| {
-                    let yours = scope.spawn(|| tonearm_core::my_playlists::cards(&client));
-                    let result = tonearm_core::youtube_songs::search_in(&client, &query, 0);
-                    result.map(|mut page| {
-                        tonearm_core::library_search::add_to_search(&mut page, &yours.join().unwrap_or_default(), &query);
-                        page
-                    })
-                });
+                let result = suggest::results(&client, &query);
                 on_ui(move |app| app.page_came(asked, result.map(|page| (page, Vec::new()))));
             });
             return;

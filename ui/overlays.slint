@@ -218,6 +218,9 @@ export component OverlayAction inherits ArtRow {
 // meanwhile.
 // One that `hovers` is up while the mouse is on its `button` or on it (`over`),
 // centred on the button. It never takes the keyboard, nor any press off it.
+// The wheel over it, or on the way to its button, is `wheeled`.
+// One hanging from a field being `typing` in (its `button`) leaves it the
+// keyboard and is as wide as it, moving with it.
 // Anchored with no title, about or search it is a menu, on `Menu`'s measures.
 // A list to pick from has its search box and its row for a new one (`search`
 // and `action`) over the scrolling rows too, all on the title's edge.
@@ -238,6 +241,10 @@ export component Overlay inherits Rectangle {
     in property <int> opened-on: -1;
     property <bool> through: root.anchored && !root.holds;
     in property <bool> hovers;
+    callback wheeled(length);
+    in property <bool> typing;
+    // It never has the keyboard, and hangs from `button`.
+    property <bool> aside: root.hovers || root.typing;
     in property <{x: length, y: length, width: length, height: length}> button;
     // Over the gap to its button too.
     out property <bool> over: root.hovers && Pointer.over(root.absolute-position.x + card.x, root.absolute-position.y + card.y - (root.side-of == OverlaySide.below ? root.gap : 0px), card.width, card.height + root.gap);
@@ -250,7 +257,7 @@ export component Overlay inherits Rectangle {
     property <length> from-width;
     property <length> from-height;
     function take-opener() {
-        if root.hovers {
+        if root.aside {
             root.from-x = root.button.x;
             root.from-y = root.button.y;
             root.from-width = root.button.width;
@@ -272,6 +279,11 @@ export component Overlay inherits Rectangle {
         root.opened-at = animation-tick();
         root.take-opener();
     }
+    changed button => {
+        if root.typing {
+            root.take-opener();
+        }
+    }
     // Opened again elsewhere while still open.
     changed opened-on => {
         if root.open {
@@ -282,16 +294,16 @@ export component Overlay inherits Rectangle {
         if self.open {
             root.opened-at = animation-tick();
             root.take-opener();
-            if !root.hovers {
+            if !root.aside {
                 keys.focus();
             }
-        } else if !root.hovers {
+        } else if !root.aside {
             Opener.closed(root.from-x, root.from-y);
         }
     }
-    in property <length> card-width: 400px;
+    in property <length> card-width: root.typing ? root.button.width : 400px;
     // Only rows, hanging from their button: a menu, as the others are.
-    property <bool> menu: root.anchored && root.title == "" && root.about == "" && root.search-placeholder == "";
+    property <bool> menu: root.anchored && !root.typing && root.title == "" && root.about == "" && root.search-placeholder == "";
     // Where the content starts and ends: 0 for one that lays out the whole
     // card itself, as the update's banner does.
     in property <length> inset: root.menu ? Menu.pad : Edge.overlay;
@@ -365,7 +377,7 @@ export component Overlay inherits Rectangle {
     property <length> side-x: card.x + card.width * 2 + 4px <= root.width - 8px ? card.x + card.width + 4px : max(8px, card.x - card.width - 4px);
     property <length> side-top: max(8px, min(root.height - root.side-height - 8px, card.y + body.y + body.content-y + root.side-y - Menu.pad));
     // Over the whole window, or its button alone.
-    if root.open && !root.hovers && !(root.through && root.own-button): TouchArea {
+    if root.open && !root.aside && !(root.through && root.own-button): TouchArea {
         x: root.through ? root.from-x - root.absolute-position.x : 0px;
         y: root.through ? root.from-y - root.absolute-position.y : 0px;
         width: root.through ? root.from-width : root.width;
@@ -378,6 +390,16 @@ export component Overlay inherits Rectangle {
             if root.anchored && event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
                 root.closed();
             }
+        }
+    }
+    if root.open && root.hovers: TouchArea {
+        x: card.x;
+        y: card.y - (root.side-of == OverlaySide.below ? root.gap : 0px);
+        width: card.width;
+        height: card.height + root.gap;
+        scroll-event(event) => {
+            root.wheeled(event.delta-y);
+            accept
         }
     }
     // Over a dialog's dimmed page the window still moves by its top.
@@ -393,7 +415,7 @@ export component Overlay inherits Rectangle {
         // itself to get it back, and a click off the card never reaches
         // the TouchArea under it: the overlay wouldn't close.
         focus-on-click: false;
-        init => { if !root.hovers { self.focus(); } }
+        init => { if !root.aside { self.focus(); } }
         key-pressed(event) => {
             if root.open && event.text == Key.Escape {
                 root.closed();

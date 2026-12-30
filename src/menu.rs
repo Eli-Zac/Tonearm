@@ -22,6 +22,8 @@ thread_local! {
     /// for one never lands in the next.
     static MENU: Cell<u64> = const { Cell::new(0) };
     /// What its item's page said, by the item's browse id.
+    /// The menu whose song's album has been asked for, by its number.
+    static ALBUM_LOOKED: Cell<u64> = const { Cell::new(0) };
     static LOOKED: RefCell<Option<(String, Looked)>> = const { RefCell::new(None) };
 }
 
@@ -314,6 +316,9 @@ impl App {
             PAGE | SORT | SLEEP | MIX_BAND => None,
             _ => self.item_at(source, id.max(0) as usize),
         };
+        if let Some(song) = item.as_ref().filter(|i| i.video_id.is_some() && tonearm_core::song_version::known_album(i).is_none()) {
+            self.look_up_album(menu, (source, id), song.clone());
+        }
         if let Some((item, browse_id)) = item.and_then(|item| Some((item.clone(), item.browse_id.clone()?))) {
             if self.menu_looks(&item, &browse_id) {
                 self.look_up(menu, (source, id), item, browse_id);
@@ -349,6 +354,25 @@ impl App {
                 let library = header.playlist_id.clone().zip(header.liked);
                 LOOKED.set(Some((browse_id, Looked { library, followed: header.subscribed == Some(true) })));
                 app.fill_menu(place.0, place.1);
+            });
+        });
+    }
+
+    /// Finds the album a song came without, as search's do, and fills the menu
+    /// again with its name if it is still open.
+    fn look_up_album(self: &Rc<Self>, menu: u64, place: (i32, i32), song: Item) {
+        if tonearm_core::innertube::kind_label(&song) == "Episode" {
+            return;
+        }
+        let client = self.client.clone();
+        self.api.run(move || {
+            tonearm_core::song_version::album_of(&client, &song);
+            on_ui(move |app| {
+                let same = app.item_at(place.0, place.1.max(0) as usize).is_some_and(|now| now.video_id == song.video_id);
+                if MENU.get() == menu && app.ui.get_context_open() && same {
+                    ALBUM_LOOKED.set(menu);
+                    app.fill_menu(place.0, place.1);
+                }
             });
         });
     }
@@ -448,6 +472,7 @@ impl App {
             swap: queued.is_some_and(|at| self.party_can_swap(at)),
             pinned: self.quick_access.borrow().contains(item),
             own: self.is_own(item),
+            album_looked: ALBUM_LOOKED.get() == MENU.get(),
             on_page: false,
             play_beside,
             shuffle_beside: false,
@@ -539,7 +564,7 @@ impl App {
             A::Artists | A::More | A::Finding | A::SoundSync => Action::Inert,
         };
         let icon = lines.icon(line.icon);
-        MenuEntry { on: line.on, detail: line.detail.as_str().into(), ..lines.entry(line.label.as_str(), icon, action) }
+        MenuEntry { on: line.on, finding: line.finding, detail: line.detail.as_str().into(), ..lines.entry(line.label.as_str(), icon, action) }
     }
 
     /// Sync's lines for a playlist: "Sync to …" to pair it, or, once it is

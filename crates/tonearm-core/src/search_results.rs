@@ -315,6 +315,41 @@ pub fn top_and_rest(shelves: Vec<Shelf>, query: &str) -> (Option<Item>, Vec<Item
     (top, rest)
 }
 
+/// Puts the song most of the suggested searches name on top, over a result
+/// none of them name: they all say "slice of heaven" for "slice", which
+/// YouTube Music tops with Take A Slice. What is called exactly what was
+/// typed stays.
+pub(crate) fn lead_with_suggested(page: &mut Page, query: &str, suggested: &[String]) {
+    let typed = words(query);
+    let suggested: Vec<Vec<String>> = suggested.iter().map(|s| words(s)).filter(|s| s.len() > typed.len() || s.concat().len() > typed.concat().len()).collect();
+    let naming = |item: &Item| {
+        let title = core_words(&item.title);
+        suggested.iter().filter(|s| s.starts_with(&title)).count()
+    };
+    let Some(top) = page.shelves.iter().find(|s| s.title == TOP).and_then(|s| s.items.first()) else { return };
+    if typed.is_empty() || core_words(&top.title) == typed || naming(top) > 0 {
+        return;
+    }
+    let best = page
+        .shelves
+        .iter()
+        .enumerate()
+        .flat_map(|(s, shelf)| shelf.items.iter().enumerate().map(move |(n, item)| (s, n, item)))
+        .filter(|(_, _, i)| kind_label(i) == "Song" && !is_variant(&i.title, query) && !other_take(&i.title, query))
+        .filter(|(_, _, i)| {
+            let title = core_words(&i.title);
+            title != typed && title.join(" ").starts_with(&typed.join(" ")) && naming(i) * 2 > suggested.len()
+        })
+        .max_by_key(|(s, n, i)| (popularity(i), Reverse((*s, *n))))
+        .map(|(s, n, _)| (s, n));
+    if let Some((shelf, n)) = best {
+        let song = page.shelves[shelf].items.remove(n);
+        if let Some(top) = page.shelves.iter_mut().find(|s| s.title == TOP) {
+            top.items.insert(0, song);
+        }
+    }
+}
+
 /// How many times more a song is played to be the one meant by a title.
 const FAR_BETTER_KNOWN: u64 = 10;
 
@@ -966,6 +1001,56 @@ mod tests {
         };
         group(&mut page, "montero");
         assert!(page.shelves[0].items[0].title.starts_with("MONTERO"));
+    }
+
+    #[test]
+    fn the_song_the_suggested_searches_name_comes_first() {
+        let by = |title: &str, plays: &str| item(Kind::Song, title, &format!("Song • Somebody • {plays}"), title);
+        let page = |top: &str| Page {
+            shelves: vec![
+                Shelf { title: TOP.into(), items: vec![by(top, "20M plays")], ..Default::default() },
+                Shelf { items: vec![by("Slice", "2.1M plays"), by("Slice of Heaven (feat. Herbs)", "9.8M plays"), by("Slice of Life", "50M plays")], ..Default::default() },
+            ],
+            ..Default::default()
+        };
+        let first = |top: &str, typed: &str, suggested: &[&str]| {
+            let mut page = page(top);
+            lead_with_suggested(&mut page, typed, &suggested.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+            top_and_rest(page.shelves, typed).0.unwrap().title
+        };
+        let heaven = ["slice", "slice of heaven", "slice of heaven dave dobbyn", "slice of heaven dom dolla"];
+        assert_eq!(first("Take A Slice", "slice", &heaven), "Slice of Heaven (feat. Herbs)");
+        assert_eq!(first("Slice", "slice", &heaven), "Slice");
+        assert_eq!(first("Take A Slice", "slice", &["slice of heaven", "slice of life", "slice by five for fighting"]), "Take A Slice");
+        assert_eq!(first("Take A Slice", "take a slice", &heaven), "Take A Slice");
+    }
+
+    /// What the suggested searches change, for each of `TONEARM_QUERIES`
+    /// (separated by `|`). Run with --ignored --nocapture.
+    #[test]
+    #[ignore]
+    fn live_suggested_first() {
+        let client = crate::innertube::Client::new();
+        let queries = std::env::var("TONEARM_QUERIES").unwrap_or_else(|_| "slice|halo|good d".into());
+        let queries: Vec<&str> = queries.split('|').collect();
+        for some in queries.chunks(3) {
+            std::thread::scope(|scope| {
+                for query in some {
+                    let client = &client;
+                    scope.spawn(move || {
+                        let (before, suggested) = match (crate::youtube_songs::search_in(client, query, 0), client.suggest(query)) {
+                            (Ok(before), Ok((suggested, _))) => (before, suggested),
+                            (before, suggested) => return println!("{query:?}: failed, {:?} {:?}", before.err(), suggested.err()),
+                        };
+                        let mut after = before.clone();
+                        lead_with_suggested(&mut after, query, &suggested);
+                        let top = |page: Page| top_and_rest(page.shelves, query).0.map(|i| format!("{} | {}", i.title, i.subtitle)).unwrap_or_default();
+                        let (before, after) = (top(before), top(after));
+                        println!("{} {query:?}: {before}{}\n      {suggested:?}", if before == after { "same" } else { "NEW " }, if before == after { String::new() } else { format!("  ->  {after}") });
+                    });
+                }
+            });
+        }
     }
 
     #[test]
