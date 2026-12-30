@@ -13,7 +13,7 @@ import {
 } from "data.slint";
 import { Scroller } from "dragging.slint";
 import { Icons } from "icons.slint";
-import { Blank, Bone, ProgressBar } from "loading.slint";
+import { Blank, ProgressBar } from "loading.slint";
 import { CoverRows, Edge, Fade, Scroll, Theme } from "look.slint";
 import { Choice } from "menus.slint";
 import { Overlay, OverlayField, OverlayLinkRow, OverlayRow } from "overlays.slint";
@@ -30,20 +30,11 @@ export component ConfirmBox inherits Overlay {
     // For a `yes` that takes something away.
     in property <bool> danger;
     callback agreed();
-    HorizontalLayout {
-        alignment: end;
-        spacing: 10px;
-        PillButton {
-            text: root.no;
-            clicked => { root.closed(); }
-        }
-        PillButton {
-            text: root.yes;
-            primary: true;
-            danger: root.danger;
-            clicked => { root.agreed(); }
-        }
-    }
+    secondary-text: root.no;
+    primary-text: root.yes;
+    primary-danger: root.danger;
+    secondary => { root.closed(); }
+    primary => { root.agreed(); }
 }
 
 // Edit profile (docs/friends.md): what friends see. The picture changes at
@@ -64,6 +55,14 @@ export component EditProfile inherits Overlay {
     // (64 + 16 + ~231 + 8 + ~87, plus the insets) on one line.
     card-width: 460px;
     spacing: 18px;
+    secondary-text: "Cancel";
+    secondary => { root.closed(); }
+    primary-text: root.busy ? "Saving…" : "Save";
+    primary => {
+        if !root.busy {
+            root.save-profile(root.name, root.username);
+        }
+    }
     HorizontalLayout {
         spacing: 16px;
         Face {
@@ -124,24 +123,6 @@ export component EditProfile inherits Overlay {
             overflow: elide;
         }
     }
-    HorizontalLayout {
-        height: 36px;
-        alignment: end;
-        spacing: 10px;
-        PillButton {
-            text: "Cancel";
-            clicked => { root.closed(); }
-        }
-        PillButton {
-            text: root.busy ? "Saving…" : "Save";
-            primary: true;
-            clicked => {
-                if !root.busy {
-                    root.save-profile(root.name, root.username);
-                }
-            }
-        }
-    }
 }
 
 // Asks for a name, or with `confirm` only whether to go on.
@@ -153,6 +134,16 @@ export component NamePrompt inherits Overlay {
     callback done(string);
     card-width: 380px;
     spacing: 20px;
+    secondary-text: "Cancel";
+    secondary => { root.closed(); }
+    primary-text: root.action-label;
+    primary-danger: root.confirm;
+    primary => {
+        if root.confirm || root.text != "" {
+            root.closed();
+            root.done(root.text);
+        }
+    }
     if !root.confirm: name := OverlayField {
         placeholder: root.hint;
         text <=> root.text;
@@ -164,24 +155,28 @@ export component NamePrompt inherits Overlay {
             }
         }
     }
-    HorizontalLayout {
-        height: 36px;
-        alignment: end;
-        spacing: 10px;
-        PillButton {
-            text: "Cancel";
-            clicked => { root.closed(); }
-        }
-        PillButton {
-            text: root.action-label;
-            primary: true;
-            danger: root.confirm;
-            clicked => {
-                if root.confirm || root.text != "" {
-                    root.closed();
-                    root.done(root.text);
-                }
-            }
+}
+
+// A saved mix, its switch sharing it.
+component SharedMixRow inherits HorizontalLayout {
+    in property <SharedMix> mix;
+    in property <bool> bones;
+    callback toggled(bool);
+    height: 56px;
+    spacing: 16px;
+    MixPair {
+        bones: root.bones;
+        from: root.mix.from;
+        from-artist: root.mix.from-artist;
+        to: root.mix.to;
+        to-artist: root.mix.to-artist;
+    }
+    VerticalLayout {
+        alignment: center;
+        Switch {
+            bones: root.bones;
+            on: root.mix.shared;
+            toggled(on) => { root.toggled(on); }
         }
     }
 }
@@ -198,12 +193,13 @@ export component ShareMixes inherits Overlay {
     about: "Shared mixes play for everyone who hasn't saved their own mix of the same songs.";
     card-width: 560px;
     spacing: 12px;
-    if root.loading: VerticalLayout {
-        spacing: 8px;
-        for i in 4: Bone {
-            height: 56px;
-            corner: 10px;
-        }
+    secondary-text: root.mixes.length > 0 ? "Share all" : "";
+    primary-text: "Done";
+    secondary => { root.all(); }
+    primary => { root.closed(); }
+    for i in (root.loading ? 4 : 0): SharedMixRow {
+        bones: true;
+        mix: { from: Blank.item(i).title, from-artist: "Some artist", to: Blank.item(i + 1).title, to-artist: "Another artist" };
     }
     if root.note != "": HorizontalLayout {
         Text {
@@ -213,36 +209,9 @@ export component ShareMixes inherits Overlay {
             wrap: word-wrap;
         }
     }
-    for mix[i] in root.mixes: HorizontalLayout {
-        height: 56px;
-        spacing: 16px;
-        MixPair {
-            from: mix.from;
-            from-artist: mix.from-artist;
-            to: mix.to;
-            to-artist: mix.to-artist;
-        }
-        VerticalLayout {
-            alignment: center;
-            Switch {
-                on: mix.shared;
-                toggled(on) => { root.toggle(i, on); }
-            }
-        }
-    }
-    HorizontalLayout {
-        height: 36px;
-        alignment: end;
-        spacing: 10px;
-        if root.mixes.length > 0: PillButton {
-            text: "Share all";
-            clicked => { root.all(); }
-        }
-        PillButton {
-            text: "Done";
-            primary: true;
-            clicked => { root.closed(); }
-        }
+    for mix[i] in root.mixes: SharedMixRow {
+        mix: mix;
+        toggled(on) => { root.toggle(i, on); }
     }
 }
 
@@ -263,6 +232,10 @@ export component ReportMix inherits Overlay {
     title: "Report last mix";
     card-width: 460px;
     spacing: 16px;
+    secondary-text: "Cancel";
+    secondary => { root.closed(); }
+    primary-text: root.busy ? "Sending…" : "Send";
+    primary => { if !root.busy { root.send(); } }
     Rectangle {
         height: 64px;
         border-radius: 10px;
@@ -323,20 +296,6 @@ export component ReportMix inherits Overlay {
         placeholder: "Anything else? (optional)";
         text <=> root.note;
         accepted(text) => { if !root.busy { root.send(); } }
-    }
-    HorizontalLayout {
-        height: 36px;
-        alignment: end;
-        spacing: 10px;
-        PillButton {
-            text: "Cancel";
-            clicked => { root.closed(); }
-        }
-        PillButton {
-            text: root.busy ? "Sending…" : "Send";
-            primary: true;
-            clicked => { if !root.busy { root.send(); } }
-        }
     }
 }
 
@@ -605,16 +564,13 @@ export component StartDj inherits Overlay {
             alignment: start;
             spacing: 16px;
             // Two rows of genres to come, where they will be.
-            if root.loading: VerticalLayout {
+            if root.loading: FlexboxLayout {
+                height: 72px;
                 spacing: 8px;
-                for row in 2: HorizontalLayout {
-                    alignment: start;
-                    spacing: 8px;
-                    for i in 4: Bone {
-                        width: 72px + mod((row * 4 + i) * 37, 60) * 1px;
-                        height: 32px;
-                        corner: 8px;
-                    }
+                cross-axis-line-alignment: start;
+                for name in ["Hip-hop", "Pop", "Electronic", "Rock", "R&B", "Drum & bass", "House", "Indie"]: Chip {
+                    bones: true;
+                    text: name;
                 }
             }
             if root.wait != "": VerticalLayout {
@@ -676,6 +632,14 @@ export component NewPlaylist inherits Overlay {
     spacing: 14px;
     property <bool> refused: root.collab && root.privacy == 2;
     property <bool> ready: root.name != "" && !self.refused;
+    secondary-text: "Cancel";
+    secondary => { root.closed(); }
+    primary-text: "Create";
+    primary-enabled: root.ready;
+    primary => {
+        root.closed();
+        root.create(root.name, root.privacy, root.collab);
+    }
     OverlayField {
         placeholder: "Title";
         text <=> root.name;
@@ -698,7 +662,7 @@ export component NewPlaylist inherits Overlay {
     }
     // Keeps its room either way, so nothing under it moves.
     Rectangle {
-        height: 24px;
+        height: 32px;
         if root.refused: Text {
             x: 0;
             width: parent.width;
@@ -714,26 +678,6 @@ export component NewPlaylist inherits Overlay {
             Switch {
                 on: root.collab;
                 toggled(on) => { root.collab = on; }
-            }
-        }
-    }
-    HorizontalLayout {
-        padding-top: 6px;
-        alignment: end;
-        spacing: 10px;
-        PillButton {
-            text: "Cancel";
-            clicked => { root.closed(); }
-        }
-        PillButton {
-            text: "Create";
-            primary: true;
-            opacity: root.ready ? 1 : 0.4;
-            clicked => {
-                if root.ready {
-                    root.closed();
-                    root.create(root.name, root.privacy, root.collab);
-                }
             }
         }
     }
@@ -758,6 +702,19 @@ export component EditPlaylist inherits Overlay {
     spacing: 14px;
     property <bool> refused: root.collaborative && root.privacy == 2;
     property <bool> ready: root.name != "" && !self.refused;
+    secondary-text: "Cancel";
+    secondary => { root.closed(); }
+    primary-text: "Save";
+    primary-enabled: root.ready;
+    primary => {
+        root.closed();
+        root.save(root.name, root.description, root.privacy, root.vote);
+    }
+    aside-text: "Delete";
+    aside-clicked => {
+        root.closed();
+        root.delete();
+    }
     OverlayField {
         placeholder: "Title";
         text <=> root.name;
@@ -816,91 +773,20 @@ export component EditPlaylist inherits Overlay {
             }
         }
     }
-    HorizontalLayout {
-        padding-top: 6px;
-        spacing: 10px;
-        PillButton {
-            text: "Delete";
-            danger: true;
-            clicked => {
-                root.closed();
-                root.delete();
-            }
-        }
-        Rectangle { horizontal-stretch: 1; }
-        PillButton {
-            text: "Cancel";
-            clicked => { root.closed(); }
-        }
-        PillButton {
-            text: "Save";
-            primary: true;
-            opacity: root.ready ? 1 : 0.4;
-            clicked => {
-                if root.ready {
-                    root.closed();
-                    root.save(root.name, root.description, root.privacy, root.vote);
-                }
-            }
-        }
-    }
 }
 
-// Who a playlist's song is from, as Spotify's card: its cover, the
-// song, and each person with what they did; Dismiss under it.
+// Who a playlist's song is from: the song as its title, and each person
+// with what they did.
 export component SongPeople inherits Overlay {
-    in property <image> picture;
-    in property <string> song;
-    in property <string> line;
     in property <[SongPerson]> people;
-    card-width: 380px;
-    VerticalLayout {
-        spacing: 4px;
-        Rectangle {
-            height: self.width;
-            border-radius: Theme.cover-corner(self.height);
-            clip: true;
-            background: #2a2a30;
-            Image {
-                width: 100%;
-                height: 100%;
-                source: root.picture;
-                image-fit: cover;
-            }
-            CoverLine { border-radius: parent.border-radius; }
-        }
-        Text {
-            text: root.song;
-            color: #ffffff;
-            font-size: 20px;
-            font-weight: 800;
-            horizontal-alignment: center;
-            wrap: word-wrap;
-            max-height: 56px;
-            overflow: elide;
-        }
-        Text {
-            text: root.line;
-            color: #ffffffa0;
-            font-size: 14px;
-            horizontal-alignment: center;
-            overflow: elide;
-        }
-        for person in root.people: ArtRow {
-            art-size: 52px;
-            art-x: 0px; // uneven: no box
-            height: 70px; // uneven: no box
+    covered: true;
+    primary-text: "Done";
+    primary => { root.closed(); }
+    for person in root.people: OverlayRow {
+        ArtRow {
             links: false;
             background: transparent;
-            item: { title: person.name, subtitle: person.note, art: person.face, has-art: true, round: true };
-        }
-        HorizontalLayout {
-            padding-top: 14px;
-            alignment: center;
-            TextButton {
-                text: "Dismiss";
-                clicked => { root.closed(); }
-            }
+            item: { title: person.name, subtitle: person.note, art: person.face, has-art: person.face.width > 0, round: true };
         }
     }
 }
@@ -922,45 +808,46 @@ export component Collaborate inherits Overlay {
     callback member-action(int, int);
     title: "Collaborate";
     card-width: 460px;
-    // The panel's size while it loads, so nothing jumps once it comes.
-    if root.loading: Rectangle {
-        height: 252px;
-        for bar[i] in [0.6, 0.45, 0.7, 0.4]: Rectangle {
-            x: 0;
-            y: 18px + i * 56px;
-            width: parent.width * bar;
-            height: 12px;
-            border-radius: 6px;
-            background: #ffffff14;
-        }
-    }
-    if !root.loading: CollabSwitchRow {
+    // The switches act at once, so this only closes the panel.
+    primary-text: "Done";
+    primary => { root.closed(); }
+    // Loading, it is as a playlist people collaborate on has it.
+    CollabSwitchRow {
         side: 0px;
+        bones: root.loading;
         title: "Collaborate";
-        line: root.private ? "Change privacy to allow collaboration." : root.collaborate-line;
+        line: root.loading ? "Anyone with the link can join" : root.private ? "Change privacy to allow collaboration." : root.collaborate-line;
         on: root.collaborate;
-        refused: root.private;
+        refused: root.private && !root.loading;
         toggled(on) => { root.switch(0, on); }
     }
-    if !root.loading && root.collaborate: CollabSwitchRow {
+    if root.loading || root.collaborate: CollabSwitchRow {
         side: 0px;
+        bones: root.loading;
         title: "Allow new collaborators";
-        line: root.allow-new-line;
+        line: root.loading ? "Anyone with the link" : root.allow-new-line;
         on: root.allow-new;
         toggled(on) => { root.switch(1, on); }
     }
-    if !root.loading && root.collaborate: HorizontalLayout {
+    if root.loading || root.collaborate: HorizontalLayout {
+        property <bool> ready: root.has-link && root.allow-new && !root.loading;
         padding-top: 12px;
         padding-bottom: 12px;
         alignment: start;
         PillButton {
             text: "Copy invite link";
-            opacity: root.has-link && root.allow-new ? 1 : 0.4;
+            opacity: parent.ready ? 1 : 0.4;
             clicked => {
-                if root.has-link && root.allow-new {
+                if parent.ready {
                     root.invite();
                 }
             }
+        }
+    }
+    for i in (root.loading ? 2 : 0): OverlayRow {
+        CollabMemberRow {
+            bones: true;
+            member: { name: i == 0 ? "Some name" : "Another name", role: "Can add" };
         }
     }
     if !root.loading: OverlayRow {
@@ -974,16 +861,6 @@ export component Collaborate inherits Overlay {
                     action(a) => { root.member-action(i, a); }
                 }
             }
-        }
-    }
-    // The switches act at once, so this only closes the panel.
-    HorizontalLayout {
-        padding-top: 6px;
-        alignment: end;
-        PillButton {
-            text: "Done";
-            primary: true;
-            clicked => { root.closed(); }
         }
     }
 }
@@ -1036,6 +913,14 @@ export component CollabInvite inherits Overlay {
     in property <string> join-label;
     callback join();
     spacing: 18px;
+    secondary-text: root.decline-label;
+    primary-text: root.busy ? "Joining…" : root.join-label;
+    secondary => { root.closed(); }
+    primary => {
+        if !root.busy {
+            root.join();
+        }
+    }
     if root.has-avatar: HorizontalLayout {
         alignment: start;
         Rectangle {
@@ -1050,23 +935,6 @@ export component CollabInvite inherits Overlay {
                 image-fit: cover;
             }
             CoverLine { border-radius: parent.border-radius; }
-        }
-    }
-    HorizontalLayout {
-        alignment: end;
-        spacing: 10px;
-        PillButton {
-            text: root.decline-label;
-            clicked => { root.closed(); }
-        }
-        PillButton {
-            text: root.busy ? "Joining…" : root.join-label;
-            primary: true;
-            clicked => {
-                if !root.busy {
-                    root.join();
-                }
-            }
         }
     }
 }
@@ -1277,78 +1145,68 @@ export component ChoiceBox inherits Overlay {
     title: Choice.title;
     about: Choice.about;
     card-width: 440px;
+    // As many choices as the window has room for before they scroll.
+    max-card-height: root.height;
+    secondary-text: "Cancel";
+    secondary => { root.closed(); }
     OverlayRow {
-        list-flick := Scroller {
-            // Every choice when they fit, else as many as leave room round
-            // the card, and it scrolls.
-            height: min(choices.preferred-height, root.height - (Choice.about == "" ? 240px : 340px));
-            content-height: choices.preferred-height;
-            choices := VerticalLayout {
-                for option[i] in Choice.options: Rectangle {
-                    border-radius: 8px;
-                    background: (row.has-hover && !Scroll.active) ? Theme.hover : transparent;
-                    animate background { duration: Fade.hover; }
-                    // A radio button: a ring, filled in the middle when picked.
+        VerticalLayout {
+            for option[i] in Choice.options: Rectangle {
+                border-radius: 8px;
+                background: (row.has-hover && !Scroll.active) ? Theme.hover : transparent;
+                animate background { duration: Fade.hover; }
+                // A radio button: a ring, filled in the middle when picked.
+                Rectangle {
+                    x: Edge.row;
+                    y: 12px;
+                    width: 20px;
+                    height: 20px;
+                    border-radius: 10px;
+                    border-width: 2px;
+                    border-color: i == Choice.selected ? Theme.accent : Theme.dim;
                     Rectangle {
-                        x: Edge.row;
-                        y: 12px;
-                        width: 20px;
+                        x: 5px;
+                        y: 5px;
+                        width: 10px;
+                        height: 10px;
+                        border-radius: 5px;
+                        background: Theme.accent;
+                        visible: i == Choice.selected;
+                    }
+                }
+                VerticalLayout {
+                    padding: 12px;
+                    padding-left: Edge.row + 20px + 16px;
+                    padding-right: Edge.row;
+                    Text {
                         height: 20px;
-                        border-radius: 10px;
-                        border-width: 2px;
-                        border-color: i == Choice.selected ? Theme.accent : Theme.dim;
-                        Rectangle {
-                            x: 5px;
-                            y: 5px;
-                            width: 10px;
-                            height: 10px;
-                            border-radius: 5px;
-                            background: Theme.accent;
-                            visible: i == Choice.selected;
-                        }
+                        text: option;
+                        color: Theme.text;
+                        font-size: 15px;
+                        font-weight: i == Choice.selected ? 600 : 400;
+                        vertical-alignment: center;
+                        overflow: elide;
                     }
-                    VerticalLayout {
-                        padding: 12px;
-                        padding-left: Edge.row + 20px + 16px;
-                        padding-right: Edge.row;
-                        Text {
-                            height: 20px;
-                            text: option;
-                            color: Theme.text;
-                            font-size: 15px;
-                            font-weight: i == Choice.selected ? 600 : 400;
-                            vertical-alignment: center;
-                            overflow: elide;
-                        }
-                        if i < Choice.option-abouts.length: Text {
-                            text: Choice.option-abouts[i];
-                            // Set outright: left to the layout, wrapped lines are under-counted.
-                            width: root.card-width - 2 * Edge.overlay - 36px;
-                            height: self.preferred-height;
-                            color: Theme.dim;
-                            font-size: 13px;
-                            wrap: word-wrap;
-                        }
+                    if i < Choice.option-abouts.length: Text {
+                        text: Choice.option-abouts[i];
+                        // Set outright: left to the layout, wrapped lines are under-counted.
+                        width: root.card-width - 2 * Edge.overlay - 36px;
+                        height: self.preferred-height;
+                        color: Theme.dim;
+                        font-size: 13px;
+                        wrap: word-wrap;
                     }
-                    row := TouchArea {
-                        mouse-cursor: Scroll.active ? default : pointer;
-                        clicked => {
-                            Choice.selected = i;
-                            Choice.picked = i;
-                            root.closed();
-                            Choice.picks += 1;
-                        }
+                }
+                row := TouchArea {
+                    mouse-cursor: Scroll.active ? default : pointer;
+                    clicked => {
+                        Choice.selected = i;
+                        Choice.picked = i;
+                        root.closed();
+                        Choice.picks += 1;
                     }
                 }
             }
-        }
-    }
-    HorizontalLayout {
-        padding-top: 6px;
-        alignment: end;
-        PillButton {
-            text: "Cancel";
-            clicked => { root.closed(); }
         }
     }
 }

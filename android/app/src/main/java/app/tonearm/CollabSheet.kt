@@ -22,7 +22,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.tonearm_android.CollabInvite
+import uniffi.tonearm_android.CollabMember
 import uniffi.tonearm_android.CollabPanel
+import uniffi.tonearm_android.CollabSwitch
 import uniffi.tonearm_android.Tonearm as Core
 
 /** A collaborative playlist's Collaborate sheet, while open. */
@@ -93,21 +95,21 @@ fun CollabSheet(
     }
     SheetFrame(bottom = 12.dp) {
         Title("Collaborate", size = 20.sp, weight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp))
-        val shown = panel
+        ArrivesAfter(panel == null)
+        val shown = panel ?: BLANK_PANEL
         // Keeps a steady height while it loads, so nothing jumps when it fills.
         SheetScroll(inside = Modifier.heightIn(min = 260.dp)) {
             when {
-                failed != null && shown == null -> FailedNote(failed!!, Modifier.height(200.dp), retry)
-                shown == null -> Loading(Modifier.fillMaxWidth().height(200.dp))
-                else -> {
-                    SwitchRow(shown.collaborate.title, shown.collaborate.line, shown.collaborate.on, enabled = !busy) { on ->
+                failed != null && panel == null -> FailedNote(failed!!, Modifier.height(200.dp), retry)
+                else -> Bones(panel == null) { Column {
+                    SwitchRow(shown.collaborate.title, shown.collaborate.line, shown.collaborate.on, enabled = !busy || panel == null) { on ->
                         if (!on && shown.turnOff != null) confirming = true
                         else change { core.collabSwitch(0u, on) }
                     }
                     // Only matters while people can collaborate.
                     SwitchRow(
                         shown.allowNew.title, shown.allowNew.line, shown.allowNew.on,
-                        enabled = !busy && shown.collaborate.on,
+                        enabled = (!busy || panel == null) && shown.collaborate.on,
                     ) { on -> change { core.collabSwitch(1u, on) } }
                     val link = shown.inviteLink
                     Row(
@@ -145,7 +147,7 @@ fun CollabSheet(
                             onAction = { action -> change { core.collabMemberAction(index.toUInt(), action.toUInt()) } },
                         )
                     }
-                }
+                } }
             }
         }
     }
@@ -163,6 +165,16 @@ fun CollabSheet(
     }
 }
 
+/** What the sheet is laid out by while it loads: two people collaborating. */
+private val BLANK_PANEL = CollabPanel(
+    playlistId = "",
+    collaborate = CollabSwitch("Collaborate", "Anyone with the link can join", true),
+    allowNew = CollabSwitch("Allow new collaborators", "Anyone with the link", true),
+    turnOff = null,
+    inviteLink = "",
+    members = listOf("Some name", "Another name").map { CollabMember(it, "Can add", "", null, emptyList()) },
+)
+
 /** Settings' own switch row; faded and still while it can't be changed. */
 @Composable
 private fun SwitchRow(title: String, line: String, on: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
@@ -176,7 +188,7 @@ private fun SwitchRow(title: String, line: String, on: Boolean, enabled: Boolean
 }
 
 @Composable
-private fun MemberRow(member: uniffi.tonearm_android.CollabMember, onOpen: () -> Unit, onAction: (Int) -> Unit) {
+private fun MemberRow(member: CollabMember, onOpen: () -> Unit, onAction: (Int) -> Unit) {
     var menu by remember(member) { mutableStateOf(false) }
     Row(
         Modifier.fillMaxWidth().clickable(enabled = member.channelId != null, onClick = onOpen)
@@ -217,30 +229,13 @@ private fun MemberRow(member: uniffi.tonearm_android.CollabMember, onOpen: () ->
  */
 @Composable
 fun InviteDialog(invite: CollabInvite, busy: Boolean, onDecline: () -> Unit, onJoin: () -> Unit) {
-    androidx.compose.ui.window.Dialog(onDismissRequest = onDecline) {
-        Column(
-            Modifier.fillMaxWidth().clip(Tonearm.panelShape).background(Tonearm.raised)
-                .border(1.dp, Tonearm.line, Tonearm.panelShape)
-                .padding(24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            invite.avatar?.let { Art(it, 64.dp, CircleShape) }
-            Spacer(Modifier.height(16.dp))
-            Text(
-                invite.headline, color = Tonearm.text, fontFamily = Tonearm.font, fontWeight = FontWeight.Bold,
-                fontSize = 20.sp, textAlign = TextAlign.Center,
-            )
-            Spacer(Modifier.height(8.dp))
-            Text(invite.message, color = Tonearm.dim, fontFamily = Tonearm.font, fontSize = 15.sp, textAlign = TextAlign.Center)
-            Spacer(Modifier.height(22.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
-                PillButton(invite.declineLabel, onClick = onDecline)
-                // Stays in place while joining, faded, so nothing moves.
-                PillButton(
-                    invite.joinLabel, primary = true,
-                    modifier = Modifier.alpha(if (busy || !invite.canJoin) 0.4f else 1f),
-                ) { if (!busy && invite.canJoin) onJoin() }
-            }
-        }
-    }
+    CardDialog(
+        onDecline, invite.headline, invite.message,
+        buttons = {
+            PillButton(invite.declineLabel, onClick = onDecline)
+            // Stays in place while joining, greyed, so nothing moves.
+            PillButton(invite.joinLabel, primary = true, enabled = !busy && invite.canJoin, onClick = onJoin)
+        },
+        content = invite.avatar?.let { avatar -> { Art(avatar, 56.dp, CircleShape) } },
+    )
 }

@@ -130,46 +130,35 @@ fun NewPlaylistDialog(
     var choosing by remember { mutableStateOf(false) }
     var collaborate by remember { mutableStateOf(collaborative) }
     val refused = collaborate && visibility.value == PlaylistPrivacy.PRIVATE
-    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
-        val focus = LocalFocusManager.current
-        Column(
-            Modifier.fillMaxWidth().clip(Tonearm.panelShape).background(Tonearm.raised)
-                .border(1.dp, Tonearm.line, Tonearm.panelShape)
-                .verticalScroll(rememberScrollState())
-                .padding(20.dp),
-        ) {
-            Title("New playlist", size = 20.sp, weight = FontWeight.Bold)
-            Spacer(Modifier.height(18.dp))
-            TitleField(name) { name = it }
-            PickerField("Visibility", visibility.title, wrong = refused) {
-                focus.clearFocus()
-                choosing = true
-            }
-            // Collaborate, or in its place while it refuses Private, why.
-            // Both take the same room, so the buttons don't move.
-            Box(Modifier.fillMaxWidth().height(56.dp), contentAlignment = Alignment.CenterStart) {
-                if (refused) {
-                    Text(
-                        uniffi.tonearm_android.privateRefused(), color = WRONG, fontFamily = Tonearm.font,
-                        fontSize = 12.sp, modifier = Modifier.padding(start = 2.dp),
-                    )
-                } else {
-                    Row(
-                        Modifier.fillMaxSize().clip(FIELD_SHAPE).clickable { collaborate = !collaborate }
-                            .padding(horizontal = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Title("Collaborate", size = 16.sp, weight = FontWeight.Normal, modifier = Modifier.weight(1f))
-                        ToggleSwitch(collaborate) { collaborate = it }
-                    }
-                }
-            }
-            Spacer(Modifier.height(10.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
-                PillButton("Cancel", onClick = onDismiss)
-                val ready = name.isNotBlank() && !refused
-                PillButton("Create", primary = true, modifier = Modifier.alpha(if (ready) 1f else 0.4f)) {
-                    if (ready) onCreate(name.trim(), visibility.value, collaborate)
+    val focus = LocalFocusManager.current
+    CardDialog(
+        onDismiss, "New playlist",
+        buttons = {
+            PillButton("Cancel", onClick = onDismiss)
+            PillButton("Create", primary = true, enabled = name.isNotBlank() && !refused) { onCreate(name.trim(), visibility.value, collaborate) }
+        },
+    ) {
+        TitleField(name) { name = it }
+        PickerField("Visibility", visibility.title, wrong = refused) {
+            focus.clearFocus()
+            choosing = true
+        }
+        // Collaborate, or in its place while it refuses Private, why.
+        // Both take the same room, so the buttons don't move.
+        Box(Modifier.fillMaxWidth().height(56.dp), contentAlignment = Alignment.CenterStart) {
+            if (refused) {
+                Text(
+                    uniffi.tonearm_android.privateRefused(), color = WRONG, fontFamily = Tonearm.font,
+                    fontSize = 12.sp, modifier = Modifier.padding(start = 2.dp),
+                )
+            } else {
+                Row(
+                    Modifier.fillMaxSize().clip(FIELD_SHAPE).clickable { collaborate = !collaborate }
+                        .padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Title("Collaborate", size = 16.sp, weight = FontWeight.Normal, modifier = Modifier.weight(1f))
+                    ToggleSwitch(collaborate) { collaborate = it }
                 }
             }
         }
@@ -266,10 +255,20 @@ internal fun TextBox(
 }
 
 /** "Set visibility", rising over the dialog. */
+@Composable
+internal fun VisibilitySheet(picked: Visibility, onDismiss: () -> Unit, onPick: (Visibility) -> Unit) =
+    PickOver("Set visibility", VISIBILITIES.map { PickLine(it.title, it.line, it.icon) }, VISIBILITIES.indexOf(picked), onDismiss) {
+        onPick(VISIBILITIES[it])
+    }
+
+internal class PickLine(val title: String, val line: String, val icon: String? = null)
+
+/** Choices with a line each, the one set checked, on a sheet that rises over
+ *  a dialog or another sheet. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun VisibilitySheet(picked: Visibility, onDismiss: () -> Unit, onPick: (Visibility) -> Unit) {
-    ModalBottomSheet(
+internal fun PickOver(title: String, choices: List<PickLine>, picked: Int, onDismiss: () -> Unit, onPick: (Int) -> Unit) {
+    ModalBottomSheet( // shared-overlay
         onDismissRequest = onDismiss,
         containerColor = Tonearm.raised,
         shape = Tonearm.sheetShape,
@@ -277,21 +276,21 @@ internal fun VisibilitySheet(picked: Visibility, onDismiss: () -> Unit, onPick: 
             GrabBar(Modifier.padding(top = 10.dp), Color(0x33FFFFFF))
         },
     ) {
-        Title("Set visibility", size = 20.sp, weight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp))
+        Title(title, size = 20.sp, weight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp))
         SheetLine()
         Column(Modifier.padding(vertical = 8.dp)) {
-            VISIBILITIES.forEach { choice ->
+            choices.forEachIndexed { i, choice ->
                 Row(
-                    Modifier.fillMaxWidth().clickable { onPick(choice) }.padding(horizontal = 20.dp, vertical = 12.dp),
+                    Modifier.fillMaxWidth().clickable { onPick(i) }.padding(horizontal = 20.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(choice.icon)
-                    Column(Modifier.weight(1f).padding(horizontal = 20.dp)) {
+                    if (choice.icon != null) Icon(choice.icon, modifier = Modifier.padding(end = 20.dp))
+                    Column(Modifier.weight(1f).padding(end = 20.dp)) {
                         Title(choice.title, size = 16.sp, weight = FontWeight.Medium)
                         Dim(choice.line, 13.sp)
                     }
                     // Keeps its room on the rows not picked.
-                    Box(Modifier.size(26.dp)) { if (choice === picked) Icon(Icons.check) }
+                    Box(Modifier.size(26.dp)) { if (i == picked) Icon(Icons.check) }
                 }
             }
         }

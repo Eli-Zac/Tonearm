@@ -18,7 +18,8 @@ PHONE_HELP = (
     "Use the phone's shared overlays instead: `Sheet` (SheetDrag.kt, hosted in App.kt, "
     "as the song menu, sleep timer, Devices and the stealth menu are) with `GrabBar` and the "
     "`ChoiceSheet` look for its content; `Choices.open = ChoiceRequest(...)` for a pick-one "
-    "list; `ConfirmDialog` (App.kt) for a question; `ChoicePicker` (SettingsScreen.kt) for a "
+    "list; `ConfirmDialog` (App.kt) for a question; `CardDialog` (App.kt) for any other dialog; "
+    "`PickOver` (NewSheet.kt) for a choice over a dialog; `ChoicePicker` (SettingsScreen.kt) for a "
     "setting's choices; rows from `SwitchSetting`, `SubpageRow`, `ItemRow`."
 )
 DESKTOP_HELP = (

@@ -416,10 +416,12 @@ export component PlaylistPickRow inherits ArtRow {
 // done, such as Remove.
 export component CollabMemberRow inherits ArtRow {
     in property <CollabMember> member;
+    in property <bool> bones;
     callback channel();
     callback action(int);
     small: true;
     item: {
+        bones: root.bones,
         title: root.member.name,
         subtitle: root.member.role,
         art: root.member.avatar,
@@ -428,9 +430,10 @@ export component CollabMemberRow inherits ArtRow {
     };
     links: false;
     end: root.member.actions.length > 0 ? 44px : Edge.row;
-    hovered: touch.has-hover && !Scroll.active;
+    hovered: touch.has-hover && !root.bones && !Scroll.active;
     touch := TouchArea {
-        mouse-cursor: Scroll.active ? default : pointer;
+        enabled: !root.bones;
+        mouse-cursor: Scroll.active || root.bones ? default : pointer;
         clicked => { root.channel(); }
     }
     if root.member.actions.length > 0: IconButton {
@@ -1533,6 +1536,7 @@ export component MixPair inherits HorizontalLayout {
     in property <string> to;
     in property <string> to-artist;
     in property <image> to-art;
+    in property <bool> bones;
     spacing: 10px;
     ArtRow {
         horizontal-stretch: 1;
@@ -1541,7 +1545,7 @@ export component MixPair inherits HorizontalLayout {
         art-x: 0px; // uneven: no box
         links: false;
         background: transparent;
-        item: { title: root.from, subtitle: root.from-artist, art: root.from-art, has-art: root.from-art.width > 0 };
+        item: { bones: root.bones, title: root.from, subtitle: root.from-artist, art: root.from-art, has-art: root.from-art.width > 0 };
     }
     Icon {
         width: 18px;
@@ -1549,6 +1553,7 @@ export component MixPair inherits HorizontalLayout {
         role: IconRole.small;
         tone: IconTone.idle;
         accessible-label: "into";
+        opacity: root.bones ? 0 : 1;
     }
     ArtRow {
         horizontal-stretch: 1;
@@ -1557,7 +1562,7 @@ export component MixPair inherits HorizontalLayout {
         art-x: 0px; // uneven: no box
         links: false;
         background: transparent;
-        item: { title: root.to, subtitle: root.to-artist, art: root.to-art, has-art: root.to-art.width > 0 };
+        item: { bones: root.bones, title: root.to, subtitle: root.to-artist, art: root.to-art, has-art: root.to-art.width > 0 };
     }
 }
 

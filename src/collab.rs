@@ -145,7 +145,7 @@ impl App {
             .collect();
         let model = Rc::new(VecModel::from(people));
         self.collab.borrow_mut().people = model.clone();
-        let cover = self.thumb(&item.thumb, 600, Target::People { generation, index: None });
+        let cover = self.thumb(&item.thumb, 56, Target::People { generation, index: None });
         self.ui.set_people_cover(cover.unwrap_or_default());
         self.ui.set_people_title(item.title.as_str().into());
         let artists = item.artists.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ");

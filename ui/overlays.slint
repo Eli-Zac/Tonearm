@@ -7,6 +7,7 @@ import { Field, LiveTag, LogoTile, PillButton, Presses, ScrollThumb, Switch } fr
 import { Scroller } from "dragging.slint";
 import { MenuRow, RaisedCard } from "menus.slint";
 import { ArtRow } from "rows.slint";
+import { Art } from "art.slint";
 import { BarGrip } from "frame.slint";
 
 // A choice in a menu with a line under it, as the New menu's: an icon
@@ -228,6 +229,9 @@ export component Overlay inherits Rectangle {
     in property <string> title;
     // A line or more under the title, saying what it is about.
     in property <string> about;
+    // A cover before the title and `about`, for one about a single song.
+    in property <bool> covered;
+    in property <image> cover;
     // A tag at the title's end. Empty for none.
     in property <string> tag;
     in property <bool> tag-busy;
@@ -334,11 +338,16 @@ export component Overlay inherits Rectangle {
     callback side-picked(int);
     // The footer's buttons, on the right under the content, which scrolls
     // above them: `secondary-text` (as Cancel) beside `primary-text` (as
-    // Done). Either left empty has no button.
+    // Done). Either left empty has no button. `aside-text` is one apart from
+    // them on the left, for taking away what the overlay is about.
     in property <string> primary-text;
+    in property <bool> primary-danger;
+    in property <bool> primary-enabled: true;
     in property <string> secondary-text;
+    in property <string> aside-text;
     callback primary();
     callback secondary();
+    callback aside-clicked();
     // A search box under the title, shown when it has a placeholder.
     in property <string> search-placeholder;
     in-out property <string> search;
@@ -443,12 +452,15 @@ export component Overlay inherits Rectangle {
             // (24 px clear of each): what doesn't fit scrolls under the
             // title (`body`), so no overlay can run off the screen.
             property <length> bottom-pad: root.menu ? Menu.pad : Edge.overlay;
-            property <length> head: root.title == "" && root.about == "" ? root.inset : about-text.y + about-text.height + 16px;
+            property <length> head: root.title == "" && root.about == "" ? root.inset : max(about-text.y + about-text.height, Edge.overlay + self.cover-size) + 16px;
+            property <length> cover-size: root.covered ? CoverRows.art : 0px;
+            property <length> title-x: Edge.overlay + (root.covered ? self.cover-size + 12px : 0px);
             property <length> search-room: root.search-placeholder == "" ? 0px : 48px;
             property <length> action-room: root.action-text == "" ? 0px : 61px;
             property <length> top: self.head + self.search-room + self.action-room;
+            // The buttons, and the gap over them with something there.
             property <bool> has-footer: root.primary-text != "" || root.secondary-text != "";
-            property <length> footer-height: self.has-footer ? 52px : 0px;
+            property <length> footer-height: !self.has-footer ? 0px : max(root.body-height, content.preferred-height) > 0px ? 52px : 36px;
             property <length> wants: min(self.top + (root.body-height > 0px ? root.body-height : content.preferred-height) + self.footer-height + self.bottom-pad, root.max-card-height, root.height - 48px);
             height: !root.anchored || root.side-of == OverlaySide.beside ? self.wants
                 : min(self.wants, root.side-of == OverlaySide.below ? root.room-below : root.room-above);
@@ -467,10 +479,19 @@ export component Overlay inherits Rectangle {
             // Placed one under another rather than in a layout, as a layout
             // under-counts the lines of wrapped text, and the card came out
             // short.
-            title-text := Text {
+            if root.covered: Art {
                 x: Edge.overlay;
                 y: Edge.overlay;
-                width: parent.width - Edge.overlay * 2;
+                width: card.cover-size;
+                height: card.cover-size;
+                source: root.cover;
+                has: root.cover.width > 0;
+            }
+            title-text := Text {
+                x: card.title-x;
+                // Beside a cover the two are centred on it, if they fit.
+                y: Edge.overlay + max(0px, (card.cover-size - self.height - (root.about == "" ? 0px : about-text.gap + about-text.height)) / 2);
+                width: parent.width - self.x - Edge.overlay;
                 height: root.title == "" ? 0px : self.preferred-height;
                 text: root.title;
                 color: Theme.text;
@@ -489,9 +510,10 @@ export component Overlay inherits Rectangle {
                 fill: Theme.text;
             }
             about-text := Text {
-                x: Edge.overlay;
-                y: title-text.y + title-text.height + (root.about == "" ? 0px : 8px);
-                width: parent.width - Edge.overlay * 2;
+                property <length> gap: root.covered ? 2px : 8px;
+                x: card.title-x;
+                y: title-text.y + title-text.height + (root.about == "" ? 0px : self.gap);
+                width: parent.width - self.x - Edge.overlay;
                 height: root.about == "" ? 0px : self.preferred-height;
                 text: root.about;
                 color: Theme.dim;
@@ -562,8 +584,17 @@ export component Overlay inherits Rectangle {
                 if root.primary-text != "": PillButton {
                     text: root.primary-text;
                     primary: true;
+                    danger: root.primary-danger;
+                    enabled: root.primary-enabled;
                     clicked => { root.primary(); }
                 }
+            }
+            if root.aside-text != "": PillButton {
+                x: Edge.overlay;
+                y: parent.height - parent.bottom-pad - 36px;
+                text: root.aside-text;
+                danger: true;
+                clicked => { root.aside-clicked(); }
             }
             // On its way out nothing in it can be clicked.
             if !root.open: TouchArea { }

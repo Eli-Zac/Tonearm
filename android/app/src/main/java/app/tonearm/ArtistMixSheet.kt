@@ -206,13 +206,7 @@ private fun Grid(artists: List<MixArtistChoice>?, failed: String?, onRetry: () -
             userScrollEnabled = artists != null,
         ) {
             if (artists == null) {
-                // Bones in the grid's own shape while the names are found.
-                items(12) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Bone(Modifier.fillMaxWidth().aspectRatio(1f).outlined(CircleShape), CircleShape)
-                        Bone(Modifier.padding(top = 12.dp).width(70.dp).height(14.dp))
-                    }
-                }
+                items(12) { Bones { ArtistCell(MixArtistChoice("", if (it % 2 == 0) "Some artist" else "Another", ""), false) {} } }
             } else {
                 items(artists, key = { it.code }) { artist ->
                     ArtistCell(artist, artist.code in picked) { onFlip(artist.code) }
@@ -249,7 +243,7 @@ private fun ArtistCell(artist: MixArtistChoice, on: Boolean, onClick: () -> Unit
             }
         }
         Text(
-            artist.name, modifier = Modifier.padding(top = 10.dp), color = Tonearm.text, fontFamily = Tonearm.font,
+            artist.name, modifier = Modifier.padding(top = 10.dp), bone = true, color = Tonearm.text, fontFamily = Tonearm.font,
             fontSize = 15.sp, textAlign = TextAlign.Center, maxLines = 2, lineHeight = 19.sp,
         )
     }

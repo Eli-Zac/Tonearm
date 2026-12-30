@@ -3,7 +3,7 @@
 import { IconColor, IconRole, IconSize, IconTone, Icons } from "icons.slint";
 import { NoteLine } from "data.slint";
 import { Arriving, Edge, Fade, Icon, Menu, Opener, Pointer, Scroll, Theme } from "look.slint";
-import { Bars, Bone, IconBeside, Spinner, Words } from "loading.slint";
+import { Bars, Bone, Coming, IconBeside, Spinner, Words } from "loading.slint";
 import { LinkText } from "words.slint";
 
 // A line of text that scrolls when it is too long to fit, instead of
@@ -840,7 +840,7 @@ export component ReleaseNotes inherits VerticalLayout {
 
 // A switch, as the Mix sheet's: the knob slides to the end and the track
 // takes the accent when on. The phone's ToggleSwitch.
-export component Switch inherits Rectangle {
+export component Switch inherits Coming {
     in property <bool> on;
     // Off, it is greyed and takes no clicks.
     in property <bool> enabled: true;
@@ -848,8 +848,10 @@ export component Switch inherits Rectangle {
     width: 42px;
     height: 24px;
     border-radius: 12px;
+    corner: 12px;
+    tall: 24px;
     opacity: root.enabled ? 1 : 0.38;
-    background: root.on ? Theme.accent : (root.enabled && touch.has-hover && !Scroll.active) ? #ffffff40 : #ffffff30;
+    background: root.shown < 0.01 ? transparent : root.on ? Theme.accent : (root.enabled && touch.has-hover && !Scroll.active) ? #ffffff40 : #ffffff30;
     animate background { duration: Fade.hover; }
     Rectangle {
         x: root.on ? parent.width - self.width - 3px : 3px;
@@ -858,9 +860,10 @@ export component Switch inherits Rectangle {
         height: 18px; // centred
         border-radius: 9px;
         background: #ffffff;
+        opacity: root.shown;
     }
     touch := TouchArea {
-        enabled: root.enabled;
+        enabled: root.enabled && !root.bones;
         mouse-cursor: root.enabled ? (Scroll.active ? default : pointer) : default;
         clicked => { root.toggled(!root.on); }
     }

@@ -11,6 +11,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
@@ -207,42 +208,21 @@ fun SaveToSheet(
             Title("New playlist", size = 15.sp, modifier = Modifier.padding(start = 14.dp))
         }
         SheetLine(Modifier.padding(top = 4.dp))
+        ArrivesAfter(targets == null)
         val list = targets
         Box(Modifier.fillMaxWidth().height(pickHeight())) {
             when {
                 list == null && failed != null -> FailedNote(failed!!, Modifier.fillMaxSize(), retry)
-                list == null -> Loading(Modifier.fillMaxSize())
+                // As many as the list has room for.
+                list == null -> Column(Modifier.clipToBounds()) {
+                    repeat(6) { i -> Bones { TargetRow(SaveTarget("", uniffi.tonearm_android.blankItem(i.toUInt()).title, "12 songs", "", false, false), false) {} } }
+                }
                 list.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Dim("No playlists to add to", 15.sp) }
                 else -> LazyColumn(Modifier.fillMaxSize()) {
                     val shown = list.filter { query.isBlank() || it.title.contains(query.trim(), ignoreCase = true) }
                     items(shown, key = { it.id }) { t ->
                         val ticked = isOn(t)
-                        Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 8.dp).clip(Tonearm.rowShape)
-                                .clickable { on[t.id] = !ticked }
-                                .heightIn(min = 56.dp).padding(horizontal = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Art(t.art.ifEmpty { null }, 44.dp)
-                            Column(Modifier.weight(1f).padding(start = 14.dp, end = 12.dp)) {
-                                Title(t.title, size = 15.sp)
-                                // Which service it is on, with its logo, as the desktop's.
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    androidx.compose.foundation.Image(
-                                        androidx.compose.ui.res.painterResource(if (t.spotify) R.drawable.logo_spotify else R.drawable.logo_youtubemusic),
-                                        null,
-                                        Modifier.size(12.dp),
-                                        colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(if (t.spotify) Color(0xFF1DB954) else Color(0xFFFF0000)),
-                                    )
-                                    Dim(
-                                        (if (t.spotify) "Spotify" else "YouTube Music") + if (t.line.isNotEmpty()) " • ${t.line}" else "",
-                                        13.sp,
-                                        modifier = Modifier.padding(start = 5.dp),
-                                    )
-                                }
-                            }
-                            SaveCircle(ticked, plus = false, tone = IconTone.Idle)
-                        }
+                        TargetRow(t, ticked) { on[t.id] = !ticked }
                     }
                 }
             }
@@ -255,5 +235,37 @@ fun SaveToSheet(
             PillButton("Cancel", onClick = onClose)
             PillButton("Done", primary = true, onClick = ::done)
         }
+    }
+}
+
+/** A playlist to add to: its cover, its name, the service it is on, and a
+ *  tick when the song is in it. */
+@Composable
+private fun TargetRow(t: SaveTarget, ticked: Boolean, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 8.dp).clip(Tonearm.rowShape)
+            .clickable(onClick = onClick)
+            .heightIn(min = 56.dp).padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Art(t.art.ifEmpty { null }, 44.dp)
+        Column(Modifier.weight(1f).padding(start = 14.dp, end = 12.dp)) {
+            Title(t.title, size = 15.sp)
+            // Which service it is on, with its logo, as the desktop's.
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                androidx.compose.foundation.Image(
+                    androidx.compose.ui.res.painterResource(if (t.spotify) R.drawable.logo_spotify else R.drawable.logo_youtubemusic),
+                    null,
+                    Modifier.size(12.dp).coming(corner = 6.dp),
+                    colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(if (t.spotify) Color(0xFF1DB954) else Color(0xFFFF0000)),
+                )
+                Dim(
+                    (if (t.spotify) "Spotify" else "YouTube Music") + if (t.line.isNotEmpty()) " • ${t.line}" else "",
+                    13.sp,
+                    modifier = Modifier.padding(start = 5.dp),
+                )
+            }
+        }
+        SaveCircle(ticked, plus = false, tone = IconTone.Idle)
     }
 }

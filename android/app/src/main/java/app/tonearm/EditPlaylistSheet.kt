@@ -144,8 +144,8 @@ fun EditPlaylistSheet(
         }
     }
     if (choosingVote) {
-        VotingSheet(choices, vote, onDismiss = { choosingVote = false }) {
-            vote = it
+        PickOver("Voting", choices.map { PickLine(it.name, it.line) }, choices.indexOfFirst { it.value == vote }, { choosingVote = false }) {
+            vote = choices[it].value
             choosingVote = false
         }
     }
@@ -159,47 +159,6 @@ fun EditPlaylistSheet(
         ) {
             deleting = false
             onDelete()
-        }
-    }
-}
-
-/** "Voting", rising over the sheet as Set visibility does: each choice
- *  with its line, the one set checked. */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun VotingSheet(
-    choices: List<uniffi.tonearm_android.VoteChoice>,
-    picked: UByte?,
-    onDismiss: () -> Unit,
-    onPick: (UByte) -> Unit,
-) {
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = Tonearm.raised,
-        shape = Tonearm.sheetShape,
-        dragHandle = {
-            GrabBar(Modifier.padding(top = 10.dp), Color(0x33FFFFFF))
-        },
-    ) {
-        Title("Voting", size = 20.sp, weight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp))
-        SheetLine()
-        Column(Modifier.padding(vertical = 8.dp)) {
-            choices.forEach { choice ->
-                Row(
-                    Modifier.fillMaxWidth().clickable { onPick(choice.value) }.padding(horizontal = 20.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f).padding(end = 20.dp)) {
-                        Title(choice.name, size = 16.sp, weight = FontWeight.Medium)
-                        Dim(choice.line, 13.sp)
-                    }
-                    Box(Modifier.size(26.dp)) {
-                        if (choice.value == picked) {
-                            Icon(Icons.check)
-                        }
-                    }
-                }
-            }
         }
     }
 }

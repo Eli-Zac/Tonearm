@@ -76,8 +76,8 @@ private fun Genres(core: Core, genres: List<DjGenre>?, picked: Set<String>, onPi
     ) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (genres == null) {
-                List(if (wait == null) 12 else 8) { i -> 62 + 18 * (i * 2 % 4) }
-                    .forEach { w -> Bone(Modifier.width(w.dp).height(34.dp), Tonearm.iconShape) }
+                listOf("Hip-hop", "Pop", "Electronic", "Rock", "R&B", "Drum & bass", "House", "Indie", "Metal", "Jazz", "Soul", "Ambient")
+                    .take(if (wait == null) 12 else 8).forEach { Bones { Chip(it) {} } }
             } else {
                 genres.forEach { g -> Chip(g.name, selected = g.tag in picked) { onPick(g.tag) } }
             }

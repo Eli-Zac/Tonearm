@@ -186,6 +186,7 @@ SettingsPageRow: A row on Settings' first page: a page's icon and name, nothing 
 SetupChoice: One way songs can flow on the setup screen: a small picture of two songs meeting, its name and what it does, and a tick when it is the one picked.
 SetupWave: A slider that stops only at each of `labels`, a dot marking each stop, and the label it is on at its right.
 ShareMixes: Share saved mixes: each mix saved so far, in or out of the correction library by its switch.
+SharedMixRow: A saved mix, its switch sharing it.
 SideHeading: A heading in the sidebar over a group of entries, such as Quick access.
 SideLit: What a row of the side menu wears while its page is the one open.
 SignInStrip: Library's sign in card (tile 4 Connect Spotify, 5 Sign in to YouTube Music): one short strip in the service's colour, its logo, the words and a button at the end, the big faint logo behind clipped to the strip.
@@ -198,7 +199,7 @@ SongDrop: Takes a dragged song in.
 SongGap: Over a list's row while a song is dragged: takes it in above or under the row, whichever is nearer, with a line there.
 SongGrid: Songs four to a column, up to three columns across, paging sideways.
 SongName: The name of a song that can be dragged: underlined while the mouse is on it.
-SongPeople: Who a playlist's song is from, as Spotify's card: its cover, the song, and each person with what they did; Dismiss under it.
+SongPeople: Who a playlist's song is from: the song as its title, and each person with what they did.
 SongPickRow: A song offered in an overlay, the size of a list page's.
 SongRow: A song in a list, with the transition under it in a mix.
 SongSource: Makes what is in it a song that can be dragged, from anywhere on it: a press that stays put still clicks what is under it.

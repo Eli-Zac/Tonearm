@@ -16,6 +16,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
@@ -95,7 +96,7 @@ fun ProfileScreen(
                     }
                     Spacer(Modifier.height(10.dp))
                     if (profile == null) {
-                        repeat(5) { ArtistRankSkeleton(it) }
+                        repeat(5) { Bones { ArtistRank(it + 1, TopArtist(if (it % 2 == 0) "Some artist" else "Another artist", null)) {} } }
                     } else {
                         profile.artists.forEachIndexed { i, artist -> ArtistRank(i + 1, artist) { openArtist(artist) } }
                     }
@@ -223,7 +224,7 @@ internal fun PeriodChips(period: Int, onPick: (Int) -> Unit) {
 /** What Last.fm counted: totals, then top artists, songs and albums over a
  *  period. The lists keep five rows' height while loading, so nothing moves. */
 @Composable
-internal fun LastfmSection(core: Core, user: String, mine: Boolean = true) {
+internal fun LastfmSection(core: Core, user: String, mine: Boolean = true, side: Dp = 16.dp) {
     var period by rememberSaveable { mutableStateOf(1) }
     var askedFor by remember { mutableStateOf<Pair<Int, String>?>(null) }
     val result by produceState<Result<LastfmStats>?>(null, period, user, Connection.online) {
@@ -234,7 +235,8 @@ internal fun LastfmSection(core: Core, user: String, mine: Boolean = true) {
         value = withContext(Dispatchers.IO) { runCatching { if (mine) core.lastfmStats(period.toUInt()) else core.lastfmStatsOf(user, period.toUInt()) } }
     }
     val stats = result?.getOrNull()
-    Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    ArrivesAfter(result == null)
+    Column(Modifier.padding(horizontal = side), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Title("On Last.fm", size = 22.sp, weight = FontWeight.ExtraBold)
         PeriodChips(period) { period = it }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -248,6 +250,8 @@ internal fun LastfmSection(core: Core, user: String, mine: Boolean = true) {
     }
 }
 
+private val BLANK_ROW = LastfmRow("Something played a lot", "Some artist", "123 plays", "")
+
 /** One top list: always five rows tall, bones while it loads. */
 @Composable
 private fun LastfmTop(title: String, rows: List<LastfmRow>?, result: Result<LastfmStats>?) {
@@ -256,12 +260,11 @@ private fun LastfmTop(title: String, rows: List<LastfmRow>?, result: Result<Last
         Spacer(Modifier.height(6.dp))
         Box(Modifier.height(240.dp)) {
             when {
-                result == null -> Column { repeat(5) { ArtistRankSkeleton(it) } }
                 // The failure is said once, above the lists.
-                result.isFailure -> Dim("–", 14.sp, modifier = Modifier.padding(top = 12.dp))
-                rows.isNullOrEmpty() -> Dim("Nothing played in this time", 14.sp, modifier = Modifier.padding(top = 12.dp))
-                else -> Column {
-                    rows.forEachIndexed { i, row ->
+                result?.isFailure == true -> Dim("–", 14.sp, modifier = Modifier.padding(top = 12.dp))
+                result != null && rows.isNullOrEmpty() -> Dim("Nothing played in this time", 14.sp, modifier = Modifier.padding(top = 12.dp))
+                else -> Bones(result == null) { Column {
+                    (rows ?: List(5) { BLANK_ROW }).forEachIndexed { i, row ->
                         Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
                             ListPlace(i + 1)
                             Column(Modifier.weight(1f)) {
@@ -271,7 +274,7 @@ private fun LastfmTop(title: String, rows: List<LastfmRow>?, result: Result<Last
                             Dim(row.plays, 13.sp, modifier = Modifier.padding(start = 10.dp))
                         }
                     }
-                }
+                } }
             }
         }
     }
@@ -334,15 +337,5 @@ private fun ArtistRank(rank: Int, artist: TopArtist, onClick: () -> Unit) {
             Icon(Icons.artist, role = IconRole.Mark, tone = IconTone.Idle)
         }
         Title(artist.name, size = 15.sp, modifier = Modifier.weight(1f).padding(start = 12.dp))
-    }
-}
-
-/** An artist's row before they are known: the same 48dp, a bone each. */
-@Composable
-private fun ArtistRankSkeleton(seed: Int) {
-    Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
-        Spacer(Modifier.width(32.dp))
-        Bone(Modifier.size(32.dp), CircleShape)
-        Bone(Modifier.padding(start = 12.dp).fillMaxWidth(0.55f - (seed * 7 % 4) * 0.07f).height(13.dp))
     }
 }

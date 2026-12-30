@@ -1525,7 +1525,7 @@ internal fun SettingRow(
             if (subtitleSkeleton) {
                 Box(Modifier.height(19.dp), contentAlignment = Alignment.CenterStart) { TextSkeleton(0.8f, 14.dp) }
             } else if (!subtitle.isNullOrEmpty()) {
-                Text(subtitle, color = Tonearm.dim, fontFamily = Tonearm.font, fontSize = 14.sp, lineHeight = 19.sp)
+                Text(subtitle, bone = true, color = Tonearm.dim, fontFamily = Tonearm.font, fontSize = 14.sp, lineHeight = 19.sp)
             }
         }
     }
@@ -1706,7 +1706,7 @@ internal fun ToggleSwitch(on: Boolean, onToggle: ((Boolean) -> Unit)?) {
     val knob by animateDpAsState(if (on) 21.dp else 3.dp, tween(150), label = "knob")
     val track by animateColorAsState(if (on) Tonearm.accent else Color(0x30FFFFFF), tween(150), label = "track")
     Box(
-        Modifier.size(42.dp, 24.dp).clip(Tonearm.barShape).background(track)
+        Modifier.size(42.dp, 24.dp).clip(Tonearm.barShape).coming().background(track)
             .then(if (onToggle == null) Modifier else Modifier.clickable { onToggle(!on) }),
         contentAlignment = Alignment.CenterStart,
     ) {
@@ -1936,52 +1936,30 @@ internal fun ChoicePicker(
     onDismiss: () -> Unit,
     onPick: (Int) -> Unit,
 ) {
-    Dialog(onDismissRequest = onDismiss) {
-        Column(
-            Modifier.fillMaxWidth().clip(Tonearm.panelShape).background(Tonearm.raised)
-                .border(1.dp, Tonearm.line, Tonearm.panelShape)
-                .padding(top = 20.dp, bottom = 8.dp),
-        ) {
-            Title(title, size = 20.sp, weight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 24.dp))
-            // All but the name and Cancel scrolls, so both stay in reach on a
-            // small screen, or one on its side.
-            Column(Modifier.weight(1f, fill = false).heightIn(max = 520.dp).verticalScroll(rememberScrollState())) {
-                if (!about.isNullOrEmpty()) {
+    CardDialog(
+        onDismiss, title, about.orEmpty(), side = 0.dp,
+        buttons = { PillButton("Cancel", onClick = onDismiss) },
+    ) {
+        options.forEachIndexed { i, name ->
+            val on = i == selected
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 52.dp).clickable { onPick(i) }.padding(horizontal = CARD_EDGE, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                // A radio button: a ring, filled in the middle when picked.
+                Box(
+                    Modifier.size(20.dp).border(2.dp, if (on) Tonearm.accent else Tonearm.dim, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (on) Box(Modifier.size(10.dp).clip(CircleShape).background(Tonearm.accent))
+                }
+                Column(Modifier.padding(start = 18.dp)) {
                     Text(
-                        about, color = Tonearm.dim, fontFamily = Tonearm.font, fontSize = 14.sp, lineHeight = 19.sp,
-                        modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 8.dp),
+                        name, color = Tonearm.text, fontFamily = Tonearm.font,
+                        fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal, fontSize = 16.sp,
                     )
+                    abouts.getOrNull(i)?.let { Dim(it, 13.sp, lines = 3) }
                 }
-                Spacer(Modifier.height(12.dp))
-                options.forEachIndexed { i, name ->
-                    val on = i == selected
-                    Row(
-                        Modifier.fillMaxWidth().heightIn(min = 52.dp).clickable { onPick(i) }.padding(horizontal = 24.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        // A radio button: a ring, filled in the middle when picked.
-                        Box(
-                            Modifier.size(20.dp).border(2.dp, if (on) Tonearm.accent else Tonearm.dim, CircleShape),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            if (on) Box(Modifier.size(10.dp).clip(CircleShape).background(Tonearm.accent))
-                        }
-                        Column(Modifier.padding(start = 18.dp)) {
-                            Text(
-                                name, color = Tonearm.text, fontFamily = Tonearm.font,
-                                fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal, fontSize = 16.sp,
-                            )
-                            abouts.getOrNull(i)?.let { Dim(it, 13.sp, lines = 3) }
-                        }
-                    }
-                }
-            }
-            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), horizontalArrangement = Arrangement.End) {
-                Text(
-                    "Cancel", color = Tonearm.accent, fontFamily = Tonearm.font, fontWeight = FontWeight.SemiBold, fontSize = 15.sp,
-                    modifier = Modifier.clip(Tonearm.iconShape).clickable(onClick = onDismiss)
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                )
             }
         }
     }

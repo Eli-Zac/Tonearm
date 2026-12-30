@@ -233,26 +233,33 @@ fun ItemMenu(request: MenuRequest, core: Core, host: MenuHost, onClose: () -> Un
  *  heart, which leaves the menu open. */
 @Composable
 private fun MenuHeader(item: Item, like: MenuLine?, core: Core, host: MenuHost) {
-    // The heart's icon, not the room around it, lines up with the edge.
+    val id = item.videoId
+    // On a playlist that votes: how many votes the song has.
+    val votes = Votes.of(item)?.votes?.let { if (it == 1L) "1 vote" else "$it votes" }
+    ItemHeader(item, votes, if (like != null && id != null) ({ LikeHeart(id, like, core, host) }) else null)
+}
+
+/** The item a sheet is about, over what the sheet has to say of it: its
+ *  cover, its name and who it is by, with a button at the end. */
+@Composable
+internal fun ItemHeader(item: Item, note: String? = null, button: (@Composable () -> Unit)? = null) {
+    // The button's icon, not the room around it, lines up with the edge.
     Row(
-        Modifier.padding(start = 20.dp, end = if (like == null) 20.dp else 9.dp, top = 14.dp, bottom = 14.dp),
+        Modifier.padding(start = 20.dp, end = if (button == null) 20.dp else 9.dp, top = 14.dp, bottom = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Art(item.thumb, 48.dp, if (item.round()) CircleShape else Tonearm.artShape(48.dp))
         Column(Modifier.weight(1f).padding(start = 14.dp)) {
             Title(item.title, size = 16.sp)
-            // On a playlist that votes: how many votes the song has.
-            val votes = Votes.of(item)?.votes?.let { if (it == 1L) "1 vote" else "$it votes" }
             val length = item.duration.takeIf { it.isNotEmpty() && item.artist.isNotEmpty() }
-            val after = listOfNotNull(length, votes).joinToString("") { " • $it" }
+            val after = listOfNotNull(length, note).joinToString("") { " • $it" }
             Row {
                 // A long name is cut, never what is after it.
                 Dim(item.artist.ifEmpty { item.subtitle }, 14.sp, modifier = Modifier.weight(1f, fill = false))
                 if (after.isNotEmpty()) Dim(after, 14.sp)
             }
         }
-        val id = item.videoId
-        if (like != null && id != null) LikeHeart(id, like, core, host)
+        button?.invoke()
     }
 }
 
@@ -531,7 +538,8 @@ private fun PinPlaces(item: Item, core: Core, host: MenuHost, onClose: () -> Uni
             }
         }
     }
-    val (here, folders) = read ?: return Loading(Modifier.fillMaxWidth().height(160.dp))
+    ArrivesAfter(read == null)
+    val (here, folders) = read ?: (null to listOf("A folder", "Another one"))
     val name = naming
     if (name != null) {
         Column(Modifier.padding(horizontal = 20.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -544,13 +552,13 @@ private fun PinPlaces(item: Item, core: Core, host: MenuHost, onClose: () -> Uni
         }
         return
     }
-    Column {
+    Bones(read == null) { Column {
         MenuEntry(if (here == "") Icons.checkCircle else Icons.pin, "Quick access (no folder)") { done { core.pinTo(item, null) } }
         folders.forEach { folder ->
             MenuEntry(if (here == folder) Icons.checkCircle else Icons.library, folder) { done { core.pinTo(item, folder) } }
         }
         MenuEntry(Icons.edit, "New folder…") { naming = "" }
-    }
+    } }
 }
 
 /** A menu's row, the song menu's, the sidebar's and [ChoiceSheet]'s: an

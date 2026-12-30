@@ -514,7 +514,7 @@ fun MixSheet(
             Spacer(Modifier.height(6.dp))
             if (data == null) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    repeat(4) { Bone(Modifier.width(68.dp).height(36.dp), Tonearm.iconShape) }
+                    listOf("Auto mix", "Fade", "Rise", "Blend").forEach { Bones { PillButton(it) {} } }
                 }
             } else {
                 Row(
@@ -533,7 +533,14 @@ fun MixSheet(
             }
             Spacer(Modifier.height(12.dp))
             if (data == null) {
-                repeat(9) { Bone(Modifier.fillMaxWidth().height(52.dp), Tonearm.panelShape); Spacer(Modifier.height(8.dp)) }
+                repeat(7) {
+                    Bones { ChoiceRow(MixEditorChoice(if (it % 2 == 0) "Volume" else "Highs and lows", listOf("Automatic"), 0u, 0u)) {} }
+                    Spacer(Modifier.height(8.dp))
+                }
+                for (title in listOf("Beatmatching", "Key lock")) {
+                    Bones { ToggleRow(title, false, false) {} }
+                    Spacer(Modifier.height(8.dp))
+                }
                 Spacer(Modifier.height(6.dp))
             } else {
                 data!!.choices.forEachIndexed { index, choice ->

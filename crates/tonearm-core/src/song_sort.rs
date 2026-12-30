@@ -7,11 +7,20 @@ use crate::innertube::model::Item;
 /// which `order` can't, as it takes the songs themselves, not a key each.
 pub const MIX: i32 = 7;
 
+/// By who added each song, only offered where they are shown.
+pub const ADDED_BY: i32 = 8;
+
 /// The sorts, in their menu's order: the column number both apps keep and
 /// its name. 0 is the list's own order, named by `own_order_name`; the order
 /// that mixes best comes right after it.
-pub const SORTS: [(i32, &str); 6] =
-    [(0, ""), (MIX, "DJ order"), (1, "Title"), (6, "Artist"), (2, "Album"), (5, "Duration")];
+const SORTS: [(i32, &str); 7] =
+    [(0, ""), (MIX, "DJ order"), (1, "Title"), (6, "Artist"), (2, "Album"), (5, "Duration"), (ADDED_BY, "Added by")];
+
+/// The sorts a list offers. `adders`: it shows who added each song.
+pub fn sorts(adders: bool) -> &'static [(i32, &'static str)] {
+    // The one by who added them is last, so the rest keep their places.
+    &SORTS[..SORTS.len() - usize::from(!adders)]
+}
 
 /// The places of a list's `songs` in the order that mixes best: each song
 /// the one that best follows the one before, by tempo, key and sound, or
@@ -40,13 +49,21 @@ pub fn name(column: i32, album: bool) -> &'static str {
 
 /// What a song sorts by in a column: its words in lowercase, or its length
 /// ("3:08", "1:02:10") as seconds padded to sort as numbers. Empty when it
-/// has none.
-pub fn key(column: i32, title: &str, artist: &str, album: &str, duration: &str) -> String {
+/// has none. `adders`: who added it (`Item::adders`).
+pub fn key<'a>(
+    column: i32,
+    title: &str,
+    artist: &str,
+    album: &str,
+    duration: &str,
+    adders: impl Iterator<Item = &'a str>,
+) -> String {
     match column {
         1 => title.to_lowercase(),
         6 => artist.to_lowercase(),
         2 => album.to_lowercase(),
         5 => crate::words::clock_parse(duration).map(|n| format!("{n:010}")).unwrap_or_default(),
+        ADDED_BY => adders.collect::<Vec<_>>().join(", ").to_lowercase(),
         _ => String::new(),
     }
 }
@@ -71,7 +88,7 @@ mod tests {
     use super::*;
 
     fn keys(column: i32, songs: &[(&str, &str, &str, &str)]) -> Vec<String> {
-        songs.iter().map(|(t, a, al, d)| key(column, t, a, al, d)).collect()
+        songs.iter().map(|(t, a, al, d)| key(column, t, a, al, d, std::iter::empty())).collect()
     }
 
     #[test]
@@ -86,6 +103,16 @@ mod tests {
         let songs = [("a", "", "", ""), ("b", "", "Zed", ""), ("c", "", "alpha", "")];
         assert_eq!(order(&keys(2, &songs), 2, false), vec![2, 1, 0]);
         assert_eq!(order(&keys(2, &songs), 2, true), vec![1, 2, 0]);
+    }
+
+    #[test]
+    fn songs_sort_by_who_added_them() {
+        let by = |people: &'static [&str]| key(ADDED_BY, "", "", "", "", people.iter().copied());
+        let keys = [by(&["Sam"]), by(&[]), by(&["alex"]), by(&["Sam"]), by(&["Alex", "Sam"])];
+        assert_eq!(order(&keys, ADDED_BY, false), vec![2, 4, 0, 3, 1]);
+        assert_eq!(order(&keys, ADDED_BY, true), vec![0, 3, 4, 2, 1]);
+        assert!(sorts(true).iter().any(|(column, _)| *column == ADDED_BY));
+        assert_eq!(sorts(false), &sorts(true)[..6]);
     }
 
     #[test]

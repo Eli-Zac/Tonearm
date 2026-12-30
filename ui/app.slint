@@ -11516,9 +11516,9 @@ export component AppWindow inherits Window {
     }
 
     if root.people-open: SongPeople {
-        picture: root.people-cover;
-        song: root.people-title;
-        line: root.people-line;
+        cover: root.people-cover;
+        title: root.people-title;
+        about: root.people-line;
         people: root.people-list;
         closed => { root.people-open = false; }
     }

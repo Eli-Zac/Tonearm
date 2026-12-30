@@ -5,6 +5,7 @@ import { DeviceIcons, EqualiserBand, FriendUser, WaitingPlay } from "data.slint"
 import { Edge, Fade, Icon, Scroll, Theme } from "look.slint";
 import { HeadingText, LogoTile, PillButton, Section, StepSlider, Switch } from "controls.slint";
 import { CoverLine } from "art.slint";
+import { Words } from "loading.slint";
 import { Choice } from "menus.slint";
 import { ArtRow } from "rows.slint";
 
@@ -642,6 +643,7 @@ export component CollabSwitchRow inherits HorizontalLayout {
     in property <string> line;
     in property <bool> on;
     in property <bool> refused;
+    in property <bool> bones;
     in property <length> side: Edge.box;
     callback toggled(bool);
     padding-top: 12px;
@@ -653,15 +655,16 @@ export component CollabSwitchRow inherits HorizontalLayout {
         alignment: center;
         spacing: 2px;
         horizontal-stretch: 1;
-        Text {
+        Words {
+            bones: root.bones;
             text: root.title;
-            color: Theme.text;
             font-size: 15px;
             font-weight: 600;
         }
-        if root.line != "": Text {
+        if root.line != "": Words {
+            bones: root.bones;
             text: root.line;
-            color: root.refused ? #ff8095 : Theme.dim;
+            tone: root.refused ? #ff8095 : Theme.dim;
             font-size: 13px;
             wrap: word-wrap;
         }
@@ -669,6 +672,7 @@ export component CollabSwitchRow inherits HorizontalLayout {
     VerticalLayout {
         alignment: center;
         Switch {
+            bones: root.bones;
             on: root.on;
             enabled: !root.refused;
             toggled(on) => { root.toggled(on); }

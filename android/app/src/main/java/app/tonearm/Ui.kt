@@ -551,14 +551,12 @@ private fun PlaylistSongRow(
         },
     ) {
         if (adders && item.addedBy.isNotEmpty()) {
-            // The faces open who they are, as Spotify's card.
-            var showPeople by remember { mutableStateOf(false) }
+            // The faces open who they are.
             AvatarStack(
                 item.addedBy, size = 24.dp,
                 modifier = Modifier.padding(start = 6.dp).clip(Tonearm.barShape)
-                    .clickable { showPeople = true }.padding(4.dp),
+                    .clickable { SongPeople.open = item }.padding(4.dp),
             )
-            if (showPeople) SongPeople(item) { showPeople = false }
         }
         Box(
             Modifier.size(44.dp).clip(Tonearm.iconShape).clickable(onClick = onMenu),
@@ -626,58 +624,26 @@ private fun EpisodeButton(onClick: () -> Unit, icon: @Composable () -> Unit) {
     Box(Modifier.size(44.dp).clip(Tonearm.iconShape).clickable(onClick = onClick), contentAlignment = Alignment.Center) { icon() }
 }
 
-/** Who a playlist's song is from, as Spotify's card over a dimmed page:
- *  the cover, the song, then each person's face and name with what they
- *  did (listened, for a Blend; added it, otherwise), and Dismiss under it. */
+/** The song of a playlist whose people are shown, from its faces. */
+object SongPeople {
+    var open by mutableStateOf<Item?>(null)
+}
+
+/** Who a playlist's song is from: the song, as its menu has it, then each
+ *  person with what they did (listened, for a Blend; added it, otherwise). */
 @Composable
-private fun SongPeople(item: Item, onDismiss: () -> Unit) {
-    androidx.compose.ui.window.Dialog(
-        onDismissRequest = onDismiss,
-        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
-    ) {
-        Column(
-            Modifier.fillMaxWidth().padding(horizontal = 36.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Column(
-                Modifier.fillMaxWidth().widthIn(max = 420.dp).clip(Tonearm.panelShape)
-                    .background(Tonearm.raised).padding(20.dp),
-            ) {
-                val cover = remember(item.thumb) { uniffi.tonearm_android.artAt(item.thumb, 600u) }
-                androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
-                    Art(cover, maxWidth, Tonearm.artShape(maxWidth))
-                }
-                Text(
-                    item.title, color = Tonearm.text, fontSize = 18.sp, fontWeight = FontWeight.Bold,
-                    textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
-                )
-                Text(
-                    item.line(), color = Tonearm.dim, fontSize = 14.sp,
-                    textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 8.dp),
-                )
-                item.addedBy.forEachIndexed { index, face ->
-                    // Spotify says why for each ("Listened to this artist");
-                    // a collaborative playlist's people added it.
-                    val did = item.addedByNotes.getOrNull(index)?.ifEmpty { null } ?: "Added this song"
-                    Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Art(face, 52.dp, CircleShape)
-                        Column(Modifier.weight(1f).padding(start = 14.dp)) {
-                            val name = item.addedByNames.getOrNull(index).orEmpty()
-                            if (name.isNotEmpty()) {
-                                Text(name, color = Tonearm.text, fontSize = 16.sp, fontWeight = FontWeight.Bold,
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            Text(did, color = Tonearm.dim, fontSize = 13.sp, maxLines = 1)
-                        }
-                    }
-                }
-            }
-            Text(
-                "Dismiss", color = Tonearm.text, fontSize = 16.sp, fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(top = 20.dp).clip(Tonearm.iconShape)
-                    .clickable(onClick = onDismiss).padding(horizontal = 20.dp, vertical = 10.dp),
+fun SongPeopleSheet(item: Item) = SheetFrame(bottom = 12.dp) {
+    ItemHeader(item)
+    SheetLine()
+    SheetScroll(inside = Modifier.padding(top = 6.dp)) {
+        item.addedBy.forEachIndexed { index, face ->
+            ArtRow(
+                item.addedByNames.getOrNull(index).orEmpty(),
+                // Spotify says why for each ("Listened to this artist");
+                // a collaborative playlist's people added it.
+                item.addedByNotes.getOrNull(index)?.ifEmpty { null } ?: "Added this song",
+                art = { Art(face, 48.dp, CircleShape) },
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 7.dp),
             )
         }
     }
@@ -3365,7 +3331,8 @@ private fun PageViewBody(
             // screen of its own (`FindScreen`).
             val findable = header != null && !header.banner
             var sortPick by remember(key) { mutableIntStateOf(0) }
-            val sortNames = remember(header?.label) { uniffi.tonearm_android.songSorts(header?.label in ALBUM_LABELS) }
+            val adders = remember(shown) { uniffi.tonearm_android.showsAdders(shown) }
+            val sortNames = remember(header?.label, adders) { uniffi.tonearm_android.songSorts(header?.label in ALBUM_LABELS, adders) }
             // The track list: the page's first list of songs.
             val tracks = shown.shelves.indexOfFirst { it.layout == ShelfLayout.LIST }
             // The track list in the sort picked, by the shared core's rules,
@@ -3481,7 +3448,6 @@ private fun PageViewBody(
             var mixRefresh by remember(key) { mutableIntStateOf(0) }
             var mixRows by remember(key) { mutableStateOf<Map<Pair<String, String?>, MixRow>>(emptyMap()) }
             val songs = remember(shown) { shown.songs() }
-            val adders = remember(shown) { uniffi.tonearm_android.showsAdders(shown) }
             val songIds = remember(songs) { songs.mapNotNull { it.videoId } }
             // In the order shown, which is the order they play and mix in.
             val mixSongs = remember(listed) { listed.songs().filter { it.videoId != null } }
@@ -3700,6 +3666,7 @@ private fun PageViewBody(
                                     "Artist" -> Icons.artist
                                     "Album" -> Icons.album
                                     "Duration" -> Icons.clock
+                                    "Added by" -> Icons.users
                                     else -> Icons.listNumbers
                                 }
                             }

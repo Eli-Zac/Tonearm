@@ -427,26 +427,16 @@ private fun FriendRow(friend: FriendLine, hosting: Boolean, scope: CoroutineScop
  *  than the screen. */
 @Composable
 private fun FriendLastfmDialog(core: Core, friend: FriendLine, onDismiss: () -> Unit) {
-    androidx.compose.ui.window.Dialog(
-        onDismissRequest = onDismiss,
-        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
-    ) {
-        Column(
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 24.dp)
-                .clip(Tonearm.panelShape).background(Tonearm.raised)
-                .border(1.dp, Tonearm.line, Tonearm.panelShape)
-                .verticalScroll(rememberScrollState()).padding(vertical = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp),
-        ) {
-            Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Face(friend.person, 48.dp)
-                Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                    Title(friend.person.name, size = 18.sp, weight = FontWeight.Bold)
-                    Dim("@${friend.person.username} • ${friend.lastfm} on Last.fm", 13.sp)
-                }
+    CardDialog(onDismiss, wide = true) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Face(friend.person, 48.dp)
+            Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                Title(friend.person.name, size = 20.sp, weight = FontWeight.Bold)
+                Dim("@${friend.person.username} • ${friend.lastfm} on Last.fm", 13.sp)
             }
-            LastfmSection(core, friend.lastfm, mine = false)
         }
+        Spacer(Modifier.height(18.dp))
+        LastfmSection(core, friend.lastfm, mine = false, side = 0.dp)
     }
 }
 
@@ -643,13 +633,22 @@ private fun EditProfileDialog(core: Core, person: FriendPerson, note: String, on
     var username by remember { mutableStateOf(person.username) }
     var error by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
-    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
-        Column(
-            Modifier.fillMaxWidth().clip(Tonearm.panelShape).background(Tonearm.raised)
-                .border(1.dp, Tonearm.line, Tonearm.panelShape).verticalScroll(rememberScrollState()).padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            Title("Edit profile", size = 18.sp, weight = FontWeight.Bold)
+    CardDialog(
+        onDismiss, "Edit profile",
+        buttons = {
+            PillButton("Cancel", onClick = onDismiss)
+            PillButton(if (busy) "Saving…" else "Save", primary = true) {
+                if (busy) return@PillButton
+                busy = true
+                scope.launch {
+                    val result = withContext(Dispatchers.IO) { runCatching { core.friendsSaveProfile(name, username) } }
+                    busy = false
+                    result.onSuccess { onDismiss() }.onFailure { error = it.message ?: "Couldn't save" }
+                }
+            }
+        },
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Face(person, 64.dp)
                 Column(Modifier.padding(start = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -679,18 +678,6 @@ private fun EditProfileDialog(core: Core, person: FriendPerson, note: String, on
                     color = if (error.isNotEmpty()) Color(0xFFFF8095) else Tonearm.dim,
                     fontFamily = Tonearm.font, fontSize = 13.sp, minLines = 2, maxLines = 4,
                 )
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
-                PillButton("Cancel", onClick = onDismiss)
-                PillButton(if (busy) "Saving…" else "Save", primary = true) {
-                    if (busy) return@PillButton
-                    busy = true
-                    scope.launch {
-                        val result = withContext(Dispatchers.IO) { runCatching { core.friendsSaveProfile(name, username) } }
-                        busy = false
-                        result.onSuccess { onDismiss() }.onFailure { error = it.message ?: "Couldn't save" }
-                    }
-                }
             }
         }
     }

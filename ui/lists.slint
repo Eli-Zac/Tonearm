@@ -104,7 +104,8 @@ export component TrackColumns inherits Rectangle {
     // on its way between them.
     property <length> artist-end: root.key-x + ListColumns.key - ListColumns.tempo-room(root.columns.tempo);
     // The column the list is sorted by: 0 #, 1 title, 2 album, 5 length,
-    // 6 artist (the title column's second click pair, or its own column).
+    // 6 artist (the title column's second click pair, or its own column),
+    // 8 who added it.
     in property <int> sort-column;
     in property <bool> sort-descending;
     callback sort(int);
@@ -208,7 +209,9 @@ export component TrackColumns inherits Rectangle {
             width: ListColumns.added-by;
             height: parent.height;
             text: "Added by";
-            sorts: false;
+            sorts: !root.editing;
+            order: root.order(8);
+            clicked => { root.sort(8); }
         }
         // The length, as Spotify marks it: a clock over the column.
         ColumnTitle {

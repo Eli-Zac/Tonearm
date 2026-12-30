@@ -4224,9 +4224,10 @@ impl App {
         } else {
             let keys: Vec<String> = list
                 .iter()
-                .map(|(_, data)| {
+                .map(|(id, data)| {
                     let item = &data.item;
-                    tonearm_core::song_sort::key(column, &item.title, &item.subtitle, &item.album, &item.duration)
+                    let adders = page.items[*id].adders();
+                    tonearm_core::song_sort::key(column, &item.title, &item.subtitle, &item.album, &item.duration, adders)
                 })
                 .collect();
             tonearm_core::song_sort::order(&keys, column, descending)

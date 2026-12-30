@@ -1240,6 +1240,9 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
                 }
             }
         }
+        var peopleShown by remember { mutableStateOf<Item?>(null) }
+        SongPeople.open?.let { peopleShown = it }
+        Sheet(SongPeople.open != null, { SongPeople.open = null }) { peopleShown?.let { SongPeopleSheet(it) } }
         Sheet(LiveDj.open, { LiveDj.open = false }) {
             LiveDjSheet(
                 core,
@@ -1436,7 +1439,7 @@ fun SignInDialog(onDismiss: () -> Unit, onSignIn: () -> Unit) {
     )
 }
 
-/** A question with two answers, styled as the settings' choice dialogs. */
+/** A question with two answers. */
 @Composable
 fun ConfirmDialog(
     title: String,
@@ -1446,24 +1449,65 @@ fun ConfirmDialog(
     danger: Boolean = false,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
+) = CardDialog(
+    onDismiss, title, about = text,
+    buttons = {
+        PillButton(cancel, onClick = onDismiss)
+        PillButton(confirm, primary = true, danger = danger, onClick = onConfirm)
+    },
+)
+
+/** What every dialog is drawn on: a card over the dimmed page with its
+ *  [title], what it is [about], [content], which scrolls when the screen is
+ *  too short for it, and its [buttons] at the right under that. */
+@Composable
+fun CardDialog(
+    onDismiss: () -> Unit,
+    title: String = "",
+    about: String = "",
+    /** Nearly as wide as the screen, for one with much to show. */
+    wide: Boolean = false,
+    /** Room at the content's sides: 0 for rows that reach the card's own. */
+    side: Dp = CARD_EDGE,
+    centred: Boolean = false,
+    buttons: (@Composable RowScope.() -> Unit)? = null,
+    content: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
-    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
+    // shared-overlay
+    androidx.compose.ui.window.Dialog(onDismiss, androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = !wide)) {
         Column(
-            Modifier.fillMaxWidth().clip(Tonearm.panelShape).background(Tonearm.raised)
+            Modifier.then(if (wide) Modifier.padding(horizontal = 12.dp, vertical = 24.dp) else Modifier)
+                .fillMaxWidth().clip(Tonearm.panelShape).background(Tonearm.raised)
                 .border(1.dp, Tonearm.line, Tonearm.panelShape)
-                .padding(20.dp),
+                .padding(vertical = CARD_EDGE),
         ) {
-            Title(title, size = 18.sp, weight = FontWeight.Bold)
-            Spacer(Modifier.height(8.dp))
-            Text(text, color = Tonearm.dim, fontFamily = Tonearm.font, fontSize = 15.sp)
-            Spacer(Modifier.height(20.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
-                PillButton(cancel, onClick = onDismiss)
-                PillButton(confirm, primary = true, danger = danger, onClick = onConfirm)
+            if (title.isNotEmpty()) Title(title, size = 20.sp, weight = FontWeight.Bold, lines = 3, modifier = Modifier.padding(horizontal = CARD_EDGE))
+            if (about.isNotEmpty()) {
+                Dim(about, 15.sp, lines = 12, modifier = Modifier.padding(start = CARD_EDGE, end = CARD_EDGE, top = 8.dp))
+            }
+            if (content != null) {
+                if (title.isNotEmpty()) Spacer(Modifier.height(16.dp))
+                FadingScroll(Modifier.weight(1f, fill = false).fillMaxWidth()) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(horizontal = side),
+                        horizontalAlignment = if (centred) Alignment.CenterHorizontally else Alignment.Start,
+                        content = content,
+                    )
+                }
+            }
+            if (buttons != null) {
+                Row(
+                    Modifier.fillMaxWidth().padding(start = CARD_EDGE, end = CARD_EDGE, top = 20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    content = buttons,
+                )
             }
         }
     }
 }
+
+/** Where a [CardDialog]'s words start. */
+val CARD_EDGE = 20.dp
 
 /**
  * Behind the status bar, on every page that scrolls under it, as YouTube

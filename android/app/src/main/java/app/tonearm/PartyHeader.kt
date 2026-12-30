@@ -656,58 +656,51 @@ fun PartyJoinSheet(look: PartyLook, busy: Boolean, onJoin: (here: Boolean, onErr
     var here by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     val host = look.host.ifBlank { "the host" }
-    androidx.compose.ui.window.Dialog(onDismissRequest = { if (!busy) onCancel() }) {
-        Column(
-            Modifier.fillMaxWidth().clip(Tonearm.panelShape).background(Tonearm.raised)
-                .border(1.dp, Tonearm.line, Tonearm.panelShape)
-                .padding(20.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            // The host first. The others' names aren't known before joining,
-            // so they show as plain circles.
-            val faces = look.members.toInt().coerceIn(1, 4)
-            Box(Modifier.width((faces * 28 + 16).dp).height(44.dp)) {
-                for (i in 0 until faces) {
-                    Box(Modifier.offset(x = (i * 28).dp)) {
-                        if (i == 0 && look.host.isNotBlank()) PartyAvatar(look.host, 44.dp, ring = Tonearm.raised)
-                        else Box(Modifier.size(44.dp).clip(CircleShape).background(Color(0xFF3A3A42)).border(2.dp, Tonearm.raised, CircleShape))
-                    }
+    CardDialog({ if (!busy) onCancel() }, centred = true) {
+        // The host first. The others' names aren't known before joining,
+        // so they show as plain circles.
+        val faces = look.members.toInt().coerceIn(1, 4)
+        Box(Modifier.width((faces * 28 + 16).dp).height(44.dp)) {
+            for (i in 0 until faces) {
+                Box(Modifier.offset(x = (i * 28).dp)) {
+                    if (i == 0 && look.host.isNotBlank()) PartyAvatar(look.host, 44.dp, ring = Tonearm.raised)
+                    else Box(Modifier.size(44.dp).clip(CircleShape).background(Color(0xFF3A3A42)).border(2.dp, Tonearm.raised, CircleShape))
                 }
             }
-            Spacer(Modifier.height(14.dp))
-            Text(
-                if (look.host.isBlank()) "Join this Party?" else "Join ${host}'s Party?",
-                color = Tonearm.text, fontFamily = Tonearm.font, fontWeight = FontWeight.Bold, fontSize = 20.sp,
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-            )
-            Spacer(Modifier.height(16.dp))
-            PartyListenRow(Icons.headphones, "Play on this phone", "Choose if you're listening on your own", here) { here = true }
-            Spacer(Modifier.height(8.dp))
-            PartyListenRow(Icons.speakerBox, "Play from ${host}'s speaker", "Choose if you're with $host", !here) { here = false }
-            if (error.isNotEmpty()) {
-                Spacer(Modifier.height(10.dp))
-                Text(error, color = Color(0xFFFF8095), fontFamily = Tonearm.font, fontSize = 13.sp)
-            }
-            Spacer(Modifier.height(18.dp))
-            val press = remember { MutableInteractionSource() }
-            val pressed by press.collectIsPressedAsState()
-            Box(
-                Modifier.fillMaxWidth().height(46.dp).clip(Tonearm.iconShape)
-                    .background(if (pressed) Tonearm.accent.copy(alpha = 0.8f) else Tonearm.accent)
-                    .clickable(interactionSource = press, indication = null) {
-                        if (!busy) { error = ""; onJoin(here) { error = it } }
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(if (busy) "Joining…" else "Join", color = Color.White, fontFamily = Tonearm.font, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-            }
-            Box(
-                Modifier.padding(top = 6.dp).height(44.dp).clip(Tonearm.iconShape)
-                    .clickable { if (!busy) onCancel() }.padding(horizontal = 24.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text("Not now", color = Tonearm.text, fontFamily = Tonearm.font, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-            }
+        }
+        Spacer(Modifier.height(14.dp))
+        Text(
+            if (look.host.isBlank()) "Join this Party?" else "Join ${host}'s Party?",
+            color = Tonearm.text, fontFamily = Tonearm.font, fontWeight = FontWeight.Bold, fontSize = 20.sp,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+        )
+        Spacer(Modifier.height(16.dp))
+        PartyListenRow(Icons.headphones, "Play on this phone", "Choose if you're listening on your own", here) { here = true }
+        Spacer(Modifier.height(8.dp))
+        PartyListenRow(Icons.speakerBox, "Play from ${host}'s speaker", "Choose if you're with $host", !here) { here = false }
+        if (error.isNotEmpty()) {
+            Spacer(Modifier.height(10.dp))
+            Text(error, color = Color(0xFFFF8095), fontFamily = Tonearm.font, fontSize = 13.sp)
+        }
+        Spacer(Modifier.height(18.dp))
+        val press = remember { MutableInteractionSource() }
+        val pressed by press.collectIsPressedAsState()
+        Box(
+            Modifier.fillMaxWidth().height(46.dp).clip(Tonearm.iconShape)
+                .background(if (pressed) Tonearm.accent.copy(alpha = 0.8f) else Tonearm.accent)
+                .clickable(interactionSource = press, indication = null) {
+                    if (!busy) { error = ""; onJoin(here) { error = it } }
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(if (busy) "Joining…" else "Join", color = Color.White, fontFamily = Tonearm.font, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+        }
+        Box(
+            Modifier.padding(top = 6.dp).height(44.dp).clip(Tonearm.iconShape)
+                .clickable { if (!busy) onCancel() }.padding(horizontal = 24.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text("Not now", color = Tonearm.text, fontFamily = Tonearm.font, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
         }
     }
 }
@@ -722,100 +715,92 @@ fun PartyChooser(core: Core, ui: PartyUi) {
     val context = LocalContext.current
     fun close() { if (!ui.busy) { ui.chooser = false; ui.joining = false; ui.error = "" } }
     fun join(text: String) = ui.ask(core, text)
-    androidx.compose.ui.window.Dialog(onDismissRequest = { close() }) {
-        Column(
-            Modifier.fillMaxWidth().clip(Tonearm.panelShape).background(Tonearm.raised)
-                .border(1.dp, Tonearm.line, Tonearm.panelShape)
-                .verticalScroll(rememberScrollState())
-                .padding(20.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Box(Modifier.size(52.dp).clip(CircleShape).background(Tonearm.accent.copy(alpha = 0.16f)), contentAlignment = Alignment.Center) {
-                androidx.compose.foundation.Image(
-                    androidx.compose.ui.res.painterResource(R.drawable.ic_button_party), null,
-                    Modifier.size(28.dp), colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(Tonearm.accent),
-                )
-            }
-            Spacer(Modifier.height(14.dp))
-            Text(
-                if (ui.joining) "Join a Party" else "Party",
-                color = Tonearm.text, fontFamily = Tonearm.font, fontWeight = FontWeight.Bold, fontSize = 20.sp,
+    CardDialog({ close() }, centred = true) {
+        Box(Modifier.size(52.dp).clip(CircleShape).background(Tonearm.accent.copy(alpha = 0.16f)), contentAlignment = Alignment.Center) {
+            androidx.compose.foundation.Image(
+                androidx.compose.ui.res.painterResource(R.drawable.ic_button_party), null,
+                Modifier.size(28.dp), colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(Tonearm.accent),
             )
-            Spacer(Modifier.height(6.dp))
-            Text(
-                if (ui.joining) "Type the code or paste the link a friend sent, or scan their QR code."
-                else "Listen together. Everyone adds songs to the same queue.",
-                color = Tonearm.dim, fontFamily = Tonearm.font, fontSize = 14.sp,
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-            )
-            Spacer(Modifier.height(18.dp))
-            if (!ui.joining) {
-                PartyChoiceRow(R.drawable.ic_button_party, if (ui.busy) "Starting…" else "Start a Party", "Friends join with a code or link") {
-                    if (ui.busy) return@PartyChoiceRow
-                    ui.busy = true
-                    ui.error = ""
-                    ui.scope.launch {
-                        try {
-                            val name = myName(core, context)
-                            val result = withContext(Dispatchers.IO) { runCatching { core.partyStart(name) } }
-                            val failure = result.exceptionOrNull()
-                            if (failure != null) ui.error = failure.message ?: "Couldn't start a Party"
-                            else { ui.chooser = false; ui.refresh(core); ui.sheet = true }
-                        } finally {
-                            ui.busy = false
-                        }
+        }
+        Spacer(Modifier.height(14.dp))
+        Text(
+            if (ui.joining) "Join a Party" else "Party",
+            color = Tonearm.text, fontFamily = Tonearm.font, fontWeight = FontWeight.Bold, fontSize = 20.sp,
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            if (ui.joining) "Type the code or paste the link a friend sent, or scan their QR code."
+            else "Listen together. Everyone adds songs to the same queue.",
+            color = Tonearm.dim, fontFamily = Tonearm.font, fontSize = 14.sp,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+        )
+        Spacer(Modifier.height(18.dp))
+        if (!ui.joining) {
+            PartyChoiceRow(R.drawable.ic_button_party, if (ui.busy) "Starting…" else "Start a Party", "Friends join with a code or link") {
+                if (ui.busy) return@PartyChoiceRow
+                ui.busy = true
+                ui.error = ""
+                ui.scope.launch {
+                    try {
+                        val name = myName(core, context)
+                        val result = withContext(Dispatchers.IO) { runCatching { core.partyStart(name) } }
+                        val failure = result.exceptionOrNull()
+                        if (failure != null) ui.error = failure.message ?: "Couldn't start a Party"
+                        else { ui.chooser = false; ui.refresh(core); ui.sheet = true }
+                    } finally {
+                        ui.busy = false
                     }
                 }
-                Spacer(Modifier.height(8.dp))
-                PartyChoiceRow(R.drawable.ic_party_members, "Join a Party", "Use a code, a link or a QR code") {
-                    if (!ui.busy) { ui.joining = true; ui.error = "" }
-                }
-            } else {
-                CodeBox(ui.code, { ui.code = it }, Modifier.fillMaxWidth()) { join(ui.code) }
-                Spacer(Modifier.height(8.dp))
-                Box(
-                    Modifier.fillMaxWidth().height(44.dp).clip(Tonearm.iconShape)
-                        .background(Tonearm.hover).border(1.dp, Tonearm.line, Tonearm.iconShape)
-                        .clickable {
-                            // Google's scanner screen reads it; no camera permission here.
-                            val options = GmsBarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).build()
-                            GmsBarcodeScanning.getClient(context, options).startScan()
-                                .addOnSuccessListener { barcode ->
-                                    val found = core.partyCodeFrom(barcode.rawValue.orEmpty())
-                                    if (found == null) ui.error = "That QR code isn't a Tonearm Party" else join(found)
-                                }
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text("Scan a QR code", color = Tonearm.text, fontFamily = Tonearm.font, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                }
             }
-            if (ui.error.isNotEmpty()) {
-                Spacer(Modifier.height(10.dp))
-                Text(ui.error, color = Color(0xFFFF8095), fontFamily = Tonearm.font, fontSize = 13.sp)
+            Spacer(Modifier.height(8.dp))
+            PartyChoiceRow(R.drawable.ic_party_members, "Join a Party", "Use a code, a link or a QR code") {
+                if (!ui.busy) { ui.joining = true; ui.error = "" }
             }
-            Spacer(Modifier.height(18.dp))
-            if (ui.joining) {
-                val press = remember { MutableInteractionSource() }
-                val pressed by press.collectIsPressedAsState()
-                val ready = ui.code.isNotBlank()
-                Box(
-                    Modifier.fillMaxWidth().height(46.dp).clip(Tonearm.iconShape)
-                        .background((if (pressed) Tonearm.accent.copy(alpha = 0.8f) else Tonearm.accent).copy(alpha = if (ready) 1f else 0.4f))
-                        .clickable(interactionSource = press, indication = null) { if (ready) join(ui.code) },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(if (ui.busy) "Joining…" else "Join", color = Color.White, fontFamily = Tonearm.font, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                }
-            }
+        } else {
+            CodeBox(ui.code, { ui.code = it }, Modifier.fillMaxWidth()) { join(ui.code) }
+            Spacer(Modifier.height(8.dp))
             Box(
-                Modifier.padding(top = 6.dp).height(44.dp).clip(Tonearm.iconShape)
-                    .clickable { if (ui.joining) { ui.joining = false; ui.error = "" } else close() }
-                    .padding(horizontal = 24.dp),
+                Modifier.fillMaxWidth().height(44.dp).clip(Tonearm.iconShape)
+                    .background(Tonearm.hover).border(1.dp, Tonearm.line, Tonearm.iconShape)
+                    .clickable {
+                        // Google's scanner screen reads it; no camera permission here.
+                        val options = GmsBarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).build()
+                        GmsBarcodeScanning.getClient(context, options).startScan()
+                            .addOnSuccessListener { barcode ->
+                                val found = core.partyCodeFrom(barcode.rawValue.orEmpty())
+                                if (found == null) ui.error = "That QR code isn't a Tonearm Party" else join(found)
+                            }
+                    },
                 contentAlignment = Alignment.Center,
             ) {
-                Text(if (ui.joining) "Back" else "Not now", color = Tonearm.text, fontFamily = Tonearm.font, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                Text("Scan a QR code", color = Tonearm.text, fontFamily = Tonearm.font, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
             }
+        }
+        if (ui.error.isNotEmpty()) {
+            Spacer(Modifier.height(10.dp))
+            Text(ui.error, color = Color(0xFFFF8095), fontFamily = Tonearm.font, fontSize = 13.sp)
+        }
+        Spacer(Modifier.height(18.dp))
+        if (ui.joining) {
+            val press = remember { MutableInteractionSource() }
+            val pressed by press.collectIsPressedAsState()
+            val ready = ui.code.isNotBlank()
+            Box(
+                Modifier.fillMaxWidth().height(46.dp).clip(Tonearm.iconShape)
+                    .background((if (pressed) Tonearm.accent.copy(alpha = 0.8f) else Tonearm.accent).copy(alpha = if (ready) 1f else 0.4f))
+                    .clickable(interactionSource = press, indication = null) { if (ready) join(ui.code) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(if (ui.busy) "Joining…" else "Join", color = Color.White, fontFamily = Tonearm.font, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+            }
+        }
+        Box(
+            Modifier.padding(top = 6.dp).height(44.dp).clip(Tonearm.iconShape)
+                .clickable { if (ui.joining) { ui.joining = false; ui.error = "" } else close() }
+                .padding(horizontal = 24.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(if (ui.joining) "Back" else "Not now", color = Tonearm.text, fontFamily = Tonearm.font, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
         }
     }
 }
