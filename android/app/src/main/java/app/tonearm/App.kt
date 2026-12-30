@@ -928,8 +928,8 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
             }
         }
         // The app drops its media controller in the background and builds
-        // a new one on coming back: an open Now Playing then
-        // reappears where it was, not sliding up as if just opened.
+        // a new one on coming back: an open Now Playing then reappears
+        // where it was, not sliding up as if just opened.
         val ready = now != null && controller != null
         var rebuilt by remember { mutableStateOf(false) }
         SideEffect { if (!ready && nowPlayingOpen) rebuilt = true }
@@ -964,18 +964,17 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
                     arriving = { transition.currentState != EnterExitState.Visible },
                     rateMix = rateMix != null,
                     onRated = { rateMix = null },
+                    // Rises from the bottom, where its button is, and goes with
+                    // a swipe down, the X or the player strip. Left open as the
+                    // controller is rebuilt, it starts out open again.
+                    queue = { edge ->
+                        Sheet(queueOpen, { queueOpen = false }, dim = false, edge = edge) {
+                            QueueSheet(core, partyUi, now, controller, ::askParty, onMenu = { song, at -> menuItem = MenuRequest(song.asItem(), queueIndex = at) }, onRemove = host::removeFromQueue) {
+                                queueOpen = false
+                            }
+                        }
+                    },
                 ) { nowPlayingOpen = false }
-            }
-        }
-        // The queue, over Now Playing: rises from the bottom, where its
-        // button is, and goes with a swipe down, the X or the player strip.
-        // Under the song menus, which a long press in it opens. Left open as
-        // the media controller is rebuilt, it starts out open again.
-        if (now != null && controller != null) {
-            Sheet(queueOpen && nowPlayingOpen, { queueOpen = false }, dim = false) {
-                QueueSheet(core, partyUi, now, controller, ::askParty, onMenu = { song, at -> menuItem = MenuRequest(song.asItem(), queueIndex = at) }, onRemove = host::removeFromQueue) {
-                    queueOpen = false
-                }
             }
         }
         // A song's menu over everything, Now Playing too: the screen dims
@@ -1502,7 +1501,7 @@ private val TAB_ROW = 62.dp
 private fun tabBarHeight(): Dp = TAB_ROW + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
 /** The page going dark under the mini-player and the tabs, from a little
- *  above them: nearly all of it gone by the [tabs], so their words read
+ *  above them: most of it gone by the [tabs]' words, so they read
  *  over any cover, and all of it at the foot of the screen. */
 private fun Modifier.footFade(tabs: Dp): Modifier = drawBehind {
     val lead = 32.dp.toPx()
@@ -1511,9 +1510,9 @@ private fun Modifier.footFade(tabs: Dp): Modifier = drawBehind {
     drawRect(
         androidx.compose.ui.graphics.Brush.verticalGradient(
             0f to Tonearm.bg.copy(alpha = 0f),
-            atTabs / 2 to Tonearm.bg.copy(alpha = 0.4f),
-            atTabs to Tonearm.bg.copy(alpha = 0.9f),
-            (1f + atTabs) / 2 to Tonearm.bg.copy(alpha = 0.97f),
+            atTabs / 2 to Tonearm.bg.copy(alpha = 0.3f),
+            atTabs to Tonearm.bg.copy(alpha = 0.7f),
+            (1f + atTabs) / 2 to Tonearm.bg.copy(alpha = 0.9f),
             1f to Tonearm.bg,
             startY = -lead, endY = size.height,
         ),

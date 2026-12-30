@@ -71,7 +71,7 @@ fun SuggestList(
             return@LazyColumn
         }
         if (found == null) {
-            if (loading) items(6) { Bones { SuggestItemRow(uniffi.tonearm_android.blankItem(it.toUInt()), {}, {}) } }
+            if (loading) items(14) { Bones { SuggestItemRow(uniffi.tonearm_android.blankItem(it.toUInt()), {}, {}) } }
             else if (!Connection.online) item("offline") {
                 Dim(OFFLINE, 15.sp, lines = 2, modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp))
             }

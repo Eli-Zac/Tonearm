@@ -58,32 +58,11 @@ internal val queueRow @Composable get() = lineHeight(60)
  * queue: it rises from the queue button and goes with a swipe down or the
  * X. In a Party, the Party sits above the list as one button opening its
  * sheet; the list holds the song playing and what plays next. A slim player along
- * the bottom keeps play and pause at hand; tapping it goes back.
+ * the bottom keeps play and pause at hand; tapping it goes back. It has no
+ * ground: Now playing's own background goes on behind it.
  */
 @Composable
 fun QueueSheet(
-    core: Core,
-    party: PartyUi,
-    now: NowPlaying,
-    controller: MediaController,
-    onAsk: (PartyAsk?) -> Unit,
-    onMenu: (Song, Int?) -> Unit,
-    onRemove: (Int) -> Unit,
-    onClose: () -> Unit,
-) {
-    // Now playing's own flowing backdrop under the queue, the same as on
-    // Now playing, so the sheet reads as part of it. The cover is the
-    // core's, as Now playing picks it.
-    val playing = remember(now.id, now.queueVersion) { core.nowPlaying()?.takeIf { it.videoId == now.id } }
-    val cover = playing?.cover?.ifEmpty { null } ?: ArtProvider.source(now.meta?.artworkUri)
-    Box(Modifier.fillMaxSize().background(Tonearm.bg)) {
-        FlowingBackdrop(cover, Modifier.fillMaxSize())
-        QueueSheetBody(core, party, now, controller, onAsk, onMenu, onRemove, onClose)
-    }
-}
-
-@Composable
-private fun QueueSheetBody(
     core: Core,
     party: PartyUi,
     now: NowPlaying,

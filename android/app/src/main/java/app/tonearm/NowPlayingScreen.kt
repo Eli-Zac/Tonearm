@@ -12,6 +12,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.core.Animatable
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -106,6 +107,8 @@ fun NowPlayingScreen(
      *  takes the panel buttons' row until answered. */
     rateMix: Boolean = false,
     onRated: () -> Unit = {},
+    /** The queue's sheet, over all but the background, which they share. */
+    queue: @Composable BoxScope.(SheetEdge) -> Unit = {},
     onClose: () -> Unit,
 ) {
     // A panel's button shows it, and pressed again goes back to the cover.
@@ -193,6 +196,7 @@ fun NowPlayingScreen(
                     arriving,
                 )
             },
+            over = queue,
         ) {
             Row(Modifier.fillMaxWidth().height(56.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(
@@ -517,6 +521,8 @@ fun NowPlayingScreen(
  * [PEEK] on a phone with none. A bar of buttons is too tall for that: the
  * page ends above it, so nothing shows behind the buttons. Scrolled past the player's own buttons, the
  * [bar] stands in for them at the top; it is given what goes back up.
+ * A sheet [over] it all has no ground of its own: the page ends at the
+ * sheet's edge, and the one background goes on behind both.
  */
 @Composable
 private fun PlayerPage(
@@ -525,6 +531,7 @@ private fun PlayerPage(
     scrolls: Boolean,
     bar: @Composable (onTop: () -> Unit) -> Unit,
     under: @Composable () -> Unit,
+    over: @Composable BoxScope.(SheetEdge) -> Unit,
     player: @Composable ColumnScope.() -> Unit,
 ) {
     val scroll = rememberScrollState()
@@ -548,27 +555,31 @@ private fun PlayerPage(
         }
         // The desktop's expanded Now playing background, flowing.
         FlowingBackdrop(cover, Modifier.fillMaxSize())
-        Column(Modifier.fillMaxSize().then(end).verticalScroll(scroll, enabled = scrolls || low)) {
-            Column(
-                Modifier.fillMaxWidth().height(tall).windowInsetsPadding(bars.only(WindowInsetsSides.Top)).then(sides),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                content = player,
-            )
-            Box(sides.windowInsetsPadding(bars.only(WindowInsetsSides.Bottom)).padding(bottom = 24.dp)) { under() }
+        val edge = remember { SheetEdge() }
+        Box(Modifier.fillMaxSize().drawWithContent { clipRect(bottom = edge.top().coerceIn(0f, size.height)) { this@drawWithContent.drawContent() } }) {
+            Column(Modifier.fillMaxSize().then(end).verticalScroll(scroll, enabled = scrolls || low)) {
+                Column(
+                    Modifier.fillMaxWidth().height(tall).windowInsetsPadding(bars.only(WindowInsetsSides.Top)).then(sides),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    content = player,
+                )
+                Box(sides.windowInsetsPadding(bars.only(WindowInsetsSides.Bottom)).padding(bottom = 24.dp)) { under() }
+            }
+            val past = with(LocalDensity.current) { (tall - BUTTONS_FOOT).roundToPx() }
+            val pinned by remember(past) { derivedStateOf { scroll.value > past } }
+            AnimatedVisibility(
+                pinned,
+                enter = slideInVertically(tween(220, easing = panelEasing)) { -it },
+                exit = slideOutVertically(tween(220, easing = panelEasing)) { -it },
+            ) {
+                // The cards pass under it, dimmed out before the status bar.
+                Box(
+                    Modifier.background(Brush.verticalGradient(0.6f to Tonearm.bg, 1f to Color.Transparent))
+                        .windowInsetsPadding(bars.only(WindowInsetsSides.Top)).then(sides).padding(top = 6.dp, bottom = 16.dp),
+                ) { bar { scope.launch { scroll.animateScrollTo(0) } } }
+            }
         }
-        val past = with(LocalDensity.current) { (tall - BUTTONS_FOOT).roundToPx() }
-        val pinned by remember(past) { derivedStateOf { scroll.value > past } }
-        AnimatedVisibility(
-            pinned,
-            enter = slideInVertically(tween(220, easing = panelEasing)) { -it },
-            exit = slideOutVertically(tween(220, easing = panelEasing)) { -it },
-        ) {
-            // The cards pass under it, dimmed out before the status bar.
-            Box(
-                Modifier.background(Brush.verticalGradient(0.6f to Tonearm.bg, 1f to Color.Transparent))
-                    .windowInsetsPadding(bars.only(WindowInsetsSides.Top)).then(sides).padding(top = 6.dp, bottom = 16.dp),
-            ) { bar { scope.launch { scroll.animateScrollTo(0) } } }
-        }
+        over(edge)
     }
 }
 

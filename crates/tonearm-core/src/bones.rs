@@ -70,7 +70,7 @@ fn songs(title: &str, count: usize, plays: bool, albums: bool) -> Shelf {
 /// The page that stands in for one of this kind.
 pub fn page(of: Of) -> Page {
     let shelves = match of {
-        Of::Shelves => (0..3).map(|_| shelf(TITLE, CARDS, 12)).collect(),
+        Of::Shelves => (0..4).map(|_| shelf(TITLE, CARDS, 12)).collect(),
         Of::Explore => {
             // Its own pages lead it, the same three each time.
             let mut tiles = shelf("", CARDS, 3);
@@ -78,7 +78,7 @@ pub fn page(of: Of) -> Page {
                 *tile = Item { title: name.into(), ..Item::default() };
             }
             let chart = shelf(explore::CHART_TITLE, None, explore::CHART_ROWS);
-            vec![tiles, whole(shelf("New albums & singles", CARDS, 12)), whole(chart), shelf(TITLE, CARDS, 12)]
+            vec![tiles, whole(shelf("New albums & singles", CARDS, 12)), whole(chart), shelf(TITLE, CARDS, 12), shelf(TITLE, CARDS, 12)]
         }
         Of::Search { all } => {
             let mut found = shelf(if all { "Songs" } else { "" }, None, 14);

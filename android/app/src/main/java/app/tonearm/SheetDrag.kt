@@ -52,12 +52,24 @@ import kotlinx.coroutines.launch
  * empty part of the sheet fell through to the dimmed screen behind, whose
  * tap closed the sheet when the finger lifted, up or down.
  */
+/** Where a full-height sheet with no ground of its own has got to, so what
+ *  is under it can end at its top edge and leave only its background. */
+class SheetEdge {
+    /** The sheet's top, in pixels from the top; read while drawing. */
+    var top by mutableStateOf(NONE)
+        internal set
+
+    internal companion object {
+        val NONE = { Float.MAX_VALUE }
+    }
+}
+
 /** A sheet over the whole app, as every one of App's sheets is: the
  *  screen dimmed behind (a tap there, or Back, closes it), the sheet rising
  *  from the bottom, and dragged down to close (`DragToClose`). Not `dim`, the
  *  screen stays as it is, for a sheet that changes what is on it. */
 @Composable
-fun androidx.compose.foundation.layout.BoxScope.Sheet(open: Boolean, onClose: () -> Unit, dim: Boolean = true, content: @Composable () -> Unit) {
+fun androidx.compose.foundation.layout.BoxScope.Sheet(open: Boolean, onClose: () -> Unit, dim: Boolean = true, edge: SheetEdge? = null, content: @Composable () -> Unit) {
     // How far off the bottom it is, 1 all the way. Read only while drawing,
     // it moves by parts of a pixel: slid in layout, it went in whole pixels
     // and juddered as it slowed to a stop.
@@ -88,7 +100,7 @@ fun androidx.compose.foundation.layout.BoxScope.Sheet(open: Boolean, onClose: ()
         Modifier.align(androidx.compose.ui.Alignment.BottomCenter)
             .graphicsLayer { translationY = off.value * size.height },
     ) {
-        DragToClose(open, onClose, back, content)
+        DragToClose(open, onClose, back, edge, { off.value }, content)
     }
     // The second tap of a double tap on what opened it picks nothing.
     var opening by remember { mutableStateOf(open) }
@@ -154,7 +166,15 @@ fun FadingScroll(modifier: Modifier, inside: Modifier = Modifier, content: @Comp
 }
 
 @Composable
-fun DragToClose(open: Boolean, onClose: () -> Unit, back: BackSwipe, content: @Composable () -> Unit) {
+fun DragToClose(
+    open: Boolean,
+    onClose: () -> Unit,
+    back: BackSwipe,
+    edge: SheetEdge? = null,
+    /** How far off the bottom it is held from outside, 1 all the way. */
+    off: () -> Float = { 0f },
+    content: @Composable () -> Unit,
+) {
     val scope = rememberCoroutineScope()
     // How far down the sheet has been pulled, in pixels.
     var y by remember { mutableFloatStateOf(0f) }
@@ -171,6 +191,13 @@ fun DragToClose(open: Boolean, onClose: () -> Unit, back: BackSwipe, content: @C
             settling?.cancel()
             closing = false
             y = 0f
+        }
+    }
+
+    if (edge != null) {
+        DisposableEffect(edge) {
+            edge.top = { if (height == 0) Float.MAX_VALUE else (off() + back.sinking * SINK) * height + y }
+            onDispose { edge.top = SheetEdge.NONE }
         }
     }
 

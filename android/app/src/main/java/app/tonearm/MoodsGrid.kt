@@ -53,8 +53,8 @@ fun MoodsGrid(core: Core, state: androidx.compose.foundation.lazy.LazyListState 
     // up under it.
     val pinned = LocalPinnedHeight.current
     if (shown == null) {
-        Box(Modifier.padding(top = pinned, bottom = LocalUnderPlayer.current)) {
-            error?.let { LoadFailed(it, onDownloads, onRetry = retry) } ?: MoodsSkeleton()
+        Box(Modifier.padding(top = pinned)) {
+            error?.let { LoadFailed(it, onDownloads, Modifier.fillMaxSize().padding(bottom = LocalUnderPlayer.current), retry) } ?: MoodsSkeleton()
         }
         return
     }
@@ -109,7 +109,8 @@ private fun MoodButton(item: Item, modifier: Modifier, onClick: () -> Unit) {
 private fun MoodsSkeleton() {
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         Bone(Modifier.padding(top = 22.dp, bottom = 12.dp).width(170.dp).height(20.dp), Tonearm.textBone)
-        repeat(7) {
+        // As many as fill the tallest screen, down behind the tabs.
+        repeat(12) {
             Row(Modifier.fillMaxWidth().padding(bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Bone(Modifier.weight(1f).height(64.dp), Tonearm.tileShape)
                 Bone(Modifier.weight(1f).height(64.dp), Tonearm.tileShape)
