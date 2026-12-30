@@ -383,6 +383,10 @@ pub enum Action {
     Start { plan: Transition, show_mix: bool },
 }
 
+/// With less than this many seconds left, an armed song stays armed: opened
+/// again it might not be ready by the end.
+const REOPEN_LEFT: f32 = 4.0;
+
 /// What to do this tick. If the next song is not open in time, nothing
 /// happens: the song ends and the next one starts the usual way.
 pub fn decide(t: &Tick) -> Action {
@@ -407,6 +411,13 @@ pub fn decide(t: &Tick) -> Action {
     let Some((settings, plan)) = t.plan else {
         return if ready && !armed { Action::Follow } else { Action::Wait };
     };
+    // Armed while nothing was to mix, and now something is (a bypass undone,
+    // crossfade turned on): the engine has handed the song on and can't mix
+    // it, so it is opened again. A cut at the end is still the armed start.
+    if armed {
+        let cut_at_end = settings.volume == Volume::Cut && plan.out_at.map_or(true, |at| t.position > at as f32);
+        return if cut_at_end || left < REOPEN_LEFT { Action::Wait } else { Action::Prepare };
+    }
     // Every mix shows the mix animation: mix mode's and Automix's, in a
     // playlist or not. Only a Basic crossfade just fades.
     let show_mix = t.mixing.is_mix();
@@ -430,7 +441,7 @@ pub fn decide(t: &Tick) -> Action {
     // A cut not on the beat comes at the very end of the song, which is a
     // gapless start. The engine makes that to the frame; a tick could not.
     if settings.volume == Volume::Cut {
-        return if ready && !armed { Action::Follow } else { Action::Wait };
+        return if ready { Action::Follow } else { Action::Wait };
     }
     let length = plan.length as f32;
     if left > length || !ready || left < SHORTEST_FADE.min(length) {
@@ -797,6 +808,20 @@ mod tests {
         let planned = plan_next(m, &pair, 200.0).unwrap();
         assert_eq!(decide(&tick(199.0, m, Some(&planned), Next::Ready)), Action::Follow);
         assert_eq!(decide(&tick(199.5, m, Some(&planned), Next::Armed)), Action::Wait);
+    }
+
+    /// A bypass undone once the next song was handed over to follow: asked to
+    /// mix it, the engine had nothing, and the sound stopped.
+    #[test]
+    fn a_song_armed_to_follow_is_opened_again_to_mix() {
+        let m = Mixing::Mix(8.0);
+        let planned = plan_next(m, &Pair::default(), 200.0).unwrap();
+        for at in [100.0, 193.0, 195.0] {
+            assert_eq!(decide(&tick(at, m, Some(&planned), Next::Armed)), Action::Prepare);
+        }
+        // Too late to open it again: it follows as armed.
+        assert_eq!(decide(&tick(198.0, m, Some(&planned), Next::Armed)), Action::Wait);
+        assert!(matches!(decide(&tick(195.0, m, Some(&planned), Next::Ready)), Action::Start { .. }));
     }
 
     #[test]

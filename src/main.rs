@@ -3941,10 +3941,10 @@ impl App {
                     }
                 }
                 let backdrop = if top && data.has_art { backdrop_of(&data.art) } else { Image::default() };
-                // An album's songs and an artist's Popular ones show
-                // their plays in a column of their own, YouTube Music's
-                // count as it words it.
-                let plays_column = style == 1 || (style == 2 && kind == Some(PageKind::Artist));
+                // Songs YouTube Music counts the plays of (an album's, an
+                // artist's Popular ones and all their top songs) show them
+                // in a column of their own, as it words them.
+                let plays_column = style >= 1;
                 let mut place = item_line::Place::Row;
                 if let Some(plays) = item.plays().filter(|_| plays_column) {
                     place = item_line::Place::RowBesidePlays;

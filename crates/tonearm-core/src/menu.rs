@@ -67,6 +67,7 @@ pub enum Icon {
     Shuffle,
     PlayNext,
     AddQueue,
+    /// Adding to a playlist, or saving to the library: a plus in a circle.
     AddPlaylist,
     Artist,
     Album,
@@ -446,12 +447,12 @@ fn save_line(item: &Item) -> Option<Line> {
         return Some(if saved {
             Line::new("Remove from library", Icon::Check, action).short("Saved").on(true)
         } else {
-            Line::new("Save to library", Icon::Library, action).short("Save")
+            Line::new("Save to library", Icon::AddPlaylist, action).short("Save")
         });
     }
     let id = item.browse_id.as_deref()?;
     let held = id.starts_with("MPREb_") || id.starts_with("VL") && !matches!(id, "VLLM" | "VLSE");
-    held.then(|| Line::new("Save to library", Icon::Library, Action::Finding).short("Save"))
+    held.then(|| Line::new("Save to library", Icon::AddPlaylist, Action::Finding).short("Save"))
 }
 
 fn share_line(item: &Item) -> Option<Line> {
