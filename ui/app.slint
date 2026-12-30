@@ -9673,9 +9673,9 @@ component SuggestRow inherits Rectangle {
             if root.data.kind != 1: HorizontalLayout {
                 alignment: start;
                 horizontal-stretch: 1;
-                Text {
+                Words {
                     text: root.data.head;
-                    color: Theme.text;
+                    bones: root.data.item.bones;
                     font-size: 16px;
                     font-weight: 700;
                     vertical-alignment: center;
@@ -9864,8 +9864,13 @@ component SearchBox inherits Rectangle {
                 vertical-alignment: center;
             }
         }
+        // As the list nearly always comes: as many suggested searches, then
+        // results, as the core's `suggest` shows at most.
         if root.loading && root.rows.length == 0: VerticalLayout {
-            for i in 6: SuggestRow {
+            for i in 5: SuggestRow {
+                data: { kind: 0, head: Blank.item(i).title, item: Blank.item(i) };
+            }
+            for i in 4: SuggestRow {
                 data: { kind: 1, item: Blank.item(i) };
             }
         }

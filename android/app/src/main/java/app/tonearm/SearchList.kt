@@ -71,7 +71,11 @@ fun SuggestList(
             return@LazyColumn
         }
         if (found == null) {
-            if (loading) items(14) { Bones { SuggestItemRow(uniffi.tonearm_android.blankItem(it.toUInt()), {}, {}) } }
+            // As the list nearly always comes: five searches, then four results.
+            if (loading) {
+                items(5) { Bones { SearchRow(Icons.search, uniffi.tonearm_android.blankItem(it.toUInt()).title, "") {} } }
+                items(4) { Bones { SuggestItemRow(uniffi.tonearm_android.blankItem(it.toUInt()), {}, {}) } }
+            }
             else if (!Connection.online) item("offline") {
                 Dim(OFFLINE, 15.sp, lines = 2, modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp))
             }
@@ -101,7 +105,7 @@ private fun SearchRow(glyph: String, head: String, tail: String, onClick: () -> 
             Icon(glyph, tone = IconTone.Idle, role = IconRole.Control)
         }
         Spacer(Modifier.width(12.dp))
-        Text(
+        if (LocalBones.current) Title(head, size = 16.sp) else Text(
             buildAnnotatedString {
                 withStyle(SpanStyle(color = Tonearm.text, fontWeight = FontWeight.Bold)) { append(head) }
                 withStyle(SpanStyle(color = Color(0xCCFFFFFF))) { append(tail) }
