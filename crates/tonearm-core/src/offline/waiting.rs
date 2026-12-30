@@ -205,9 +205,30 @@ pub fn begin(resolver: Arc<dyn Resolver>, http: ureq::Agent, metered: fn() -> bo
 /// not the ones saved or on their way already. Each one's result comes back
 /// as `Event::Finished`.
 pub fn queue(items: Vec<Item>, why: Why) -> Vec<Item> {
+    queue_more(items, why, 0).0
+}
+
+/// `queue`, with `to_come` songs more that aren't known yet: `join` brings
+/// them, so all of them end as one. Gives the batch they are.
+pub(super) fn queue_more(items: Vec<Item>, why: Why, to_come: usize) -> (Vec<Item>, u64) {
+    let batch = {
+        let mut line = line();
+        line.last_batch += 1;
+        let batch = line.last_batch;
+        if items.len() + to_come > 0 {
+            line.batches.insert(batch, (0, items.len() + to_come));
+        }
+        batch
+    };
+    let places = items.len();
+    (join(batch, items, why, places), batch)
+}
+
+/// Queues songs of a batch begun before, for `places` of those it still had
+/// to come: the places no song takes are let go. Gives those it took.
+pub(super) fn join(batch: u64, items: Vec<Item>, why: Why, places: usize) -> Vec<Item> {
     let saved = super::take_as(&items, why);
     let mut line = line();
-    let batch = line.last_batch + 1;
     let mut fresh = Vec::new();
     for item in items {
         let Some(id) = item.video_id.clone().filter(|id| safe(id) && !saved.contains(id)) else { continue };
@@ -218,9 +239,8 @@ pub fn queue(items: Vec<Item>, why: Why) -> Vec<Item> {
         fresh.push(item.clone());
         line.songs.push(Waiting { item, why, tries: 0, after: 0, batch });
     }
-    if !fresh.is_empty() {
-        line.last_batch = batch;
-        line.batches.insert(batch, (0, fresh.len()));
+    for _ in fresh.len()..places {
+        line.count(batch, false);
     }
     save(&line);
     drop(line);

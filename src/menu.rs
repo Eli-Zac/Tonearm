@@ -8,6 +8,7 @@
 use crate::innertube::model::{Header, Item, Kind};
 use crate::{quick_access, on_ui, shuffled, App, Icons, MenuEntry, MenuList, PlayingFrom};
 use tonearm_core::menu::{self as core_menu, artist_songs, collection_songs, is_collection};
+use tonearm_core::offline::lists;
 use tonearm_core::queue::Taken;
 use slint::{ComponentHandle, ModelRc, VecModel};
 use std::cell::{Cell, RefCell};
@@ -676,10 +677,10 @@ impl App {
     }
 
     /// The album or playlist the page is of, to download whole. None for
-    /// any other page, and Spotify's, whose songs are matched as they show.
+    /// any other page.
     pub(crate) fn page_as_list(&self) -> Option<Item> {
         let item = self.page_pin(self.page.borrow().header.as_ref()?)?;
-        core_menu::is_collection(&item).then_some(item)
+        lists::can_keep(&item).then_some(item)
     }
 
     /// Whether the page's own menu has anything in it, so its dots show.

@@ -2420,7 +2420,8 @@ impl App {
         let Some(asked) = self.show_kept(generation, route) else { return };
         let (http, cookie) = (self.http.clone(), self.settings.borrow().spotify_cookie.clone());
         self.api.run(move || {
-            let result = spotify::page(&http, &cookie, &id);
+            let downloaded = || offline::lists::here(&id).filter(|_| !asked.behind).map(|page| (page, Vec::new()));
+            let result = spotify::page(&http, &cookie, &id).or_else(|error| downloaded().ok_or(error));
             on_ui(move |app| app.page_came(asked, result));
         });
     }

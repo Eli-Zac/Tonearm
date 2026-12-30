@@ -20,7 +20,7 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{mpsc, Mutex, OnceLock};
+use std::sync::{mpsc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const PATHFINDER: &str = "https://api-partner.spotify.com/pathfinder/v2/query";
@@ -1398,6 +1398,12 @@ pub fn is_playlist(id: &str) -> bool {
     id == LIKED || id.starts_with(&format!("{PREFIX}playlist:"))
 }
 
+/// Whether a browse id is a Spotify page of songs: a playlist, Liked Songs
+/// or an album.
+pub fn has_songs(id: &str) -> bool {
+    is_playlist(id) || id.starts_with(ALBUM_PAGE)
+}
+
 /// How the browse ids of an artist's and an album's page start: Spotify's
 /// own names for them.
 pub const ARTIST_PAGE: &str = "spotify:artist:";
@@ -2024,7 +2030,13 @@ fn best_of(
 /// The row keeps Spotify's names and cover either way; only the sound
 /// comes from the video. Remembered either way, unless a search failed and
 /// nothing was found: then `known` still says it has not been looked for.
+/// A song being looked for already, as by its page while the list downloads,
+/// is waited for, not searched for twice.
 pub fn find(client: &Client, track: &Track) -> Option<Item> {
+    let _looking = Looking::at(&track.id);
+    if let Some(found) = known(track) {
+        return found;
+    }
     if let Some(item) = crate::your_songs::kept(client).and_then(|songs| yours(track, &songs)) {
         remember(track, Some(&item));
         return Some(item);
@@ -2034,6 +2046,30 @@ pub fn find(client: &Client, track: &Track) -> Option<Item> {
         remember(track, found.as_ref());
     }
     found
+}
+
+/// The songs being looked for, by track id: one of each at a time.
+struct Looking(String);
+
+static LOOKING: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static FOUND: Condvar = Condvar::new();
+
+impl Looking {
+    fn at(id: &str) -> Self {
+        let mut ids = LOOKING.lock().unwrap_or_else(|e| e.into_inner());
+        while ids.iter().any(|other| other == id) {
+            ids = FOUND.wait(ids).unwrap_or_else(|e| e.into_inner());
+        }
+        ids.push(id.to_string());
+        Looking(id.to_string())
+    }
+}
+
+impl Drop for Looking {
+    fn drop(&mut self) {
+        LOOKING.lock().unwrap_or_else(|e| e.into_inner()).retain(|id| *id != self.0);
+        FOUND.notify_all();
+    }
 }
 
 /// `find`'s searches: what they found, and whether that is worth keeping.

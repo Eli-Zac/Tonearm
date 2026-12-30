@@ -39,7 +39,8 @@ impl PageDownload {
 /// The state of the page with these songs. `list` is its page id, for one
 /// that downloads whole. None with no songs to download.
 pub fn of(list: Option<&str>, songs: &[String]) -> Option<PageDownload> {
-    let asking = list.is_some_and(lists::is_asked);
+    let to_find = list.and_then(lists::to_find);
+    let asking = to_find.is_some();
     let wanted = asking || list.is_some_and(lists::is_kept);
     let queued = waiting::queued();
     let parts: Vec<Part> = songs
@@ -49,11 +50,13 @@ pub fn of(list: Option<&str>, songs: &[String]) -> Option<PageDownload> {
             _ if queued.contains(id) => Part::Coming(progress(id)),
             _ => Part::Missing,
         })
+        // A Spotify list's songs aren't on the page's list until found.
+        .chain(std::iter::repeat_n(Part::Missing, to_find.unwrap_or(0)))
         .collect();
     state(&parts, wanted, asking, waiting::held())
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 enum Part {
     Saved,
     Coming(f32),
@@ -111,6 +114,7 @@ mod tests {
     fn a_page_answers_the_moment_it_is_asked_for() {
         assert_eq!(said(&[Missing, Missing], false, true), (Step::Coming, "Downloading 0%".into()));
         assert_eq!(said(&[Missing, Saved], true, false).0, Step::NotYet, "kept, with nothing coming");
+        assert_eq!(said(&[Saved, Coming(0.0), Missing, Missing], true, true), (Step::Coming, "Downloading 25%".into()), "some still to be found");
     }
 
     #[test]
