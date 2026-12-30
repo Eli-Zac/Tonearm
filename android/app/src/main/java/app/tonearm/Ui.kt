@@ -105,6 +105,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.lifecycle.repeatOnLifecycle
+import uniffi.tonearm_android.isNetworkFailure
 import uniffi.tonearm_android.Blank
 import uniffi.tonearm_android.DjHeader
 import uniffi.tonearm_android.DownloadStep
@@ -3275,6 +3277,17 @@ private fun PageViewBody(
             attempt++
         }
     }
+    // And one that failed while the phone slept, which holds back an app's
+    // connection without calling it gone, once Tonearm is back on screen.
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle, key) {
+        lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+            if (Connection.online && error?.let(::isNetworkFailure) == true) {
+                error = null
+                attempt++
+            }
+        }
+    }
     // More shelves scrolled into: kept with the page.
     LaunchedEffect(key, page) { page?.takeIf { it.shelves.none { s -> s.blank } }?.let { PageCache.update(key, it) } }
     val shown = remember(page, above) { page?.under(above) }
@@ -3288,18 +3301,23 @@ private fun PageViewBody(
     val drawn: PageRows? = when {
         // A page that keeps its top while loading keeps it on failing too:
         // Library's way to Downloads stays there offline.
+        // On the list, so what doesn't fit over the player scrolls.
         error != null && shown == null -> {
-            Column(Modifier.fillMaxSize()) {
-                if (topWhileLoading) top?.invoke(null)
-                LoadFailed(
-                    error!!,
-                    onDownloads = { actions.open(DOWNLOADS_ROUTE, null, "Downloads") },
-                ) {
-                    error = null
-                    attempt++
+            val message = error!!
+            val kept = topWhileLoading && top != null
+            PageRows {
+                if (kept) item(key = "top", contentType = "top") { top(null) }
+                item(key = "failed") {
+                    LoadFailed(
+                        message,
+                        onDownloads = { actions.open(DOWNLOADS_ROUTE, null, "Downloads") },
+                        modifier = if (kept) Modifier.fillMaxWidth() else Modifier.fillParentMaxSize(),
+                    ) {
+                        error = null
+                        attempt++
+                    }
                 }
             }
-            null
         }
         shown == null -> {
             val standIn = remember(key, blank) { blankPage?.invoke() ?: uniffi.tonearm_android.blankPage(blank, actions.signedIn) }
@@ -4027,11 +4045,11 @@ fun LogoLoader(modifier: Modifier = Modifier, width: Dp = 56.dp) {
 }
 
 @Composable
-fun LoadFailed(message: String, onDownloads: () -> Unit, onRetry: () -> Unit) {
+fun LoadFailed(message: String, onDownloads: () -> Unit, modifier: Modifier = Modifier.fillMaxSize(), onRetry: () -> Unit) {
     val online = Connection.online
     val said = remember(message, online) { uniffi.tonearm_android.cannotLoad(message, online) }
     Column(
-        Modifier.fillMaxSize().padding(32.dp),
+        modifier.padding(32.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {

@@ -54,7 +54,7 @@ fun MoodsGrid(core: Core, state: androidx.compose.foundation.lazy.LazyListState 
     val pinned = LocalPinnedHeight.current
     if (shown == null) {
         Box(Modifier.padding(top = pinned)) {
-            error?.let { LoadFailed(it, onDownloads, retry) } ?: MoodsSkeleton()
+            error?.let { LoadFailed(it, onDownloads, onRetry = retry) } ?: MoodsSkeleton()
         }
         return
     }
