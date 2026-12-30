@@ -37,6 +37,7 @@ mod now_panel;
 mod pages;
 mod party;
 mod playing;
+mod playing_bars;
 mod playing_from;
 mod profile;
 mod put_back;

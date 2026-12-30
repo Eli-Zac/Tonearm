@@ -1104,15 +1104,6 @@ impl App {
         }
     }
 
-    /// Shuffles Liked Music, from Home's top. Its button waits meanwhile.
-    pub(crate) fn shuffle_likes(self: &Rc<Self>) {
-        self.set_starting("VLLM");
-        self.collection(
-            Item { kind: Kind::Playlist, title: "Liked Music".into(), browse_id: Some("VLLM".into()), ..Item::default() },
-            Then::Shuffle,
-        );
-    }
-
     /// Fetches an album or playlist, then plays or shuffles it.
     fn collection(self: &Rc<Self>, item: Item, then: Then) {
         let from = PlayingFrom::item(&item);

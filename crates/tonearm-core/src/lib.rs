@@ -66,6 +66,7 @@ pub mod lyrics_share;
 pub mod menu;
 pub mod mix;
 pub mod plain;
+pub mod playing_bars;
 /// UI-agnostic editor state and picture data for playlist transitions.
 pub mod mix_editor;
 pub mod mix_report;

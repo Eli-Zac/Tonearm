@@ -89,6 +89,7 @@ mod you;
 use tonearm_core::item_line::{self, List};
 use tonearm_core::liked_by;
 use tonearm_core::now_panel;
+use tonearm_core::playing_bars;
 pub(crate) use tonearm_core::plain::plain;
 use tonearm_core::sleep;
 use tonearm_core::settings::{
@@ -166,9 +167,12 @@ mod page_key_tests {
 
 const SLOW_TICK: Duration = Duration::from_millis(250);
 const FAST_TICK: Duration = Duration::from_millis(33);
-/// How often the playing bars move. Each move redraws the whole window,
-/// so they step like a level meter instead of running at the screen's rate.
-const BEAT_TICK: Duration = Duration::from_millis(66);
+/// How often the playing bars move. Each move redraws the whole window, so
+/// they only go as often as the lyrics' words while those move anyway, and
+/// step like a level meter in Performance mode.
+const BEAT_TICK: Duration = Duration::from_millis(33);
+const BEAT_WITH_WORDS: Duration = Duration::from_millis(16);
+const BEAT_SPARING: Duration = Duration::from_millis(66);
 /// How long the background takes to fade from one song's colours to the
 /// next's.
 const BACKDROP_FADE: Duration = Duration::from_millis(800);
@@ -1472,6 +1476,10 @@ pub enum ToastIcon {
     Mix = 9,
     Undone = 10,
     Playlist = 11,
+}
+
+fn bars_data([a, b, c, d]: playing_bars::Heights) -> BarsData {
+    BarsData { a, b, c, d }
 }
 
 impl App {
@@ -9056,13 +9064,20 @@ impl App {
 
     /// Starts or stops the playing bars.
     fn beat(&self, on: bool) {
-        self.steps.pace(Mover::Bars, on.then_some(BEAT_TICK));
+        let every = if self.steps.moves(Mover::Words) {
+            BEAT_WITH_WORDS
+        } else if self.ui.get_performance_choice() == 1 {
+            BEAT_SPARING
+        } else {
+            BEAT_TICK
+        };
+        self.steps.pace(Mover::Bars, on.then_some(every));
     }
 
     pub(crate) fn bars_step(&self) {
         static START: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
-        // Wraps after an hour, which shows as one skipped step.
-        self.ui.global::<Now>().set_beat((START.elapsed().as_millis() % 3_600_000) as i32);
+        let at = (START.elapsed().as_millis() % playing_bars::LOOP_MS as u128) as f32 / playing_bars::LOOP_MS as f32;
+        self.ui.global::<Now>().set_bars(bars_data(playing_bars::heights(at)));
     }
 
     /// What closing the window does: hide it in the tray, or quit.
@@ -12150,6 +12165,9 @@ translate: Cell::new(load_translate()),
     app.ui.set_sync_rows(ModelRc::from(app.sync_rows.clone()));
     app.show_recent_searches();
 
+    let resting = bars_data(playing_bars::RESTING);
+    app.ui.global::<Now>().set_bars_rest(resting.clone());
+    app.ui.global::<Now>().set_bars(resting);
     app.steps.begin(Rc::downgrade(&app), SLOW_TICK);
 
     online::watch(|online| on_ui(move |app| app.online_changed(online)));

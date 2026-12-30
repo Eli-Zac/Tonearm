@@ -145,12 +145,6 @@ impl App {
             let Some(item) = app.home_tile(i as usize) else { return };
             app.play_shortcut(item);
         });
-        let weak = Rc::downgrade(self);
-        global.on_shuffle_likes(move || {
-            if let Some(app) = weak.upgrade() {
-                app.shuffle_likes();
-            }
-        });
         self.look_at_clock();
         let weak = Rc::downgrade(self);
         self.home_top.borrow().timer.start(TimerMode::Repeated, LOOK, move || {

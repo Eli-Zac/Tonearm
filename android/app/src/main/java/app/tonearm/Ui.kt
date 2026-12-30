@@ -18,6 +18,10 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.foundation.clickable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.AnimatedContent
@@ -25,10 +29,6 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.drawscope.rotate
@@ -62,6 +62,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RectangleShape
@@ -2527,23 +2528,34 @@ fun PlayingArt(url: String, size: Dp, shape: Shape, playing: Boolean, width: Dp 
     }
 }
 
+/** The bars' movement, from the core: the desktop's own. */
+private val barsLook by lazy { uniffi.tonearm_android.playingBars() }
+
 /**
- * Three bars, as the desktop's `Bars`: moving while the song plays, still
- * at their resting heights while it is paused.
+ * Four bars swelling and sinking one after another while the song plays,
+ * settling at rest while it is paused, as the desktop's `Bars`.
  */
 @Composable
 fun PlayingBars(playing: Boolean, color: Color = Color.White, height: Dp = 16.dp) {
     val running = playing && LocalPageInSight.current
-    val time = if (running) {
-        rememberInfiniteTransition(label = "bars")
-            .animateFloat(0f, 3600f, infiniteRepeatable(tween(6_000, easing = LinearEasing)), label = "t").value
-    } else 0f
-    Row(Modifier.height(height), horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.Bottom) {
-        repeat(3) { i ->
-            val share = if (running) {
-                0.25f + 0.75f * kotlin.math.abs(kotlin.math.sin(Math.toRadians((time * (0.33f + i * 0.07f) + i * 70f).toDouble())).toFloat())
-            } else listOf(0.5f, 0.8f, 0.35f)[i]
-            Box(Modifier.width(3.5.dp).fillMaxHeight(share).clip(Tonearm.barShape).background(color))
+    val going = animateFloatAsState(if (running) 1f else 0f, tween(200), label = "bars going")
+    val look = barsLook
+    // Held where they are, not at the loop's start, as they settle.
+    val at = remember { mutableFloatStateOf(0f) }
+    if (running) LaunchedEffect(Unit) {
+        val since = withFrameMillis { it } - (at.floatValue * look.loopMs.toInt()).toLong()
+        while (true) withFrameMillis { at.floatValue = ((it - since) % look.loopMs.toLong()) / look.loopMs.toFloat() }
+    }
+    // Read only as it draws, so a step lays nothing out again.
+    Canvas(Modifier.size(15.dp, height)) {
+        val bar = 3.dp.toPx()
+        val place = at.floatValue * look.steps.size
+        val step = place.toInt() % look.steps.size
+        val (now, next) = look.steps[step] to look.steps[(step + 1) % look.steps.size]
+        repeat(4) { i ->
+            val moving = now[i] + (next[i] - now[i]) * (place - place.toInt())
+            val tall = size.height * (look.resting[i] + (moving - look.resting[i]) * going.value)
+            drawRoundRect(color, Offset(i * 4.dp.toPx(), size.height - tall), Size(bar, tall), CornerRadius(1.dp.toPx()))
         }
     }
 }

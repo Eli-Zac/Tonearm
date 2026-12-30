@@ -1297,6 +1297,19 @@ component IconBeside inherits Rectangle {
 }
 
 // What is playing, for every play button to compare its item against.
+export struct BarsData {
+    a: float,
+    b: float,
+    c: float,
+    d: float,
+}
+
+global BarHeights {
+    public pure function of(bars: BarsData, i: int) -> float {
+        return i == 0 ? bars.a : i == 1 ? bars.b : i == 2 ? bars.c : bars.d;
+    }
+}
+
 export global Now {
     // The video id of the current song.
     in property <string> song;
@@ -1308,9 +1321,10 @@ export global Now {
     // The key of the album, playlist or artist page that is open.
     in property <string> page;
     in property <bool> playing;
-    // A clock in ms for the playing bars, stepped from Rust while a song
-    // plays. animation-tick() would redraw at the screen's full rate.
-    in property <int> beat;
+    // The playing bars' heights, stepped from Rust while a song plays, and
+    // paused. animation-tick() would go on redrawing out of sight.
+    in property <BarsData> bars;
+    in property <BarsData> bars-rest;
     // During a crossfade: the song going out, and how far the mix has got,
     // 0 to 1. Its row draws the pulse on the line to the next song.
     in property <string> fade-from;
@@ -1463,26 +1477,29 @@ component DownloadRing inherits Rectangle {
     }
 }
 
-// Three bars bouncing like a level meter: what a play button shows while
-// its item plays. They stand still while paused, and only animate, and so
-// only redraw, while running.
+// What plays shows these: four bars swelling and sinking one after another,
+// as the core's `playing_bars` has them, on both apps. They settle at rest
+// while paused, and only redraw while running.
 component Bars inherits Rectangle {
     in property <bool> running;
     in property <color> tint: Theme.accent;
-    in property <length> bar: 3px;
-    property <length> gap: 2px;
-    width: bar * 3 + gap * 2;
+    property <length> bar: 3px;
+    property <length> gap: 1px;
+    property <float> going: root.running ? 1 : 0;
+    animate going { duration: 200ms; easing: ease-out; }
+    pure function share(i: int) -> float {
+        return BarHeights.of(Now.bars-rest, i) * (1 - root.going) + (root.going > 0 ? BarHeights.of(Now.bars, i) * root.going : 0);
+    }
+    width: root.bar * 4 + root.gap * 3;
     height: 14px;
-    // Bars only run while music plays, when Rust steps Now.beat.
-    property <float> t: running ? Now.beat : 0;
-    for i in 3: Rectangle {
+    for i in 4: Rectangle {
         x: i * (root.bar + root.gap);
-        width: root.bar;
-        height: root.height * (root.running
-            ? 0.25 + 0.75 * abs(sin((root.t * (0.33 + i * 0.07) + i * 70) * 1deg))
-            : (i == 1 ? 0.8 : i == 0 ? 0.5 : 0.35));
         y: root.height - self.height;
-        border-radius: root.bar / 2;
+        width: root.bar;
+        height: root.height * root.share(i);
+        // Drawn between pixels: snapped to them, so short a bar steps.
+        transform-rotation: 0.01deg;
+        border-radius: 1px;
         background: root.tint;
     }
 }
@@ -3343,7 +3360,7 @@ component PillButton inherits Rectangle {
     callback menu-clicked();
     property <length> chevron: root.split ? IconSize.control + 20px : 0px;
     property <bool> hot: ((touch.has-hover || chevron-touch.has-hover) && !Scroll.active) || (root.split && Opener.lights(root.absolute-position.x + root.width - root.chevron, root.absolute-position.y));
-    property <length> start: root.bars ? 36px : root.icon != "" || root.glyph != "" ? (root.small ? 38px : 42px) : root.end;
+    property <length> start: root.bars ? 38px : root.icon != "" || root.glyph != "" ? (root.small ? 38px : 42px) : root.end;
     property <length> end: root.quiet ? Edge.row : root.small ? 14px : 18px;
     height: stacked ? Menu.button : quiet ? 28px : small ? 32px : 36px;
     // As wide as its words need; given another width, they stay in its middle.
@@ -10385,7 +10402,6 @@ export global HomeTop {
     in property <[ItemData]> tiles;
     callback tile-open(int);
     callback tile-play(int);
-    callback shuffle-likes();
     // "3:50 left", from the player's two clocks.
     pure callback left(string, string) -> string;
     out property <length> hello-size: 50px;
@@ -13146,15 +13162,93 @@ component HomeTile inherits ArtRow {
     }
 }
 
-// Home's top, over the sky: the greeting, what to carry on with, and Quick
-// access's shortcuts, two rows of as many as fit, or four in one column.
+// The song in the player at Home's top, on a card of its own to carry on with.
+component ResumeCard inherits Rectangle {
+    in property <string> title;
+    in property <string> artist;
+    in property <string> left;
+    in property <bool> playing;
+    in property <image> art;
+    in property <bool> has-art;
+    in property <int> song;
+    callback toggle-play();
+    property <length> pad: 16px;
+    property <length> words-x: root.pad + cover.width + 14px;
+    property <length> words-w: root.width - root.words-x - root.pad;
+    height: 116px;
+    border-radius: Theme.radius;
+    background: #111217b8;
+    border-width: 1px;
+    border-color: #ffffff17;
+    cover := Art {
+        x: root.pad;
+        y: root.pad;
+        width: 84px;
+        height: 84px;
+        source: root.art;
+        has: root.has-art;
+        fades: true;
+        song: root.song;
+    }
+    Text {
+        x: root.words-x;
+        y: root.pad;
+        width: root.words-w;
+        height: 22px;
+        text: root.title;
+        color: Theme.text;
+        font-size: 16px;
+        font-weight: 600;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    Text {
+        x: root.words-x;
+        y: root.pad + 22px;
+        width: root.words-w;
+        height: 20px;
+        text: root.artist;
+        color: Theme.soft;
+        font-size: 14px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    button := PillButton {
+        x: root.words-x;
+        y: root.height - root.pad - self.height;
+        primary: true;
+        // As wide either way, so nothing beside it moves.
+        width: 114px;
+        text: root.playing ? "Pause" : "Resume";
+        glyph: root.playing ? Icons.pause : Icons.play;
+        glyph-fill: true;
+        clicked => { root.toggle-play(); }
+    }
+    Text {
+        x: button.x + button.width + 12px;
+        y: button.y;
+        width: root.width - self.x - root.pad;
+        height: button.height;
+        text: root.playing ? "" : root.left;
+        color: Theme.soft;
+        font-size: 14px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+// Home's top, over the sky: the greeting, the song to carry on with across
+// from it or, with no room there, under it, and Quick access's shortcuts,
+// two rows of as many as fit, or four in one column.
 component HomeTopRow inherits Rectangle {
     // The song in the player, if there is one.
     in property <string> title;
     in property <string> artist;
     in property <string> left;
     in property <bool> playing;
-    in property <bool> signed-in;
+    in property <image> art;
+    in property <bool> has-art;
+    in property <int> song-id;
     in property <int> rows;
     callback toggle-play();
     callback menu(int);
@@ -13165,49 +13259,41 @@ component HomeTopRow inherits Rectangle {
     property <bool> song: root.title != "";
     property <int> across: HomeTop.across(root.width);
     property <length> tile-w: (root.width - (root.across - 1) * HomeTop.tile-gap) / root.across;
+    property <bool> beside: root.width >= 780px;
+    property <length> card-w: min(root.width, 340px);
+    // Beside the card the greeting's middle is the card's.
+    property <length> hello-y: root.beside ? 108px : 52px;
     HelloLine {
         x: 0;
-        y: 65px;
-        width: root.width;
+        y: root.hello-y;
+        width: root.beside && root.song ? root.width - root.card-w - 24px : root.width;
         height: 64px;
     }
-    Text {
+    if !root.song: Text {
         x: 0;
-        y: 132px;
+        y: root.hello-y + 67px;
         width: root.width;
         height: 22px;
         opacity: LyricsIn.come(root.now, 1);
-        text: !root.song ? "Search for a song, or pick a mood below"
-            : root.title + (root.artist != "" ? " • " + root.artist : "") + (!root.playing && root.left != "" ? " • " + root.left : "");
+        text: "Search for a song, or pick a mood below";
         color: #fffffff2;
         font-size: 16px;
         vertical-alignment: center;
         overflow: elide;
     }
-    HorizontalLayout {
-        x: 0;
-        y: 172px;
-        height: 36px;
-        alignment: start;
-        spacing: 10px;
-        opacity: LyricsIn.come(root.now, 2);
-        if root.song: PillButton {
-            primary: true;
-            // As wide either way, so nothing beside it moves.
-            width: 114px;
-            text: root.playing ? "Pause" : "Resume";
-            glyph: root.playing ? Icons.pause : Icons.play;
-            glyph-fill: true;
-            clicked => { root.toggle-play(); }
-        }
-        if root.signed-in: PillButton {
-            over-picture: root.song;
-            primary: !root.song;
-            enabled: Now.starting != "VLLM";
-            text: "Shuffle your likes";
-            glyph: Icons.shuffle;
-            clicked => { HomeTop.shuffle-likes(); }
-        }
+    if root.song: ResumeCard {
+        x: root.beside ? root.width - self.width : 0px;
+        y: root.beside ? 82px : 132px;
+        width: root.card-w;
+        opacity: LyricsIn.come(root.now, 1);
+        title: root.title;
+        artist: root.artist;
+        left: root.left;
+        playing: root.playing;
+        art: root.art;
+        has-art: root.has-art;
+        song: root.song-id;
+        toggle-play => { root.toggle-play(); }
     }
     for tile[i] in HomeTop.tiles: HomeTile {
         x: mod(i, root.across) * (root.tile-w + HomeTop.tile-gap);
@@ -16760,7 +16846,9 @@ export component AppWindow inherits Window {
                                     artist: root.track-artist;
                                     playing: root.playing;
                                     left: root.playing ? "" : HomeTop.left(root.position-text, root.duration-text);
-                                    signed-in: root.signed-in;
+                                    art: root.track-thumb;
+                                    has-art: root.track-has-art;
+                                    song-id: root.track-song;
                                     rows: row.style;
                                     toggle-play => { root.toggle-play(); }
                                     menu(id) => { root.show-menu(12, id); }

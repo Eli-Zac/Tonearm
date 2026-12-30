@@ -177,7 +177,7 @@ fun SidebarContent(
                             13.sp,
                         )
                     }
-                    if (friend.playing) Bars(Tonearm.accent)
+                    if (friend.playing) PlayingBars(false, Tonearm.accent, height = 12.dp)
                     else if (friend.title.isNotEmpty()) Dim(friend.ago, 12.sp, modifier = Modifier.padding(start = 8.dp))
                 }
             }

@@ -390,7 +390,7 @@ private fun FriendRow(friend: FriendLine, hosting: Boolean, scope: CoroutineScop
     ) {
         // Listening now: bars; otherwise how long ago.
         Box(Modifier.padding(start = 8.dp)) {
-            if (friend.playing) Bars(Tonearm.accent) else Dim(friend.ago, 12.sp)
+            if (friend.playing) PlayingBars(false, Tonearm.accent, height = 12.dp) else Dim(friend.ago, 12.sp)
         }
         Box {
             Box(Modifier.size(36.dp).clip(Tonearm.iconShape).clickable { menu = true }, contentAlignment = Alignment.Center) { // round: the dots menu
@@ -471,16 +471,6 @@ internal fun InviteFriends(core: Core) {
                     }
                 }
             }
-        }
-    }
-}
-
-/** Three still bars, as the desktop shows a friend listening now. */
-@Composable
-internal fun Bars(color: Color) {
-    Row(Modifier.height(12.dp), horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.Bottom) {
-        listOf(0.5f, 0.8f, 0.35f).forEach { h ->
-            Box(Modifier.width(3.dp).fillMaxHeight(h).clip(Tonearm.barShape).background(color))
         }
     }
 }
