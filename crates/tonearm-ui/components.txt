@@ -34,7 +34,7 @@ ChoiceRow: A playlist in Add to playlist: its picture, name and, under it, its s
 ChoiceSetting: A setting with a few choices, as YouTube Music has them: its title, the choice it has now on the line under it, and an arrow at the end.
 CloseButton: A round button with a cross, to close a panel.
 CollabMemberRow: A member on the Collaborate panel: a shared ArtRow, their avatar, name and role.
-CollabSwitchRow: A switch on the Collaborate panel: its title and line on the left, 12 pixels in, as an Overlay row is, and the switch at the end.
+CollabSwitchRow: A switch on the Collaborate panel: its title and line on the left and the switch at the end, `side` in from its edges.
 ColumnRule: A divider between two column titles, shown while the header is hovered.
 ColumnTitle: "# Title  Album" above a track list.
 ComesIn: Whatever is in it fades in as Home does, in its turn by where it is.
@@ -122,11 +122,11 @@ MixVocalsHandle: Where a song's singing stops or starts in the mix picture: a li
 MoreButton: A round button with three dots that opens a menu at itself.
 NavItem: A line of the side menu: icon and label.
 OdoDigit: One wheel of a number that turns as an odometer's does, at `turns` steps of its own digit (the last digit of the count).
-Overlay: A card over the window, framed the same way for every overlay: the page dimmed under it, the card's corners, border and shadow, the title and what it is about on `Edge.overlay-text`, and the content (its children) below on `Edge.overlay`.
-OverlayAction: An overlay's row for making a new one, laid as the rows of the list under it: a plus on a tile where their pictures are, and the words on their edge.
-OverlayField: A Field in an overlay: its box starts and ends on the card's edge, as every other filled box there does, with its text inside.
-OverlayLinkRow: A row in an overlay that opens something else, as ChoiceSetting with `in-overlay` looks: a title, a line under it and an arrow, its hover filling it edge to edge, in line with the fields.
-OverlayWords: Words or a picture loose in an overlay's content, not in a box: a box's room in from the content's edge, on the title's line and the words in the boxes around them.
+Overlay: A card over the window, framed the same way for every overlay: the page dimmed under it, the card's corners, border and shadow, the title, what it is about and the content (its children), all on `Edge.overlay`.
+OverlayAction: An overlay's row for making a new one, one of the rows of the list under it: a shared ArtRow with a plus on a tile where their pictures are.
+OverlayField: A Field in an overlay: its box starts and ends on the card's edge, as everything else there does.
+OverlayLinkRow: A row in an overlay that opens something else, as ChoiceSetting with `in-overlay` looks: a title, a line under it and an arrow. Goes in an OverlayRow.
+OverlayRow: Around a row with a hover in an overlay, or a scrolling list of them: lets the hover past the card's edge at both sides, so what is in the row is on it.
 PageFind: The search in a list page: the glass at the right of its actions, which opens leftwards into a field and leaves out the songs that don't match.
 PageRow: A row of a page.
 PageTitle: The top of a page that lies over the one last opened: its name, what it is about, and what it is set or started with.
@@ -179,7 +179,7 @@ SongDrop: Takes a dragged song in.
 SongGap: Over a list's row while a song is dragged: takes it in above or under the row, whichever is nearer, with a line there.
 SongGrid: Songs four to a column, three columns across, paging sideways.
 SongName: The name of a song that can be dragged: underlined while the mouse is on it.
-SongPickRow: A song offered in an overlay, lined up with the overlay's search.
+SongPickRow: A song offered in an overlay, the size of a list page's.
 SongRow: A song in a list, with the transition under it in a mix.
 SongSource: Makes what is in it a song that can be dragged, from anywhere on it: a press that stays put still clicks what is under it.
 SortButton: The sort's name and the view's icon, at the right of a list page's actions.

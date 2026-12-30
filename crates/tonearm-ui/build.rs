@@ -244,7 +244,7 @@ fn check_components(path: &str, list: &str) {
 
 /// Stops the build when an `Overlay` is missing from `overlay-open` (one
 /// left out could not be scrolled up: the page under it took the scroll),
-/// leaves the two edges every overlay keeps, or opens from a button without
+/// leaves the one edge every overlay keeps, or opens from a button without
 /// growing out of it. And when a raised card is made anywhere but in it.
 fn check_overlays(path: &str) {
     let text = std::fs::read_to_string(path).expect("ui/app.slint");
@@ -278,9 +278,8 @@ fn check_overlays(path: &str) {
         }
         at += line.len();
     }
-    // Every overlay on the same two edges (Edge.overlay for its boxes,
-    // Edge.overlay-text for its words): no edge of its own, and no words
-    // loose in its content, which would sit on the boxes' edge.
+    // Every overlay on the same edge (Edge.overlay): none of its own, and a
+    // row with a hover in an OverlayRow, or what is in it sits further in.
     let lines: Vec<&str> = text.lines().collect();
     let mut wrong = Vec::new();
     let mut i = 0;
@@ -302,10 +301,10 @@ fn check_overlays(path: &str) {
                 if inner.starts_with("inset: ") && inner != "inset: 0px;" {
                     wrong.push(format!("  ui/app.slint:{}: an edge of its own ({inner})", j + 1));
                 }
-                // `Text {`, `if …: Text {` or `for …: Text {` straight in the content.
-                let element = inner.rsplit(": ").next().unwrap_or(inner);
-                if element == "Text {" || inner == "Text {" {
-                    wrong.push(format!("  ui/app.slint:{}: loose words; put them in OverlayWords", j + 1));
+                // `Row {`, `if …: Row {` or `for …: Row {` straight in the content.
+                let element = inner.split(" {").next().unwrap_or(inner).rsplit(": ").next().unwrap_or(inner);
+                if ["PlaylistPickRow", "SongPickRow", "CollabMemberRow", "OverlayLinkRow", "ChoiceSetting"].contains(&element) {
+                    wrong.push(format!("  ui/app.slint:{}: a row outside an OverlayRow ({element})", j + 1));
                 }
             }
             depth += lines[j].matches('{').count() as i32 - lines[j].matches('}').count() as i32;
@@ -315,7 +314,7 @@ fn check_overlays(path: &str) {
     }
     if !wrong.is_empty() {
         panic!(
-            "overlays keep to Edge.overlay for boxes and Edge.overlay-text for words (CLAUDE.md, UI):\n{}",
+            "overlays keep all but a row's hover on Edge.overlay (CLAUDE.md, UI):\n{}",
             wrong.join("\n")
         );
     }

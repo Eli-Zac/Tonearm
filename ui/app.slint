@@ -1770,12 +1770,10 @@ global Edge {
     // How far in from its right side a scrolling list's rows end: 8 px clear
     // of its `ScrollThumb`, as a page's rows are (`page` - `row`).
     out property <length> thumb: self.thumb-room + 8px;
-    // An overlay's two edges, the same on every one: its filled boxes
-    // (fields, rows' hovers, buttons) start and end on `overlay`, and its
-    // words and pictures (title, text, a row's art) a box's room further
-    // in, on `overlay-text`, in line with the words inside the boxes.
-    out property <length> overlay: 16px;
-    out property <length> overlay-text: 28px;
+    // An overlay's one edge, the same on every one and on both sides: all
+    // there is to see in it (title, fields, art, ticks, buttons) starts and
+    // ends on it. Only a row's hover goes past, by `row` (`OverlayRow`).
+    out property <length> overlay: 24px;
 }
 
 // A row with a cover: its height is the cover and the same room above and
@@ -1787,8 +1785,6 @@ export global CoverRows {
     out property <length> height: self.art + 2 * Edge.row;
     // A song on a list page, with the small cover.
     out property <length> song: self.small-art + 2 * Edge.row;
-    // An overlay's, its cover in line with the words in the boxes above it.
-    out property <length> overlay: self.small-art + 2 * Edge.box;
 }
 
 // The side menu. Folding it keeps every cover and icon where it was: it
@@ -3755,14 +3751,16 @@ component ChoiceRow inherits Rectangle {
     // A switch at the end, `on` or off: a click anywhere on the row flips it.
     in property <bool> switch;
     in property <bool> on;
+    // The room before its icon: a menu's, or `Edge.row` in an OverlayRow.
+    in property <length> side: Edge.box;
     callback clicked;
     height: 52px;
     border-radius: 8px;
     background: enabled && (touch.has-hover && !Scroll.active) ? Theme.hover : transparent;
     animate background { duration: Fade.hover; }
     HorizontalLayout {
-        padding-left: 12px;
-        padding-right: 12px;
+        padding-left: root.side;
+        padding-right: root.side;
         spacing: 14px;
         opacity: root.enabled ? 1 : 0.38;
         Rectangle {
@@ -5141,9 +5139,8 @@ component ChoiceSetting inherits Rectangle {
     in property <bool> fixed;
     // Room round it inside its card. Its hover shows across all of it.
     in property <length> inset: 20px;
-    // In an overlay, as a menu row: its hover fills it edge to edge, in
-    // line with the fields, with menu rows' colour and corners, and its
-    // words a box's room in, as the fields' are.
+    // In an overlay, in an OverlayRow: its hover fills it edge to edge, with
+    // menu rows' colour and corners, and its words are on the card's edge.
     in property <bool> in-overlay;
     // How far the hover reaches past the row in a card. A row whose text
     // sits close to its edges (a small inset, to line up with the rows
@@ -5151,7 +5148,7 @@ component ChoiceSetting inherits Rectangle {
     // hover's edge: left at the row's own bounds, an inset of 0 drew the
     // hover flush against the title.
     property <length> reach: root.in-overlay ? 0px : max(0px, 12px - root.inset);
-    property <length> side: root.in-overlay ? Edge.box : root.inset;
+    property <length> side: root.in-overlay ? Edge.row : root.inset;
     property <int> picks: Choice.picks;
     changed picks => {
         if Choice.owner == root.title {
@@ -5273,7 +5270,7 @@ component TextButton inherits Rectangle {
 }
 
 // A Field in an overlay: its box starts and ends on the card's edge, as
-// every other filled box there does, with its text inside.
+// everything else there does.
 component OverlayField inherits Rectangle {
     in property <string> placeholder;
     in-out property <string> text <=> field.text;
@@ -5284,40 +5281,6 @@ component OverlayField inherits Rectangle {
         width: root.width;
         placeholder: root.placeholder;
         accepted(text) => { root.accepted(text); }
-    }
-}
-
-// An overlay's row for making a new one, laid as the rows of the list under
-// it: a plus on a tile where their pictures are, and the words on their edge.
-component OverlayAction inherits Rectangle {
-    in property <string> text;
-    callback clicked;
-    height: 56px;
-    border-radius: 8px;
-    background: (touch.has-hover && !Scroll.active) ? Theme.hover : transparent;
-    animate background { duration: Fade.hover; }
-    LogoTile {
-        x: Edge.box;
-        y: (parent.height - self.height) / 2;
-        width: 44px;
-        height: 44px;
-        border-radius: Theme.cover-corner(self.height);
-        stroke: "M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0 M12 8V16 M8 12H16";
-    }
-    Text {
-        x: Edge.box + 44px + 14px;
-        width: parent.width - self.x - Edge.box;
-        height: 100%;
-        text: root.text;
-        color: Theme.text;
-        font-size: 15px;
-        font-weight: 600;
-        vertical-alignment: center;
-        overflow: elide;
-    }
-    touch := TouchArea {
-        mouse-cursor: Scroll.active ? default : pointer;
-        clicked => { root.clicked(); }
     }
 }
 
@@ -5484,394 +5447,12 @@ component FrameButtons inherits Rectangle {
     }
 }
 
-// A card over the window, framed the same way for every overlay: the page
-// dimmed under it, the card's corners, border and shadow, the title and
-// what it is about on `Edge.overlay-text`, and the content (its children)
-// below on `Edge.overlay`. In the content, filled boxes (fields, rows with
-// their hover, buttons) take its full width, and their words sit a box's
-// room in; loose words and pictures go in `OverlayWords`, which puts them
-// on the same line as those. Centred over the dimmed page, as dialogs are, or
-// `anchored` at what was pressed (`Opener`: a button, or the point of a right
-// click), with the page left undimmed. Its place is worked out here alone, for
-// every one: under the button, or over it when only that has the room. With
-// room in neither it goes on the roomier side and scrolls, or beside the
-// button where that would leave too little. It never covers the button. A
-// click outside or Escape calls `closed`. No taller than `max-card-height`: past it the
-// content scrolls between the title and the footer's buttons, which stay,
-// with a line against each.
-// An anchored one never holds up the rest of the window: a click off it closes
-// it and also does what it is on. Its button only closes it, or with
-// `own-button` is pressed as ever, for one that does the closing itself. With
-// `holds`, for a menu opened inside a dialog, a click off only closes the menu.
-// An anchored one grows out of its button (`Opener`) and goes back into it: a
-// `Pop` named after what opens it (`new-pop` for `new-open`) keeps it there
-// meanwhile.
-// One that `hovers` is up while the mouse is on its `button` or on it (`over`),
-// centred on the button. It never takes the keyboard, nor any press off it.
-// Anchored with no title, about or search it is a menu, on `Menu`'s measures.
-// A list to pick from has its search box and its row for a new one (`search`
-// and `action`) over the scrolling rows too, all on the title's edge.
-component Overlay inherits Rectangle {
-    in property <string> title;
-    // A line or more under the title, saying what it is about.
-    in property <string> about;
-    // A tag at the title's end. Empty for none.
-    in property <string> tag;
-    in property <bool> tag-busy;
-    in property <bool> tag-quiet;
-    in property <bool> tag-action;
-    callback tag-clicked();
-    in property <bool> own-button;
-    in property <bool> holds;
-    // The press it was opened by, for one that opens as the mouse goes down:
-    // that press reaches it once it is open, and isn't one off it.
-    in property <int> opened-on: -1;
-    property <bool> through: root.anchored && !root.holds;
-    in property <bool> hovers;
-    in property <{x: length, y: length, width: length, height: length}> button;
-    // Over the gap to its button too.
-    out property <bool> over: root.hovers && Pointer.over(root.absolute-position.x + card.x, root.absolute-position.y + card.y - (root.side-of == OverlaySide.below ? root.gap : 0px), card.width, card.height + root.gap);
-    in property <bool> anchored;
-    in property <bool> open: true;
-    in property <float> pop: 1;
-    // Its button, kept from when it opened: others are pressed meanwhile.
-    property <length> from-x;
-    property <length> from-y;
-    property <length> from-width;
-    property <length> from-height;
-    function take-opener() {
-        if root.hovers {
-            root.from-x = root.button.x;
-            root.from-y = root.button.y;
-            root.from-width = root.button.width;
-            root.from-height = root.button.height;
-            return;
-        }
-        root.from-x = Opener.x;
-        root.from-y = Opener.y;
-        root.from-width = Opener.width;
-        root.from-height = Opener.height;
-        if root.anchored {
-            Opener.opened(root.from-x, root.from-y);
-        }
-    }
-    // When it opened: a click off a dialog closes it only once it has been
-    // there a moment, or the second of a double click would.
-    property <duration> opened-at;
-    init => {
-        root.opened-at = animation-tick();
-        root.take-opener();
-    }
-    // Opened again elsewhere while still open.
-    changed opened-on => {
-        if root.open {
-            root.take-opener();
-        }
-    }
-    changed open => {
-        if self.open {
-            root.opened-at = animation-tick();
-            root.take-opener();
-            if !root.hovers {
-                keys.focus();
-            }
-        } else if !root.hovers {
-            Opener.closed(root.from-x, root.from-y);
-        }
-    }
-    in property <length> card-width: 400px;
-    // Only rows, hanging from their button: a menu, as the others are.
-    property <bool> menu: root.anchored && root.title == "" && root.about == "" && root.search-placeholder == "";
-    // Where the content starts and ends: 0 for one that lays out the whole
-    // card itself, as the update's banner does.
-    in property <length> inset: root.menu ? Menu.pad : Edge.overlay;
-    // Room between the content's children.
-    in property <length> spacing: root.menu ? Menu.gap : 0px;
-    in property <length> max-card-height: 600px;
-    // How close to the window's edges it comes, and to its button. A right
-    // click's point has no size, and its menu starts right there.
-    property <length> clear: root.menu ? 8px : 24px;
-    property <length> gap: root.from-width > 0px ? 6px : 0px;
-    property <length> from-right: root.from-x + root.from-width;
-    property <length> from-bottom: root.from-y + root.from-height;
-    property <length> room-below: root.height - root.clear - root.gap - root.from-bottom;
-    property <length> room-above: root.from-y - root.gap - root.clear;
-    property <length> room-right: root.width - root.clear - root.gap - root.from-right;
-    property <length> room-left: root.from-x - root.gap - root.clear;
-    // Shorter than it asks for, but still with rows enough to be of use.
-    property <length> short: 400px;
-    property <OverlaySide> side-of: card.wants <= root.room-below ? OverlaySide.below
-        : card.wants <= root.room-above ? OverlaySide.above
-        : max(root.room-below, root.room-above) < min(card.wants, root.short) && card.width <= max(root.room-right, root.room-left) ? OverlaySide.beside
-        : root.room-below >= root.room-above ? OverlaySide.below : OverlaySide.above;
-    // A menu's second list, beside it and level with the row that opened it,
-    // whose place in the content is `side-y`. Empty for none.
-    in property <[MenuEntry]> side;
-    in property <length> side-y;
-    callback side-over();
-    callback side-picked(int);
-    // The footer's buttons, on the right under the content, which scrolls
-    // above them: `secondary-text` (as Cancel) beside `primary-text` (as
-    // Done). Either left empty has no button.
-    in property <string> primary-text;
-    in property <string> secondary-text;
-    callback primary();
-    callback secondary();
-    // A search box under the title, shown when it has a placeholder.
-    in property <string> search-placeholder;
-    in-out property <string> search;
-    callback search-edited(string);
-    // A row under that for making a new one.
-    in property <string> action-text;
-    callback action();
-    // The content's room, kept however much is in it, so the card holds
-    // still while a list loads or is narrowed. 0 fits the content.
-    in property <length> body-height: 0px;
-    // The lines where the scrolling content goes under the title and over
-    // the footer. On their own they show when there is something to scroll,
-    // and always on a list to pick from, so they don't come and go as it is
-    // narrowed. An overlay better with or without them says so here.
-    in property <bool> lines: root.action-text != "" || body.content-height > body.height + 1px;
-    changed search => {
-        body.content-y = 0;
-        root.search-edited(root.search);
-    }
-    callback closed();
-    // Only a centred dialog dims the page. One anchored to its button
-    // leaves it as it is, and a click anywhere off it still closes it.
-    background: root.anchored ? transparent : #000000.with-alpha(0.6 * root.pop);
-    property <int> presses: Presses.count;
-    changed presses => {
-        // On its button, that click closes it.
-        if root.open && root.through && !root.hovers && root.presses != root.opened-on && !Pointer.over(root.from-x, root.from-y, root.from-width, root.from-height)
-            && !Pointer.over(card.absolute-position.x, card.absolute-position.y, card.width, card.height)
-            && !(root.side.length > 0 && Pointer.over(root.absolute-position.x + root.side-x, root.absolute-position.y + root.side-top, card.width, root.side-height)) {
-            root.closed();
-        }
-    }
-    // Where the list beside it is.
-    property <length> side-height: min(Menu.height(root.side.length), root.height - 16px);
-    // On the right, or the left where there is no room.
-    property <length> side-x: card.x + card.width * 2 + 4px <= root.width - 8px ? card.x + card.width + 4px : max(8px, card.x - card.width - 4px);
-    property <length> side-top: max(8px, min(root.height - root.side-height - 8px, card.y + body.y + body.content-y + root.side-y - Menu.pad));
-    // Over the whole window, or its button alone.
-    if root.open && !root.hovers && !(root.through && root.own-button): TouchArea {
-        x: root.through ? root.from-x - root.absolute-position.x : 0px;
-        y: root.through ? root.from-y - root.absolute-position.y : 0px;
-        width: root.through ? root.from-width : root.width;
-        height: root.through ? root.from-height : root.height;
-        mouse-cursor: root.anchored && Opener.lit ? pointer : default;
-        clicked => { if root.anchored || animation-tick() - root.opened-at > 400ms { root.closed(); } }
-        // The page under a dialog stays where it is.
-        scroll-event(event) => { root.anchored ? reject : accept }
-        pointer-event(event) => {
-            if root.anchored && event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
-                root.closed();
-            }
-        }
-    }
-    // Over a dialog's dimmed page the window still moves by its top.
-    if root.open && !root.anchored: BarGrip {
-        x: 0;
-        y: 0;
-        width: root.width;
-        height: 64px;
-        tapped => { if animation-tick() - root.opened-at > 400ms { root.closed(); } }
-    }
-    keys := FocusScope {
-        // Otherwise, once it has lost focus, it takes the next press
-        // itself to get it back, and a click off the card never reaches
-        // the TouchArea under it: the overlay wouldn't close.
-        focus-on-click: false;
-        init => { if !root.hovers { self.focus(); } }
-        key-pressed(event) => {
-            if root.open && event.text == Key.Escape {
-                root.closed();
-                return accept;
-            }
-            reject
-        }
-        card := RaisedCard {
-            menu: root.menu;
-            property <float> least: root.anchored ? 0.08 : 0.95;
-            transform-scale: self.least + (1 - self.least) * root.pop;
-            transform-origin: {
-                x: !root.anchored ? self.width / 2
-                    : root.side-of == OverlaySide.beside ? (self.x > root.from-x ? root.from-right : root.from-x) - self.x
-                    : root.from-x + root.from-width / 2 - self.x,
-                // The button's edge towards the card, which so never covers
-                // it and takes the mouse off it.
-                y: !root.anchored ? self.height / 2
-                    : root.side-of == OverlaySide.beside ? root.from-y + root.from-height / 2 - self.y
-                    : (root.side-of == OverlaySide.below ? root.from-bottom : root.from-y) - self.y,
-            };
-            opacity: min(1, root.pop * 3);
-            width: min(root.card-width, root.width - 48px);
-            // As tall as what it holds, but never past the window's edges
-            // (24 px clear of each): what doesn't fit scrolls under the
-            // title (`body`), so no overlay can run off the screen.
-            property <length> bottom-pad: root.menu ? Menu.pad : Edge.overlay;
-            property <length> head: root.title == "" && root.about == "" ? root.inset : about-text.y + about-text.height + 16px;
-            property <length> search-room: root.search-placeholder == "" ? 0px : 48px;
-            property <length> action-room: root.action-text == "" ? 0px : 61px;
-            property <length> top: self.head + self.search-room + self.action-room;
-            property <bool> has-footer: root.primary-text != "" || root.secondary-text != "";
-            property <length> footer-height: self.has-footer ? 52px : 0px;
-            property <length> wants: min(self.top + (root.body-height > 0px ? root.body-height : content.preferred-height) + self.footer-height + self.bottom-pad, root.max-card-height, root.height - 48px);
-            height: !root.anchored || root.side-of == OverlaySide.beside ? self.wants
-                : min(self.wants, root.side-of == OverlaySide.below ? root.room-below : root.room-above);
-            // Its edge on the button's, reaching towards the window's middle.
-            // From a point it opens to the right, unless there is no room.
-            property <bool> rightwards: root.from-width > 0px ? root.from-x + root.from-width / 2 < root.width / 2 : self.width <= root.room-right;
-            x: !root.anchored ? (root.width - self.width) / 2
-                : max(root.clear, min(root.width - self.width - root.clear,
-                    root.side-of == OverlaySide.beside ? (self.width <= root.room-right ? root.from-right + root.gap : root.from-x - root.gap - self.width)
-                    : root.hovers ? root.from-x + (root.from-width - self.width) / 2
-                    : self.rightwards ? root.from-x : root.from-right - self.width));
-            y: !root.anchored ? (root.height - self.height) / 2
-                : root.side-of == OverlaySide.below ? root.from-bottom + root.gap
-                : root.side-of == OverlaySide.above ? root.from-y - root.gap - self.height
-                : max(root.clear, min(root.height - self.height - root.clear, root.from-y));
-            // Placed one under another rather than in a layout, as a layout
-            // under-counts the lines of wrapped text, and the card came out
-            // short.
-            title-text := Text {
-                x: Edge.overlay-text;
-                y: Edge.overlay;
-                width: parent.width - Edge.overlay-text * 2;
-                height: root.title == "" ? 0px : self.preferred-height;
-                text: root.title;
-                color: Theme.text;
-                font-size: 20px;
-                font-weight: 700;
-                wrap: word-wrap;
-            }
-            LiveTag {
-                x: parent.width - Edge.overlay-text - self.width;
-                y: title-text.y + (title-text.height - self.height) / 2;
-                says: root.tag;
-                says-busy: root.tag-busy;
-                says-quiet: root.tag-quiet;
-                action: root.tag-action && root.tag != "";
-                clicked => { root.tag-clicked(); }
-                fill: Theme.text;
-            }
-            about-text := Text {
-                x: Edge.overlay-text;
-                y: title-text.y + title-text.height + (root.about == "" ? 0px : 8px);
-                width: parent.width - Edge.overlay-text * 2;
-                height: root.about == "" ? 0px : self.preferred-height;
-                text: root.about;
-                color: Theme.dim;
-                font-size: 14px;
-                wrap: word-wrap;
-            }
-            if root.search-placeholder != "": OverlayField {
-                x: Edge.overlay;
-                y: card.head;
-                width: parent.width - Edge.overlay * 2;
-                placeholder: root.search-placeholder;
-                text <=> root.search;
-                init => { self.take-focus(); }
-            }
-            if root.action-text != "": OverlayAction {
-                x: Edge.overlay;
-                y: card.head + card.search-room;
-                width: parent.width - self.x * 2;
-                text: root.action-text;
-                clicked => { root.action(); }
-            }
-            body := Scroller {
-                x: 0;
-                y: parent.top;
-                width: parent.width;
-                height: parent.height - parent.top - parent.bottom-pad - parent.footer-height;
-                content-height: content.preferred-height;
-                content := VerticalLayout {
-                    x: root.inset;
-                    y: 0;
-                    width: parent.width - root.inset * 2;
-                    height: self.preferred-height;
-                    spacing: root.spacing;
-                    @children
-                }
-            }
-            if root.lines && card.top > 0px: Rectangle {
-                y: body.y - 1px;
-                height: 1px;
-                background: Theme.line;
-            }
-            if root.lines && card.has-footer: Rectangle {
-                y: body.y + body.height;
-                height: 1px;
-                background: Theme.line;
-            }
-            // Shows only when the content is taller than its room.
-            ScrollThumb {
-                x: parent.width - self.width;
-                y: body.y;
-                height: body.height;
-                content-y <=> body.content-y;
-                content-height: body.content-height;
-                view-height: body.height;
-                inset: 4px;
-            }
-            if self.has-footer: HorizontalLayout {
-                x: Edge.overlay;
-                y: parent.height - parent.bottom-pad - 36px;
-                width: parent.width - self.x * 2;
-                height: 36px;
-                alignment: end;
-                spacing: 10px;
-                if root.secondary-text != "": PillButton {
-                    text: root.secondary-text;
-                    clicked => { root.secondary(); }
-                }
-                if root.primary-text != "": PillButton {
-                    text: root.primary-text;
-                    primary: true;
-                    clicked => { root.primary(); }
-                }
-            }
-            // On its way out nothing in it can be clicked.
-            if !root.open: TouchArea { }
-        }
-        if root.side.length > 0: RaisedCard {
-            menu: true;
-            width: card.width;
-            height: root.side-height;
-            x: root.side-x;
-            y: root.side-top;
-            opacity: min(1, root.pop * 3);
-            Scroller {
-                x: 0; // own edge
-                y: Menu.pad;
-                width: parent.width; // own edge
-                height: parent.height - 2 * Menu.pad;
-                content-height: Menu.height(root.side.length) - 2 * Menu.pad;
-                for entry[i] in root.side: MenuRow {
-                    x: Menu.pad;
-                    y: i * (Menu.row + Menu.gap);
-                    width: parent.width - 2 * Menu.pad;
-                    text: entry.label;
-                    icon: entry.icon;
-                    on: entry.on;
-                    changed over => {
-                        if self.over { root.side-over(); }
-                    }
-                    clicked => { root.side-picked(entry.action); }
-                }
-            }
-        }
-    }
-}
-
-// Words or a picture loose in an overlay's content, not in a box: a box's
-// room in from the content's edge, on the title's line and the words in
-// the boxes around them.
-component OverlayWords inherits HorizontalLayout {
-    padding-left: Edge.box;
-    padding-right: Edge.box;
+// A row with a hover in an overlay's content, or a scrolling list of them:
+// it reaches a row's room past the edge at both sides, so its hover does and
+// its cover, words and tick are on it.
+component OverlayRow inherits HorizontalLayout {
+    padding-left: -Edge.row;
+    padding-right: -Edge.row;
 }
 
 // A row in an overlay that opens something else, as ChoiceSetting with
@@ -5885,8 +5466,8 @@ component OverlayLinkRow inherits Rectangle {
     background: (touch.has-hover && !Scroll.active) ? Theme.hover : transparent;
     animate background { duration: Fade.hover; }
     HorizontalLayout {
-        padding-left: Edge.box;
-        padding-right: Edge.box;
+        padding-left: Edge.row;
+        padding-right: Edge.row;
         padding-top: 8px;
         padding-bottom: 8px;
         spacing: 16px;
@@ -5958,16 +5539,20 @@ component SettingRow inherits HorizontalLayout {
 // A switch, as the Mix sheet's: the knob slides to the end and the track
 // takes the accent when on. The phone's ToggleSwitch.
 
-// A switch on the Collaborate panel: its title and line on the left, 12
-// pixels in, as an Overlay row is, and the switch at the end. `refused`
+// A switch on the Collaborate panel: its title and line on the left and the
+// switch at the end, `side` in from its edges. `refused`
 // greys the switch and shows the line in red, saying why it can't be on.
 component CollabSwitchRow inherits HorizontalLayout {
     in property <string> title;
     in property <string> line;
     in property <bool> on;
     in property <bool> refused;
+    in property <length> side: Edge.box;
     callback toggled(bool);
-    padding: 12px;
+    padding-top: 12px;
+    padding-bottom: 12px;
+    padding-left: root.side;
+    padding-right: root.side;
     spacing: 16px;
     VerticalLayout {
         alignment: center;
@@ -7562,6 +7147,411 @@ component ArtRow inherits Rectangle {
     }
 }
 
+// An overlay's row for making a new one, over the rows of the list under it
+// and as one of them: a plus on a tile where their pictures are.
+component OverlayAction inherits ArtRow {
+    in property <string> text;
+    callback clicked;
+    item: { title: root.text };
+    plain: true;
+    plain-color: transparent;
+    art-size: CoverRows.small-art;
+    links: false;
+    hovered: touch.has-hover && !Scroll.active;
+    touch := TouchArea {
+        mouse-cursor: Scroll.active ? default : pointer;
+        clicked => { root.clicked(); }
+    }
+    LogoTile {
+        x: root.art-x;
+        y: (root.height - self.height) / 2;
+        width: root.art-size;
+        height: root.art-size;
+        border-radius: Theme.cover-corner(self.height);
+        stroke: "M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0 M12 8V16 M8 12H16";
+    }
+}
+
+// A card over the window, framed the same way for every overlay: the page
+// dimmed under it, the card's corners, border and shadow, the title and
+// what it is about, and the content (its children) below, all on
+// `Edge.overlay`. Rows with a hover go in an `OverlayRow`, which lets that
+// past the edge and keeps what is in them on it. Centred over the dimmed page, as dialogs are, or
+// `anchored` at what was pressed (`Opener`: a button, or the point of a right
+// click), with the page left undimmed. Its place is worked out here alone, for
+// every one: under the button, or over it when only that has the room. With
+// room in neither it goes on the roomier side and scrolls, or beside the
+// button where that would leave too little. It never covers the button. A
+// click outside or Escape calls `closed`. No taller than `max-card-height`: past it the
+// content scrolls between the title and the footer's buttons, which stay,
+// with a line against each.
+// An anchored one never holds up the rest of the window: a click off it closes
+// it and also does what it is on. Its button only closes it, or with
+// `own-button` is pressed as ever, for one that does the closing itself. With
+// `holds`, for a menu opened inside a dialog, a click off only closes the menu.
+// An anchored one grows out of its button (`Opener`) and goes back into it: a
+// `Pop` named after what opens it (`new-pop` for `new-open`) keeps it there
+// meanwhile.
+// One that `hovers` is up while the mouse is on its `button` or on it (`over`),
+// centred on the button. It never takes the keyboard, nor any press off it.
+// Anchored with no title, about or search it is a menu, on `Menu`'s measures.
+// A list to pick from has its search box and its row for a new one (`search`
+// and `action`) over the scrolling rows too, all on the title's edge.
+component Overlay inherits Rectangle {
+    in property <string> title;
+    // A line or more under the title, saying what it is about.
+    in property <string> about;
+    // A tag at the title's end. Empty for none.
+    in property <string> tag;
+    in property <bool> tag-busy;
+    in property <bool> tag-quiet;
+    in property <bool> tag-action;
+    callback tag-clicked();
+    in property <bool> own-button;
+    in property <bool> holds;
+    // The press it was opened by, for one that opens as the mouse goes down:
+    // that press reaches it once it is open, and isn't one off it.
+    in property <int> opened-on: -1;
+    property <bool> through: root.anchored && !root.holds;
+    in property <bool> hovers;
+    in property <{x: length, y: length, width: length, height: length}> button;
+    // Over the gap to its button too.
+    out property <bool> over: root.hovers && Pointer.over(root.absolute-position.x + card.x, root.absolute-position.y + card.y - (root.side-of == OverlaySide.below ? root.gap : 0px), card.width, card.height + root.gap);
+    in property <bool> anchored;
+    in property <bool> open: true;
+    in property <float> pop: 1;
+    // Its button, kept from when it opened: others are pressed meanwhile.
+    property <length> from-x;
+    property <length> from-y;
+    property <length> from-width;
+    property <length> from-height;
+    function take-opener() {
+        if root.hovers {
+            root.from-x = root.button.x;
+            root.from-y = root.button.y;
+            root.from-width = root.button.width;
+            root.from-height = root.button.height;
+            return;
+        }
+        root.from-x = Opener.x;
+        root.from-y = Opener.y;
+        root.from-width = Opener.width;
+        root.from-height = Opener.height;
+        if root.anchored {
+            Opener.opened(root.from-x, root.from-y);
+        }
+    }
+    // When it opened: a click off a dialog closes it only once it has been
+    // there a moment, or the second of a double click would.
+    property <duration> opened-at;
+    init => {
+        root.opened-at = animation-tick();
+        root.take-opener();
+    }
+    // Opened again elsewhere while still open.
+    changed opened-on => {
+        if root.open {
+            root.take-opener();
+        }
+    }
+    changed open => {
+        if self.open {
+            root.opened-at = animation-tick();
+            root.take-opener();
+            if !root.hovers {
+                keys.focus();
+            }
+        } else if !root.hovers {
+            Opener.closed(root.from-x, root.from-y);
+        }
+    }
+    in property <length> card-width: 400px;
+    // Only rows, hanging from their button: a menu, as the others are.
+    property <bool> menu: root.anchored && root.title == "" && root.about == "" && root.search-placeholder == "";
+    // Where the content starts and ends: 0 for one that lays out the whole
+    // card itself, as the update's banner does.
+    in property <length> inset: root.menu ? Menu.pad : Edge.overlay;
+    // Room between the content's children.
+    in property <length> spacing: root.menu ? Menu.gap : 0px;
+    in property <length> max-card-height: 600px;
+    // How close to the window's edges it comes, and to its button. A right
+    // click's point has no size, and its menu starts right there.
+    property <length> clear: root.menu ? 8px : 24px;
+    property <length> gap: root.from-width > 0px ? 6px : 0px;
+    property <length> from-right: root.from-x + root.from-width;
+    property <length> from-bottom: root.from-y + root.from-height;
+    property <length> room-below: root.height - root.clear - root.gap - root.from-bottom;
+    property <length> room-above: root.from-y - root.gap - root.clear;
+    property <length> room-right: root.width - root.clear - root.gap - root.from-right;
+    property <length> room-left: root.from-x - root.gap - root.clear;
+    // Shorter than it asks for, but still with rows enough to be of use.
+    property <length> short: 400px;
+    property <OverlaySide> side-of: card.wants <= root.room-below ? OverlaySide.below
+        : card.wants <= root.room-above ? OverlaySide.above
+        : max(root.room-below, root.room-above) < min(card.wants, root.short) && card.width <= max(root.room-right, root.room-left) ? OverlaySide.beside
+        : root.room-below >= root.room-above ? OverlaySide.below : OverlaySide.above;
+    // A menu's second list, beside it and level with the row that opened it,
+    // whose place in the content is `side-y`. Empty for none.
+    in property <[MenuEntry]> side;
+    in property <length> side-y;
+    callback side-over();
+    callback side-picked(int);
+    // The footer's buttons, on the right under the content, which scrolls
+    // above them: `secondary-text` (as Cancel) beside `primary-text` (as
+    // Done). Either left empty has no button.
+    in property <string> primary-text;
+    in property <string> secondary-text;
+    callback primary();
+    callback secondary();
+    // A search box under the title, shown when it has a placeholder.
+    in property <string> search-placeholder;
+    in-out property <string> search;
+    callback search-edited(string);
+    // A row under that for making a new one.
+    in property <string> action-text;
+    callback action();
+    // The content's room, kept however much is in it, so the card holds
+    // still while a list loads or is narrowed. 0 fits the content.
+    in property <length> body-height: 0px;
+    // The lines where the scrolling content goes under the title and over
+    // the footer. On their own they show when there is something to scroll,
+    // and always on a list to pick from, so they don't come and go as it is
+    // narrowed. An overlay better with or without them says so here.
+    in property <bool> lines: root.action-text != "" || body.content-height > body.height + 1px;
+    changed search => {
+        body.content-y = 0;
+        root.search-edited(root.search);
+    }
+    callback closed();
+    // Only a centred dialog dims the page. One anchored to its button
+    // leaves it as it is, and a click anywhere off it still closes it.
+    background: root.anchored ? transparent : #000000.with-alpha(0.6 * root.pop);
+    property <int> presses: Presses.count;
+    changed presses => {
+        // On its button, that click closes it.
+        if root.open && root.through && !root.hovers && root.presses != root.opened-on && !Pointer.over(root.from-x, root.from-y, root.from-width, root.from-height)
+            && !Pointer.over(card.absolute-position.x, card.absolute-position.y, card.width, card.height)
+            && !(root.side.length > 0 && Pointer.over(root.absolute-position.x + root.side-x, root.absolute-position.y + root.side-top, card.width, root.side-height)) {
+            root.closed();
+        }
+    }
+    // Where the list beside it is.
+    property <length> side-height: min(Menu.height(root.side.length), root.height - 16px);
+    // On the right, or the left where there is no room.
+    property <length> side-x: card.x + card.width * 2 + 4px <= root.width - 8px ? card.x + card.width + 4px : max(8px, card.x - card.width - 4px);
+    property <length> side-top: max(8px, min(root.height - root.side-height - 8px, card.y + body.y + body.content-y + root.side-y - Menu.pad));
+    // Over the whole window, or its button alone.
+    if root.open && !root.hovers && !(root.through && root.own-button): TouchArea {
+        x: root.through ? root.from-x - root.absolute-position.x : 0px;
+        y: root.through ? root.from-y - root.absolute-position.y : 0px;
+        width: root.through ? root.from-width : root.width;
+        height: root.through ? root.from-height : root.height;
+        mouse-cursor: root.anchored && Opener.lit ? pointer : default;
+        clicked => { if root.anchored || animation-tick() - root.opened-at > 400ms { root.closed(); } }
+        // The page under a dialog stays where it is.
+        scroll-event(event) => { root.anchored ? reject : accept }
+        pointer-event(event) => {
+            if root.anchored && event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                root.closed();
+            }
+        }
+    }
+    // Over a dialog's dimmed page the window still moves by its top.
+    if root.open && !root.anchored: BarGrip {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: 64px;
+        tapped => { if animation-tick() - root.opened-at > 400ms { root.closed(); } }
+    }
+    keys := FocusScope {
+        // Otherwise, once it has lost focus, it takes the next press
+        // itself to get it back, and a click off the card never reaches
+        // the TouchArea under it: the overlay wouldn't close.
+        focus-on-click: false;
+        init => { if !root.hovers { self.focus(); } }
+        key-pressed(event) => {
+            if root.open && event.text == Key.Escape {
+                root.closed();
+                return accept;
+            }
+            reject
+        }
+        card := RaisedCard {
+            menu: root.menu;
+            property <float> least: root.anchored ? 0.08 : 0.95;
+            transform-scale: self.least + (1 - self.least) * root.pop;
+            transform-origin: {
+                x: !root.anchored ? self.width / 2
+                    : root.side-of == OverlaySide.beside ? (self.x > root.from-x ? root.from-right : root.from-x) - self.x
+                    : root.from-x + root.from-width / 2 - self.x,
+                // The button's edge towards the card, which so never covers
+                // it and takes the mouse off it.
+                y: !root.anchored ? self.height / 2
+                    : root.side-of == OverlaySide.beside ? root.from-y + root.from-height / 2 - self.y
+                    : (root.side-of == OverlaySide.below ? root.from-bottom : root.from-y) - self.y,
+            };
+            opacity: min(1, root.pop * 3);
+            width: min(root.card-width, root.width - 48px);
+            // As tall as what it holds, but never past the window's edges
+            // (24 px clear of each): what doesn't fit scrolls under the
+            // title (`body`), so no overlay can run off the screen.
+            property <length> bottom-pad: root.menu ? Menu.pad : Edge.overlay;
+            property <length> head: root.title == "" && root.about == "" ? root.inset : about-text.y + about-text.height + 16px;
+            property <length> search-room: root.search-placeholder == "" ? 0px : 48px;
+            property <length> action-room: root.action-text == "" ? 0px : 61px;
+            property <length> top: self.head + self.search-room + self.action-room;
+            property <bool> has-footer: root.primary-text != "" || root.secondary-text != "";
+            property <length> footer-height: self.has-footer ? 52px : 0px;
+            property <length> wants: min(self.top + (root.body-height > 0px ? root.body-height : content.preferred-height) + self.footer-height + self.bottom-pad, root.max-card-height, root.height - 48px);
+            height: !root.anchored || root.side-of == OverlaySide.beside ? self.wants
+                : min(self.wants, root.side-of == OverlaySide.below ? root.room-below : root.room-above);
+            // Its edge on the button's, reaching towards the window's middle.
+            // From a point it opens to the right, unless there is no room.
+            property <bool> rightwards: root.from-width > 0px ? root.from-x + root.from-width / 2 < root.width / 2 : self.width <= root.room-right;
+            x: !root.anchored ? (root.width - self.width) / 2
+                : max(root.clear, min(root.width - self.width - root.clear,
+                    root.side-of == OverlaySide.beside ? (self.width <= root.room-right ? root.from-right + root.gap : root.from-x - root.gap - self.width)
+                    : root.hovers ? root.from-x + (root.from-width - self.width) / 2
+                    : self.rightwards ? root.from-x : root.from-right - self.width));
+            y: !root.anchored ? (root.height - self.height) / 2
+                : root.side-of == OverlaySide.below ? root.from-bottom + root.gap
+                : root.side-of == OverlaySide.above ? root.from-y - root.gap - self.height
+                : max(root.clear, min(root.height - self.height - root.clear, root.from-y));
+            // Placed one under another rather than in a layout, as a layout
+            // under-counts the lines of wrapped text, and the card came out
+            // short.
+            title-text := Text {
+                x: Edge.overlay;
+                y: Edge.overlay;
+                width: parent.width - Edge.overlay * 2;
+                height: root.title == "" ? 0px : self.preferred-height;
+                text: root.title;
+                color: Theme.text;
+                font-size: 20px;
+                font-weight: 700;
+                wrap: word-wrap;
+            }
+            LiveTag {
+                x: parent.width - Edge.overlay - self.width;
+                y: title-text.y + (title-text.height - self.height) / 2;
+                says: root.tag;
+                says-busy: root.tag-busy;
+                says-quiet: root.tag-quiet;
+                action: root.tag-action && root.tag != "";
+                clicked => { root.tag-clicked(); }
+                fill: Theme.text;
+            }
+            about-text := Text {
+                x: Edge.overlay;
+                y: title-text.y + title-text.height + (root.about == "" ? 0px : 8px);
+                width: parent.width - Edge.overlay * 2;
+                height: root.about == "" ? 0px : self.preferred-height;
+                text: root.about;
+                color: Theme.dim;
+                font-size: 14px;
+                wrap: word-wrap;
+            }
+            if root.search-placeholder != "": OverlayField {
+                x: Edge.overlay;
+                y: card.head;
+                width: parent.width - Edge.overlay * 2;
+                placeholder: root.search-placeholder;
+                text <=> root.search;
+                init => { self.take-focus(); }
+            }
+            if root.action-text != "": OverlayAction {
+                x: Edge.overlay - Edge.row;
+                y: card.head + card.search-room;
+                width: parent.width - self.x * 2;
+                text: root.action-text;
+                clicked => { root.action(); }
+            }
+            body := Scroller {
+                x: 0;
+                y: parent.top;
+                width: parent.width;
+                height: parent.height - parent.top - parent.bottom-pad - parent.footer-height;
+                content-height: content.preferred-height;
+                content := VerticalLayout {
+                    x: root.inset;
+                    y: 0;
+                    width: parent.width - root.inset * 2;
+                    height: self.preferred-height;
+                    spacing: root.spacing;
+                    @children
+                }
+            }
+            if root.lines && card.top > 0px: Rectangle {
+                y: body.y - 1px;
+                height: 1px;
+                background: Theme.line;
+            }
+            if root.lines && card.has-footer: Rectangle {
+                y: body.y + body.height;
+                height: 1px;
+                background: Theme.line;
+            }
+            // Shows only when the content is taller than its room.
+            ScrollThumb {
+                x: parent.width - self.width;
+                y: body.y;
+                height: body.height;
+                content-y <=> body.content-y;
+                content-height: body.content-height;
+                view-height: body.height;
+                inset: 4px;
+            }
+            if self.has-footer: HorizontalLayout {
+                x: Edge.overlay;
+                y: parent.height - parent.bottom-pad - 36px;
+                width: parent.width - self.x * 2;
+                height: 36px;
+                alignment: end;
+                spacing: 10px;
+                if root.secondary-text != "": PillButton {
+                    text: root.secondary-text;
+                    clicked => { root.secondary(); }
+                }
+                if root.primary-text != "": PillButton {
+                    text: root.primary-text;
+                    primary: true;
+                    clicked => { root.primary(); }
+                }
+            }
+            // On its way out nothing in it can be clicked.
+            if !root.open: TouchArea { }
+        }
+        if root.side.length > 0: RaisedCard {
+            menu: true;
+            width: card.width;
+            height: root.side-height;
+            x: root.side-x;
+            y: root.side-top;
+            opacity: min(1, root.pop * 3);
+            Scroller {
+                x: 0; // own edge
+                y: Menu.pad;
+                width: parent.width; // own edge
+                height: parent.height - 2 * Menu.pad;
+                content-height: Menu.height(root.side.length) - 2 * Menu.pad;
+                for entry[i] in root.side: MenuRow {
+                    x: Menu.pad;
+                    y: i * (Menu.row + Menu.gap);
+                    width: parent.width - 2 * Menu.pad;
+                    text: entry.label;
+                    icon: entry.icon;
+                    on: entry.on;
+                    changed over => {
+                        if self.over { root.side-over(); }
+                    }
+                    clicked => { root.side-picked(entry.action); }
+                }
+            }
+        }
+    }
+}
+
 // A person on Now playing's Credits card: their picture (their first letter
 // until it arrives), name and roles, a chevron at the end. The whole row
 // opens their page.
@@ -7786,12 +7776,10 @@ component StudioSlot inherits ArtRow {
     }
 }
 
-// A song offered in an overlay, lined up with the overlay's search.
+// A song offered in an overlay, the size of a list page's.
 component SongPickRow inherits ArtRow {
     callback clicked;
-    gap: Edge.box;
     art-size: CoverRows.small-art;
-    end: 12px;
     links: false;
     hovered: touch.has-hover && !root.item.bones && !Scroll.active;
     touch := TouchArea {
@@ -7923,10 +7911,8 @@ component PlaylistPickRow inherits ArtRow {
     };
     badge: root.bones ? @image-url("") : root.spotify ? @image-url("spotify.svg") : @image-url("youtubemusic.svg");
     badge-color: root.spotify ? #1db954 : #ff0000;
-    // Its own place in the picker, lined up with the overlay's search.
-    gap: Edge.box;
     art-size: CoverRows.small-art;
-    end: 48px;
+    end: 44px;
     links: false;
     hovered: touch.has-hover && !root.bones && !Scroll.active;
     touch := TouchArea {
@@ -7936,7 +7922,7 @@ component PlaylistPickRow inherits ArtRow {
     }
     Tick {
         opacity: root.bones ? 0.35 : 1;
-        x: root.width - 12px - self.width;
+        x: root.width - Edge.row - self.width;
         y: (root.height - self.height) / 2;
         on: root.on;
     }
@@ -7950,8 +7936,6 @@ component CollabMemberRow inherits ArtRow {
     callback channel();
     callback action(int);
     small: true;
-    // Its own place on the panel, lined up with the panel's other rows.
-    gap: Edge.box;
     item: {
         title: root.member.name,
         subtitle: root.member.role,
@@ -7960,14 +7944,14 @@ component CollabMemberRow inherits ArtRow {
         round: true,
     };
     links: false;
-    end: root.member.actions.length > 0 ? 48px : 12px;
+    end: root.member.actions.length > 0 ? 44px : Edge.row;
     hovered: touch.has-hover && !Scroll.active;
     touch := TouchArea {
         mouse-cursor: Scroll.active ? default : pointer;
         clicked => { root.channel(); }
     }
     if root.member.actions.length > 0: IconButton {
-        x: root.width - 6px - self.width;
+        x: root.width - self.width;
         y: (root.height - self.height) / 2;
         icon: Icons.dots;
         // Only the fill weight has the dots.
@@ -24133,7 +24117,7 @@ export component AppWindow inherits Window {
             loading: root.buffering;
             zone-from: root.fade-from;
             zone-to: root.fade-to;
-            mix-tip: "The mix into the next song. Right-click to edit it";
+            mix-tip: "The mix into the next song. Right-click to edit or bypass it";
             mix-menu => { root.show-menu(6, 0); }
             fixed: !root.can-move;
             picked(v) => { root.seek(v); }
@@ -24600,7 +24584,7 @@ export component AppWindow inherits Window {
         card-width: 460px;
         spacing: 18px;
         closed => { root.profile-edit-open = false; }
-        OverlayWords {
+        HorizontalLayout {
             spacing: 16px;
             Face {
                 width: 64px;
@@ -24627,13 +24611,11 @@ export component AppWindow inherits Window {
         }
         VerticalLayout {
             spacing: 8px;
-            OverlayWords {
-                Text {
-                    text: "Name";
-                    color: Theme.dim;
-                    font-size: 13px;
-                    font-weight: 600;
-                }
+            Text {
+                text: "Name";
+                color: Theme.dim;
+                font-size: 13px;
+                font-weight: 600;
             }
             OverlayField {
                 placeholder: "Name";
@@ -24643,13 +24625,11 @@ export component AppWindow inherits Window {
         }
         VerticalLayout {
             spacing: 8px;
-            OverlayWords {
-                Text {
-                    text: "Username";
-                    color: Theme.dim;
-                    font-size: 13px;
-                    font-weight: 600;
-                }
+            Text {
+                text: "Username";
+                color: Theme.dim;
+                font-size: 13px;
+                font-weight: 600;
             }
             OverlayField {
                 placeholder: "Username";
@@ -24657,13 +24637,11 @@ export component AppWindow inherits Window {
                 accepted => { root.friends-save-profile(root.profile-edit-name, root.profile-edit-username); }
             }
             // Why saving failed takes the note's line, so the card keeps its size.
-            OverlayWords {
-                Text {
-                    text: root.profile-edit-error != "" ? root.profile-edit-error : root.me-username-note;
-                    color: root.profile-edit-error != "" ? #ff8095 : Theme.dim;
-                    font-size: 13px;
-                    overflow: elide;
-                }
+            Text {
+                text: root.profile-edit-error != "" ? root.profile-edit-error : root.me-username-note;
+                color: root.profile-edit-error != "" ? #ff8095 : Theme.dim;
+                font-size: 13px;
+                overflow: elide;
             }
         }
         HorizontalLayout {
@@ -24746,7 +24724,7 @@ export component AppWindow inherits Window {
                 corner: 10px;
             }
         }
-        if root.share-note != "": OverlayWords {
+        if root.share-note != "": HorizontalLayout {
             Text {
                 text: root.share-note;
                 color: Theme.dim;
@@ -24754,7 +24732,7 @@ export component AppWindow inherits Window {
                 wrap: word-wrap;
             }
         }
-        for mix[i] in root.share-mixes: OverlayWords {
+        for mix[i] in root.share-mixes: HorizontalLayout {
             height: 56px;
             spacing: 16px;
             MixPair {
@@ -24810,13 +24788,11 @@ export component AppWindow inherits Window {
                 to-art: root.report-to-art;
             }
         }
-        OverlayWords {
-            Text {
-                text: "What was off?";
-                color: Theme.text;
-                font-size: 14px;
-                font-weight: 700;
-            }
+        Text {
+            text: "What was off?";
+            color: Theme.text;
+            font-size: 14px;
+            font-weight: 700;
         }
         VerticalLayout {
             spacing: 8px;
@@ -24908,16 +24884,14 @@ export component AppWindow inherits Window {
             }
         }
         Rectangle { height: 14px; }
-        OverlayWords {
-            Text {
-                height: 28px;
-                text: root.party-ask-host == "" ? "Join this Party?" : "Join " + root.party-ask-host + "'s Party?";
-                color: Theme.text;
-                font-size: 20px;
-                font-weight: 700;
-                horizontal-alignment: center;
-                overflow: elide;
-            }
+        Text {
+            height: 28px;
+            text: root.party-ask-host == "" ? "Join this Party?" : "Join " + root.party-ask-host + "'s Party?";
+            color: Theme.text;
+            font-size: 20px;
+            font-weight: 700;
+            horizontal-alignment: center;
+            overflow: elide;
         }
         Rectangle { height: 14px; }
         PartyListenChoice {
@@ -24936,15 +24910,13 @@ export component AppWindow inherits Window {
             picked => { root.party-ask-here = false; }
         }
         Rectangle { height: 14px; }
-        if root.party-ask-error != "": OverlayWords {
-            Text {
-                height: 24px;
-                text: root.party-ask-error;
-                color: #ff8095;
-                font-size: 13px;
-                horizontal-alignment: center;
-                overflow: elide;
-            }
+        if root.party-ask-error != "": Text {
+            height: 24px;
+            text: root.party-ask-error;
+            color: #ff8095;
+            font-size: 13px;
+            horizontal-alignment: center;
+            overflow: elide;
         }
         // Accent filled, as the app's accent, not a white pill.
         Rectangle {
@@ -25346,19 +25318,23 @@ export component AppWindow inherits Window {
         // A gap under the line, as over the footer's.
         Rectangle { height: 6px; }
         // As many stand-in rows as the list has room for.
-        for i in (root.save-loading ? 6 : 0): PlaylistPickRow {
-            bones: true;
-            title: Blank.item(i).title;
-            subline: "12 songs";
+        for i in (root.save-loading ? 6 : 0): OverlayRow {
+            PlaylistPickRow {
+                bones: true;
+                title: Blank.item(i).title;
+                subline: "12 songs";
+            }
         }
-        for row in root.save-rows: PlaylistPickRow {
-            title: row.title;
-            subline: row.line;
-            spotify: row.spotify;
-            art: row.art;
-            has-art: row.has-art;
-            on: row.on;
-            clicked => { root.save-toggle(row.id); }
+        for row in root.save-rows: OverlayRow {
+            PlaylistPickRow {
+                title: row.title;
+                subline: row.line;
+                spotify: row.spotify;
+                art: row.art;
+                has-art: row.has-art;
+                on: row.on;
+                clicked => { root.save-toggle(row.id); }
+            }
         }
     }
 
@@ -25379,18 +25355,18 @@ export component AppWindow inherits Window {
         closed => { root.swap-open = false; }
         // A gap under the line, as over the footer's.
         Rectangle { height: 6px; }
-        for i in (root.swap-loading ? 6 : 0): SongPickRow { item: Blank.item(i); }
-        if root.swap-others.length > 0: OverlayWords {
-            SectionLabel { text: "Your other picks"; }
+        for i in (root.swap-loading ? 6 : 0): OverlayRow {
+            SongPickRow { item: Blank.item(i); }
         }
-        for song in root.swap-others: SongPickRow {
-            item: song;
-            clicked => { root.swap-choose(song.id); }
+        if root.swap-others.length > 0: SectionLabel { text: "Your other picks"; }
+        for song in root.swap-others: OverlayRow {
+            SongPickRow {
+                item: song;
+                clicked => { root.swap-choose(song.id); }
+            }
         }
-        if root.swap-heading != "": OverlayWords {
-            SectionLabel { text: root.swap-heading; }
-        }
-        if !root.swap-loading && root.swap-found.length + root.swap-others.length == 0: OverlayWords {
+        if root.swap-heading != "": SectionLabel { text: root.swap-heading; }
+        if !root.swap-loading && root.swap-found.length + root.swap-others.length == 0: HorizontalLayout {
             Text {
                 text: root.swap-note;
                 color: Theme.dim;
@@ -25398,9 +25374,11 @@ export component AppWindow inherits Window {
                 wrap: word-wrap;
             }
         }
-        for song in root.swap-found: SongPickRow {
-            item: song;
-            clicked => { root.swap-choose(song.id); }
+        for song in root.swap-found: OverlayRow {
+            SongPickRow {
+                item: song;
+                clicked => { root.swap-choose(song.id); }
+            }
         }
     }
 
@@ -25420,8 +25398,10 @@ export component AppWindow inherits Window {
         closed => { root.studio-open = false; }
         // A gap under the line, as over the footer's.
         Rectangle { height: 6px; }
-        for i in (root.studio-loading ? 6 : 0): SongPickRow { item: Blank.item(i); }
-        if !root.studio-loading && root.studio-found.length == 0: OverlayWords {
+        for i in (root.studio-loading ? 6 : 0): OverlayRow {
+            SongPickRow { item: Blank.item(i); }
+        }
+        if !root.studio-loading && root.studio-found.length == 0: HorizontalLayout {
             Text {
                 text: root.studio-note;
                 color: Theme.dim;
@@ -25429,9 +25409,11 @@ export component AppWindow inherits Window {
                 wrap: word-wrap;
             }
         }
-        for song in root.studio-found: SongPickRow {
-            item: song;
-            clicked => { root.studio-choose(song.id); }
+        for song in root.studio-found: OverlayRow {
+            SongPickRow {
+                item: song;
+                clicked => { root.studio-choose(song.id); }
+            }
         }
     }
 
@@ -25461,7 +25443,7 @@ export component AppWindow inherits Window {
                 root.open-tonearm-account();
             }
         }
-        if root.tonearm-email != "" && root.dj-genres.length == 0: OverlayWords {
+        if root.tonearm-email != "" && root.dj-genres.length == 0: HorizontalLayout {
             height: 128px;
             VerticalLayout {
                 alignment: start;
@@ -25494,7 +25476,7 @@ export component AppWindow inherits Window {
                 }
             }
         }
-        if root.tonearm-email != "" && root.dj-genres.length > 0: OverlayWords {
+        if root.tonearm-email != "" && root.dj-genres.length > 0: HorizontalLayout {
             height: 128px;
             FlexboxLayout {
                 spacing: 8px;
@@ -25506,7 +25488,7 @@ export component AppWindow inherits Window {
                 }
             }
         }
-        if root.tonearm-email != "": OverlayWords {
+        if root.tonearm-email != "": HorizontalLayout {
             height: 48px;
             Text {
                 text: "New music";
@@ -25516,7 +25498,7 @@ export component AppWindow inherits Window {
                 vertical-alignment: center;
             }
         }
-        if root.tonearm-email != "": OverlayWords {
+        if root.tonearm-email != "": HorizontalLayout {
             height: 32px;
             StepSlider {
                 labels: ["Familiar", "Balanced", "Discover"];
@@ -25543,12 +25525,10 @@ export component AppWindow inherits Window {
         own-button: true;
         card-width: root.singing-width;
         closed => { root.singing-open = false; }
-        OverlayWords {
-            Bar {
-                value: root.singing;
-                live: true;
-                picked(v) => { root.turn-singing(v); }
-            }
+        Bar {
+            value: root.singing;
+            live: true;
+            picked(v) => { root.turn-singing(v); }
         }
     }
 
@@ -25563,34 +25543,43 @@ export component AppWindow inherits Window {
         anchored: true;
         card-width: 320px;
         closed => { root.new-open = false; }
-        ChoiceRow {
-            stroke: "M3.5 6.5H15 M3.5 11H15 M3.5 15.5H9 M17.5 17V8.5L21 10.5 M12.5 17.2a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0";
-            title: "Playlist";
-            line: root.signed-in ? "Curate songs, videos, and podcasts" : "Sign in to YouTube Music first";
-            enabled: root.signed-in;
-            clicked => {
-                root.new-open = false;
-                root.new-playlist();
+        OverlayRow {
+            ChoiceRow {
+                side: Edge.row;
+                stroke: "M3.5 6.5H15 M3.5 11H15 M3.5 15.5H9 M17.5 17V8.5L21 10.5 M12.5 17.2a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0";
+                title: "Playlist";
+                line: root.signed-in ? "Curate songs, videos, and podcasts" : "Sign in to YouTube Music first";
+                enabled: root.signed-in;
+                clicked => {
+                    root.new-open = false;
+                    root.new-playlist();
+                }
             }
         }
-        ChoiceRow {
-            stroke: "M6.2 8a3.8 3.8 0 1 0 7.6 0a3.8 3.8 0 1 0 -7.6 0 M3.5 20c0.6 -3.8 3.2 -5.8 6.5 -5.8c1.4 0 2.6 0.3 3.6 1 M18 14.5v6 M15 17.5h6";
-            title: "Collaborative playlist";
-            line: root.signed-in ? "Create a playlist with friends" : "Sign in to YouTube Music first";
-            enabled: root.signed-in;
-            clicked => {
-                root.new-open = false;
-                root.new-collaborative();
+        OverlayRow {
+            ChoiceRow {
+                side: Edge.row;
+                stroke: "M6.2 8a3.8 3.8 0 1 0 7.6 0a3.8 3.8 0 1 0 -7.6 0 M3.5 20c0.6 -3.8 3.2 -5.8 6.5 -5.8c1.4 0 2.6 0.3 3.6 1 M18 14.5v6 M15 17.5h6";
+                title: "Collaborative playlist";
+                line: root.signed-in ? "Create a playlist with friends" : "Sign in to YouTube Music first";
+                enabled: root.signed-in;
+                clicked => {
+                    root.new-open = false;
+                    root.new-collaborative();
+                }
             }
         }
-        ChoiceRow {
-            icon: Icons.radio;
-            title: "Mix";
-            line: root.signed-in ? "Pick artists, we’ll create a mix" : "Sign in to YouTube Music first";
-            enabled: root.signed-in;
-            clicked => {
-                root.new-open = false;
-                root.new-mix();
+        OverlayRow {
+            ChoiceRow {
+                side: Edge.row;
+                icon: Icons.radio;
+                title: "Mix";
+                line: root.signed-in ? "Pick artists, we’ll create a mix" : "Sign in to YouTube Music first";
+                enabled: root.signed-in;
+                clicked => {
+                    root.new-open = false;
+                    root.new-mix();
+                }
             }
         }
     }
@@ -25972,27 +25961,29 @@ export component AppWindow inherits Window {
                 }
             }
         }
-        ChoiceSetting {
-            title: "Visibility";
-            about: "Who can see this playlist";
-            options: ["Public", "Unlisted", "Private"];
-            selected <=> root.np-privacy;
-            in-overlay: true;
+        OverlayRow {
+            ChoiceSetting {
+                title: "Visibility";
+                about: "Who can see this playlist";
+                options: ["Public", "Unlisted", "Private"];
+                selected <=> root.np-privacy;
+                in-overlay: true;
+            }
         }
         // Keeps its room either way, so nothing under it moves.
         Rectangle {
             height: 24px;
             if np-dialog.refused: Text {
-                x: Edge.box;
-                width: parent.width - Edge.box * 2;
+                x: 0;
+                width: parent.width;
                 text: "Change privacy to allow collaboration.";
                 color: #ff8095;
                 font-size: 13px;
                 vertical-alignment: center;
             }
             if !np-dialog.refused: SettingRow {
-                x: Edge.box;
-                width: parent.width - Edge.box * 2;
+                x: 0;
+                width: parent.width;
                 title: "Collaborate";
                 Switch {
                     on: root.np-collab;
@@ -26055,37 +26046,41 @@ export component AppWindow inherits Window {
                 }
             }
         }
-        if !root.ep-spotify: ChoiceSetting {
-            title: "Visibility";
-            about: "Who can see this playlist";
-            options: ["Public", "Unlisted", "Private"];
-            selected <=> root.ep-privacy;
-            in-overlay: true;
-        }
-        if ep-dialog.refused: OverlayWords {
-            Text {
-                height: 24px;
-                text: "Change privacy to allow collaboration.";
-                color: #ff8095;
-                font-size: 13px;
-                vertical-alignment: center;
+        if !root.ep-spotify: OverlayRow {
+            ChoiceSetting {
+                title: "Visibility";
+                about: "Who can see this playlist";
+                options: ["Public", "Unlisted", "Private"];
+                selected <=> root.ep-privacy;
+                in-overlay: true;
             }
         }
-        if root.ep-vote >= 0: ChoiceSetting {
-            title: "Voting";
-            about: "Who can vote on songs";
-            options: ["Everyone", "Collaborators only", "Voting off"];
-            selected <=> root.ep-vote;
-            in-overlay: true;
+        if ep-dialog.refused: Text {
+            height: 24px;
+            text: "Change privacy to allow collaboration.";
+            color: #ff8095;
+            font-size: 13px;
+            vertical-alignment: center;
         }
-        if root.ep-can-collaborate: OverlayLinkRow {
-            title: "Collaborate";
-            // Private can't be collaborative: this says so before the
-            // panel does.
-            line: root.ep-privacy == 2 && !root.ep-collaborative ? "Change privacy to allow collaboration." : "Invite people and choose who can add songs";
-            clicked => {
-                root.ep-open = false;
-                root.collab-show();
+        if root.ep-vote >= 0: OverlayRow {
+            ChoiceSetting {
+                title: "Voting";
+                about: "Who can vote on songs";
+                options: ["Everyone", "Collaborators only", "Voting off"];
+                selected <=> root.ep-vote;
+                in-overlay: true;
+            }
+        }
+        if root.ep-can-collaborate: OverlayRow {
+            OverlayLinkRow {
+                title: "Collaborate";
+                // Private can't be collaborative: this says so before the
+                // panel does.
+                line: root.ep-privacy == 2 && !root.ep-collaborative ? "Change privacy to allow collaboration." : "Invite people and choose who can add songs";
+                clicked => {
+                    root.ep-open = false;
+                    root.collab-show();
+                }
             }
         }
         HorizontalLayout {
@@ -26159,7 +26154,7 @@ export component AppWindow inherits Window {
             }
             for person in root.people-list: ArtRow {
                 art-size: 52px;
-                art-x: Edge.box; // uneven: no box
+                art-x: 0px; // uneven: no box
                 height: 70px; // uneven: no box
                 links: false;
                 background: transparent;
@@ -26188,15 +26183,16 @@ export component AppWindow inherits Window {
         if root.collab-loading: Rectangle {
             height: 252px;
             for bar[i] in [0.6, 0.45, 0.7, 0.4]: Rectangle {
-                x: Edge.box;
+                x: 0;
                 y: 18px + i * 56px;
-                width: (parent.width - Edge.box * 2) * bar;
+                width: parent.width * bar;
                 height: 12px;
                 border-radius: 6px;
                 background: #ffffff14;
             }
         }
         if !root.collab-loading: CollabSwitchRow {
+            side: 0px;
             title: "Collaborate";
             line: root.collab-private ? "Change privacy to allow collaboration." : root.collab-collaborate-line;
             on: root.collab-collaborate;
@@ -26204,6 +26200,7 @@ export component AppWindow inherits Window {
             toggled(on) => { root.collab-switch(0, on); }
         }
         if !root.collab-loading && root.collab-collaborate: CollabSwitchRow {
+            side: 0px;
             title: "Allow new collaborators";
             line: root.collab-allow-new-line;
             on: root.collab-allow-new;
@@ -26223,14 +26220,16 @@ export component AppWindow inherits Window {
                 }
             }
         }
-        if !root.collab-loading: Scroller {
-            height: min(root.collab-members.length, 5) * CoverRows.overlay;
-            content-height: root.collab-members.length * CoverRows.overlay;
-            VerticalLayout {
-                for member[i] in root.collab-members: CollabMemberRow {
-                    member: member;
-                    channel => { root.collab-member-channel(i); }
-                    action(a) => { root.collab-member-action(i, a); }
+        if !root.collab-loading: OverlayRow {
+            Scroller {
+                height: min(root.collab-members.length, 5) * CoverRows.song;
+                content-height: root.collab-members.length * CoverRows.song;
+                VerticalLayout {
+                    for member[i] in root.collab-members: CollabMemberRow {
+                        member: member;
+                        channel => { root.collab-member-channel(i); }
+                        action(a) => { root.collab-member-action(i, a); }
+                    }
                 }
             }
         }
@@ -26239,7 +26238,7 @@ export component AppWindow inherits Window {
         HorizontalLayout {
             padding-top: 6px;
             alignment: end;
-            TextButton {
+            PillButton {
                 text: "Cancel";
                 clicked => { root.collab-open = false; }
             }
@@ -26308,8 +26307,6 @@ export component AppWindow inherits Window {
         spacing: 10px;
         closed => { root.local-unmatched-shown = false; }
         for miss in root.local-misses: VerticalLayout {
-            padding-left: Edge.box;
-            padding-right: Edge.box;
             spacing: 1px;
             Text {
                 text: miss.name;
@@ -26334,13 +26331,11 @@ export component AppWindow inherits Window {
         about: root.friend-lastfm-about;
         card-width: 820px;
         closed => { root.friend-lastfm-open = false; }
-        OverlayWords {
-            LastfmStatsBlock {
-                title: "On Last.fm";
-                view: root.friend-lastfm-view;
-                period <=> root.friend-lastfm-period;
-                period-changed(i) => { root.friend-lastfm-period-changed(i); }
-            }
+        LastfmStatsBlock {
+            title: "On Last.fm";
+            view: root.friend-lastfm-view;
+            period <=> root.friend-lastfm-period;
+            period-changed(i) => { root.friend-lastfm-period-changed(i); }
         }
     }
     if root.invite-open: Overlay {
@@ -26350,7 +26345,7 @@ export component AppWindow inherits Window {
         about: root.invite-message;
         spacing: 18px;
         closed => { root.invite-open = false; }
-        if root.invite-has-avatar: OverlayWords {
+        if root.invite-has-avatar: HorizontalLayout {
             alignment: start;
             Rectangle {
                 width: 56px;
@@ -26493,8 +26488,6 @@ export component AppWindow inherits Window {
                 if root.update-date != "": UpdatePill { text: "Released " + root.update-date; }
             }
             if root.update-notes.length > 0: VerticalLayout {
-                padding-left: Edge.box;
-                padding-right: Edge.box;
                 padding-top: 20px;
                 spacing: 10px;
                 Text {
@@ -26525,7 +26518,7 @@ export component AppWindow inherits Window {
                     }
                     // On the card's edge, past the notes' own.
                     ScrollThumb {
-                        x: parent.width + Edge.box + Edge.overlay - self.width;
+                        x: parent.width + Edge.overlay - self.width;
                         height: parent.height;
                         y: 0;
                         content-y <=> notes-flick.content-y;
@@ -26537,8 +26530,6 @@ export component AppWindow inherits Window {
             }
             Rectangle { height: 20px; }
             if root.update-downloading || root.update-error != "": VerticalLayout {
-                padding-left: Edge.box;
-                padding-right: Edge.box;
                 spacing: 10px;
                 padding-bottom: 18px;
                 HorizontalLayout {
@@ -26893,65 +26884,67 @@ export component AppWindow inherits Window {
         about: Choice.about;
         card-width: 440px;
         closed => { Choice.open = false; }
-        list-flick := Scroller {
-            // Every choice when they fit, else as many as leave room round
-            // the card, and it scrolls.
-            height: min(choices.preferred-height, root.height - (Choice.about == "" ? 240px : 340px));
-            content-height: choices.preferred-height;
-            choices := VerticalLayout {
-                for option[i] in Choice.options: Rectangle {
-                    border-radius: 8px;
-                    background: (row.has-hover && !Scroll.active) ? Theme.hover : transparent;
-                    animate background { duration: Fade.hover; }
-                    // A radio button: a ring, filled in the middle when picked.
-                    Rectangle {
-                        x: Edge.box;
-                        y: 12px;
-                        width: 20px;
-                        height: 20px;
-                        border-radius: 10px;
-                        border-width: 2px;
-                        border-color: i == Choice.selected ? Theme.accent : Theme.dim;
+        OverlayRow {
+            list-flick := Scroller {
+                // Every choice when they fit, else as many as leave room round
+                // the card, and it scrolls.
+                height: min(choices.preferred-height, root.height - (Choice.about == "" ? 240px : 340px));
+                content-height: choices.preferred-height;
+                choices := VerticalLayout {
+                    for option[i] in Choice.options: Rectangle {
+                        border-radius: 8px;
+                        background: (row.has-hover && !Scroll.active) ? Theme.hover : transparent;
+                        animate background { duration: Fade.hover; }
+                        // A radio button: a ring, filled in the middle when picked.
                         Rectangle {
-                            x: 5px;
-                            y: 5px;
-                            width: 10px;
-                            height: 10px;
-                            border-radius: 5px;
-                            background: Theme.accent;
-                            visible: i == Choice.selected;
-                        }
-                    }
-                    VerticalLayout {
-                        padding: 12px;
-                        padding-left: Edge.box + 20px + 16px;
-                        padding-right: Edge.box;
-                        Text {
+                            x: Edge.row;
+                            y: 12px;
+                            width: 20px;
                             height: 20px;
-                            text: option;
-                            color: Theme.text;
-                            font-size: 15px;
-                            font-weight: i == Choice.selected ? 600 : 400;
-                            vertical-alignment: center;
-                            overflow: elide;
+                            border-radius: 10px;
+                            border-width: 2px;
+                            border-color: i == Choice.selected ? Theme.accent : Theme.dim;
+                            Rectangle {
+                                x: 5px;
+                                y: 5px;
+                                width: 10px;
+                                height: 10px;
+                                border-radius: 5px;
+                                background: Theme.accent;
+                                visible: i == Choice.selected;
+                            }
                         }
-                        if i < Choice.option-abouts.length: Text {
-                            text: Choice.option-abouts[i];
-                            // Set outright: left to the layout, wrapped lines are under-counted.
-                            width: choice-box.card-width - 2 * (Edge.overlay + Edge.box) - 36px;
-                            height: self.preferred-height;
-                            color: Theme.dim;
-                            font-size: 13px;
-                            wrap: word-wrap;
+                        VerticalLayout {
+                            padding: 12px;
+                            padding-left: Edge.row + 20px + 16px;
+                            padding-right: Edge.row;
+                            Text {
+                                height: 20px;
+                                text: option;
+                                color: Theme.text;
+                                font-size: 15px;
+                                font-weight: i == Choice.selected ? 600 : 400;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            if i < Choice.option-abouts.length: Text {
+                                text: Choice.option-abouts[i];
+                                // Set outright: left to the layout, wrapped lines are under-counted.
+                                width: choice-box.card-width - 2 * Edge.overlay - 36px;
+                                height: self.preferred-height;
+                                color: Theme.dim;
+                                font-size: 13px;
+                                wrap: word-wrap;
+                            }
                         }
-                    }
-                    row := TouchArea {
-                        mouse-cursor: Scroll.active ? default : pointer;
-                        clicked => {
-                            Choice.selected = i;
-                            Choice.picked = i;
-                            Choice.open = false;
-                            Choice.picks += 1;
+                        row := TouchArea {
+                            mouse-cursor: Scroll.active ? default : pointer;
+                            clicked => {
+                                Choice.selected = i;
+                                Choice.picked = i;
+                                Choice.open = false;
+                                Choice.picks += 1;
+                            }
                         }
                     }
                 }
@@ -26960,7 +26953,7 @@ export component AppWindow inherits Window {
         HorizontalLayout {
             padding-top: 6px;
             alignment: end;
-            TextButton {
+            PillButton {
                 text: "Cancel";
                 clicked => { Choice.open = false; }
             }

@@ -83,6 +83,7 @@ pub enum Action {
     Share(String),
     /// Opens the editor on the mix from the song playing into the next.
     EditNextMix,
+    SkipNextMix,
     /// Fetches an album or playlist, then plays or downloads its songs.
     Collection(Item, Then),
     /// Fetches an artist page and plays its shuffle, or its radio.
@@ -399,6 +400,10 @@ impl App {
             MIX_BAND => {
                 let edit = lines.icons.get_edit();
                 lines.glyph("Edit transition", edit, Action::EditNextMix);
+                if self.can_skip_mix() {
+                    let close = lines.icons.get_close();
+                    lines.glyph("Bypass mix", close, Action::SkipNextMix);
+                }
             }
             // Typed and recent searches are only text, and offer nothing.
             SUGGESTION | LISTENING | PLAYED | HOME_TILE => {
@@ -891,6 +896,7 @@ impl App {
                 }
             }
             Action::EditNextMix => self.edit_next_mix(),
+            Action::SkipNextMix => self.skip_next_mix(),
             Action::Collection(item, then) => self.collection(item, then),
             Action::Artist(id, shuffle, from) => self.artist_mix(id, shuffle, from),
             Action::PlayPage(shuffle) => self.play_page(shuffle),

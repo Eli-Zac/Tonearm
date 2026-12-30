@@ -31,11 +31,11 @@
   heading's buttons. On Windows, place page rows from the `Edge` global in
   ui/app.slint (`row-x`, `row-width`), never with a number of their own; the
   UI crate's build refuses a row placed by hand.
-- An overlay has two edges: its filled boxes (fields, rows' hovers,
-  buttons) start on `Edge.overlay`, and its words and pictures a box's room
-  further in, on `Edge.overlay-text`, in line with the words inside the
-  boxes. Loose words go in `OverlayWords`; the UI crate's build refuses an
-  overlay with an edge of its own or words outside one.
+- An overlay has one edge, `Edge.overlay`, at both sides: its title, fields,
+  art, words, ticks and buttons all start or end on it, and only a row's hover
+  reaches past. A row with a hover goes in an `OverlayRow`, which does that;
+  the UI crate's build refuses one outside it, or an overlay with an edge of
+  its own.
 - On Windows a heading with buttons is `Heading`, large or small, and its
   buttons are small `PillButton`s. A button with words always shows its box,
   but for one in a card's heading (`CardHeader`), the card being a box

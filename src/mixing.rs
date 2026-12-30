@@ -518,6 +518,35 @@ impl App {
         }
     }
 
+    /// Whether the mix ahead can be turned off for this play: one played
+    /// here, not on the device this one shows or by a Party's host, and not
+    /// already under way.
+    pub(crate) fn can_skip_mix(&self) -> bool {
+        !self.connect_showing() && !self.party_guest() && self.mix_playing_pair().is_none() && self.mixing().is_mix() && self.crossfade_target().is_some()
+    }
+
+    /// The playing song plays to its end this time, and the next one starts
+    /// after it, unmixed. Played again, they mix as ever.
+    pub(crate) fn skip_next_mix(self: &Rc<Self>) {
+        // The menu may have been open while the mix began.
+        if !self.can_skip_mix() {
+            return self.toast("The mix has already started");
+        }
+        let Some((_, next)) = self.crossfade_target() else { return };
+        *self.skipped_mix.borrow_mut() = Some((self.player.borrow().generation, next));
+        self.toast_with("These two songs won't mix this time", "Undo", |app| {
+            app.skipped_mix.borrow_mut().take();
+        });
+    }
+
+    /// Whether the mix from this play of the song into the one now next was
+    /// turned off.
+    pub(crate) fn mix_skipped(&self) -> bool {
+        let skipped = self.skipped_mix.borrow();
+        let Some((generation, next)) = skipped.as_ref() else { return false };
+        *generation == self.player.borrow().generation && self.crossfade_target().is_some_and(|(_, id)| id == *next)
+    }
+
     /// The song going out and the one coming in while a mix plays: the
     /// queue has already moved on to the new song by then.
     fn mix_playing_pair(&self) -> Option<(Item, Item)> {

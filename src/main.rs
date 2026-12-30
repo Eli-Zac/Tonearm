@@ -1158,6 +1158,9 @@ struct App {
     fit_checked: Cell<(u64, u64)>,
     /// The mix into the next song, once worked out.
     planned: RefCell<next_song::PlanCache>,
+    /// The mix turned off for this play alone: the player generation of the
+    /// song it leaves, and the song it goes into.
+    skipped_mix: RefCell<Option<(u64, String)>>,
     /// Playlists with mix mode on, by page key.
     mixed_playlists: RefCell<HashSet<String>>,
     /// The transition open in the editor.
@@ -7032,8 +7035,11 @@ impl App {
     /// How the playing song runs into the next one: gapless, a Basic or
     /// Automix crossfade (mixes in its Experimental style), or a mix in a
     /// playlist with mix mode on or an editor preview, which mix even with
-    /// crossfade off.
+    /// crossfade off. Gapless into a song whose mix is off for this play.
     fn mixing(&self) -> next_song::Mixing {
+        if !self.in_preview() && self.mix_skipped() {
+            return next_song::Mixing::Gapless;
+        }
         let mix = self.mix_mode() || self.in_preview();
         next_song::mixing(self.crossfade.get(), self.crossfade_automix.get(), mix)
     }
@@ -11632,6 +11638,7 @@ fn main() -> Result<(), slint::PlatformError> {
         refitted: RefCell::new(HashSet::new()),
         fit_checked: Cell::new((0, 0)),
         planned: RefCell::new(next_song::PlanCache::default()),
+        skipped_mix: RefCell::new(None),
         mixed_playlists: RefCell::new(tonearm_core::dj::mixed_playlists()),
         editing: RefCell::new(None),
         edit_to_verify: Cell::new(false),
