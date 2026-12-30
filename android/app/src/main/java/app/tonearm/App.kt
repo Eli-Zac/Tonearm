@@ -44,6 +44,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
@@ -54,6 +55,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.border
@@ -810,28 +812,22 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
     }
     val playingBack = rememberBackSwipe()
     BackSwipeHandler(playingBack, nowPlayingOpen) { nowPlayingOpen = false }
-    val queueBack = rememberBackSwipe()
-    BackSwipeHandler(queueBack, queueOpen) { queueOpen = false }
     val artistMixBack = rememberBackSwipe()
     BackSwipeHandler(artistMixBack, artistMixOpen) { artistMixOpen = false }
     val sidebarBack = rememberBackSwipe()
     BackSwipeHandler(sidebarBack, Sidebar.panel.open) { Sidebar.panel.open = false }
 
-    // Height of the mini-player and tabs under the pages, in pixels.
-    var below by remember { mutableIntStateOf(0) }
     CompositionLocalProvider(LocalDownloads provides downloads, LocalOverscrollFactory provides rememberRubberOverscroll()) {
     Box(Modifier.fillMaxSize().background(Tonearm.bg)) {
-        Column(Modifier.fillMaxSize().pushedBy(Sidebar.panel, sidebarBack)) {
-            // The pages end above the mini-player and tabs, so a page that
-            // makes room for the keyboard counts only the part of it that
-            // reaches higher than they do.
-            // The mini-player floats over the bottom of the page, which runs
-            // on behind it and round its corners; the page's list makes room
-            // for it at its end (`LocalUnderPlayer`).
+        // The pages run to the foot of the screen, behind the mini-player and
+        // the tabs; each page's list makes room for both at its end
+        // (`LocalUnderPlayer`).
+        val tabs = tabBarHeight()
+        Box(Modifier.fillMaxSize().pushedBy(Sidebar.panel, sidebarBack)) {
             var playerHeight by remember { mutableIntStateOf(0) }
             val playerPad = with(LocalDensity.current) { playerHeight.toDp() }
-            Box(Modifier.weight(1f).consumeWindowInsets(PaddingValues(bottom = with(LocalDensity.current) { below.toDp() }))) {
-                CompositionLocalProvider(LocalUnderPlayer provides playerPad) {
+            Box(Modifier.fillMaxSize()) {
+                CompositionLocalProvider(LocalUnderPlayer provides playerPad + tabs) {
                 // A page closed is forgotten, so opening it again starts fresh.
                 val live = Tab.entries.flatMap { t -> listOf(rootKey(t)) + stacks.getValue(t).mapIndexed { i, r -> pageKey(t, i, r) } }.toSet()
                 SideEffect {
@@ -910,8 +906,10 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
                 }
                 }
                 }
+            }
+            Column(Modifier.align(Alignment.BottomCenter).footFade(tabs)) {
                 if (now != null && controller != null) {
-                    Column(Modifier.align(Alignment.BottomCenter).onSizeChanged { playerHeight = it.height }) {
+                    Box(Modifier.onSizeChanged { playerHeight = it.height }) {
                         MiniPlayer(
                             now, controller, cast, connect,
                             onDevices = { castOpen = true },
@@ -923,8 +921,6 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
                 } else if (playerHeight != 0) {
                     SideEffect { playerHeight = 0 }
                 }
-            }
-            Column(Modifier.onSizeChanged { below = it.height }) {
                 TabBar(tab) { picked ->
                     // The tab already open goes back to its top.
                     if (picked == tab) stacks.getValue(picked).clear() else goTab(picked)
@@ -932,7 +928,7 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
             }
         }
         // The app drops its media controller in the background and builds
-        // a new one on coming back: an open Now Playing (and queue) then
+        // a new one on coming back: an open Now Playing then
         // reappears where it was, not sliding up as if just opened.
         val ready = now != null && controller != null
         var rebuilt by remember { mutableStateOf(false) }
@@ -973,17 +969,12 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
         }
         // The queue, over Now Playing: rises from the bottom, where its
         // button is, and goes with a swipe down, the X or the player strip.
-        // Under the song menus, which a long press in it opens.
-        AnimatedVisibility(
-            visible = queueOpen && nowPlayingOpen && ready,
-            enter = if (rebuilt) EnterTransition.None else slideInVertically(tween(300, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) { it },
-            exit = slideOutVertically(tween(220, easing = FastOutSlowInEasing)) { it },
-        ) {
-            if (now != null && controller != null) {
-                DragToClose(queueOpen, { queueOpen = false }, queueBack) {
-                    QueueSheet(core, partyUi, now, controller, ::askParty, onMenu = { song, at -> menuItem = MenuRequest(song.asItem(), queueIndex = at) }, onRemove = host::removeFromQueue) {
-                        queueOpen = false
-                    }
+        // Under the song menus, which a long press in it opens. Left open as
+        // the media controller is rebuilt, it starts out open again.
+        if (now != null && controller != null) {
+            Sheet(queueOpen && nowPlayingOpen, { queueOpen = false }, dim = false) {
+                QueueSheet(core, partyUi, now, controller, ::askParty, onMenu = { song, at -> menuItem = MenuRequest(song.asItem(), queueIndex = at) }, onRemove = host::removeFromQueue) {
+                    queueOpen = false
                 }
             }
         }
@@ -1357,8 +1348,7 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
         }
         if (partyUi.chooser) PartyChooser(core, partyUi)
         // Friends' popups (docs/friends.md), above the mini-player and tabs.
-        val belowDp = with(LocalDensity.current) { below.toDp() }
-        FriendsPopups(core, partyUi, Modifier.align(Alignment.BottomCenter).padding(bottom = belowDp + 8.dp)) { toast = it }
+        FriendsPopups(core, partyUi, Modifier.align(Alignment.BottomCenter).padding(bottom = tabs + 8.dp)) { toast = it }
         // The last words stay while the toast slides away.
         var lastToast by remember { mutableStateOf("") }
         toast?.let { lastToast = it }
@@ -1505,11 +1495,38 @@ fun StatusBar(scrolled: Boolean) {
     }
 }
 
+private val TAB_ROW = 62.dp
+
+/** How tall the tabs are, with the system's own bar under them. */
+@Composable
+private fun tabBarHeight(): Dp = TAB_ROW + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+
+/** The page going dark under the mini-player and the tabs, from a little
+ *  above them: nearly all of it gone by the [tabs], so their words read
+ *  over any cover, and all of it at the foot of the screen. */
+private fun Modifier.footFade(tabs: Dp): Modifier = drawBehind {
+    val lead = 32.dp.toPx()
+    val whole = size.height + lead
+    val atTabs = 1f - tabs.toPx() / whole
+    drawRect(
+        androidx.compose.ui.graphics.Brush.verticalGradient(
+            0f to Tonearm.bg.copy(alpha = 0f),
+            atTabs / 2 to Tonearm.bg.copy(alpha = 0.4f),
+            atTabs to Tonearm.bg.copy(alpha = 0.9f),
+            (1f + atTabs) / 2 to Tonearm.bg.copy(alpha = 0.97f),
+            1f to Tonearm.bg,
+            startY = -lead, endY = size.height,
+        ),
+        topLeft = androidx.compose.ui.geometry.Offset(0f, -lead),
+        size = androidx.compose.ui.geometry.Size(size.width, whole),
+    )
+}
+
 @Composable
 fun TabBar(tab: Tab, onPick: (Tab) -> Unit) {
-    Column(Modifier.fillMaxWidth().background(Tonearm.bg)) {
-        SheetLine()
-        Row(Modifier.fillMaxWidth().navigationBarsPadding().height(62.dp)) {
+    // The page under it takes no touch, beside the system's bar either.
+    Box(Modifier.fillMaxWidth().clickable(interactionSource = null, indication = null) {}) {
+        Row(Modifier.fillMaxWidth().navigationBarsPadding().height(TAB_ROW)) {
             Tab.entries.forEach { t ->
                 val on = t == tab
                 Column(

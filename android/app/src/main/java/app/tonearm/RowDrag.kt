@@ -121,7 +121,8 @@ fun Modifier.rowDrag(
             val seconds = ((now - last) / 1e9f).coerceAtMost(0.05f)
             last = now
             val y = drag.fingerY
-            val h = drag.viewHeight
+            // Its end is what shows over the player and tabs, not behind them.
+            val h = drag.viewHeight - list.layoutInfo.afterContentPadding
             val near = when {
                 y < edgePx -> -(edgePx - y) / edgePx
                 y > h - edgePx -> (y - (h - edgePx)) / edgePx

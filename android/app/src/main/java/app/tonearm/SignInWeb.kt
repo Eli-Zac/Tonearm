@@ -156,7 +156,8 @@ private fun SignInWeb(
             CookieManager.getInstance().flush()
         }
     }
-    Column(Modifier.fillMaxSize().background(Tonearm.bg).statusBarsPadding().imePadding()) {
+    Column(Modifier.fillMaxSize().background(Tonearm.bg).statusBarsPadding()
+        .windowInsetsPadding(WindowInsets.ime.union(WindowInsets(bottom = LocalUnderPlayer.current)))) {
         Row(Modifier.fillMaxWidth().height(56.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(56.dp)) { BackButtonInline(onBack) }
             Title(title, size = 18.sp, weight = FontWeight.Bold, modifier = Modifier.weight(1f))

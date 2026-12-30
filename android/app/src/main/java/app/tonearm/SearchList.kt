@@ -54,7 +54,7 @@ fun SuggestList(
     ArrivesAfter(found?.more == true)
     // Under a pinned header (Search's box): starts below it, scrolls up
     // under it.
-    LazyColumn(modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 2.dp + LocalPinnedHeight.current, bottom = 2.dp)) {
+    LazyColumn(modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 2.dp + LocalPinnedHeight.current, bottom = 2.dp + LocalUnderPlayer.current)) {
         if (typed.isBlank()) {
             if (recent.isNotEmpty()) {
                 item("recent-title") {

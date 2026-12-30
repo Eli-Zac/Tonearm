@@ -1552,8 +1552,8 @@ object OwnPlaylists {
     }
 }
 
-/** How tall the mini-player floating over the bottom of the main pages
- *  is, 0 with none: each page's list ends that much further down, so its
+/** How tall the tabs and the mini-player (when there is one) floating over
+ *  the bottom of the main pages are, 0 away from them: each page's list ends that much further down, so its
  *  last items scroll clear of it. */
 val LocalUnderPlayer = androidx.compose.runtime.compositionLocalOf { 0.dp }
 

@@ -53,17 +53,17 @@ fun MoodsGrid(core: Core, state: androidx.compose.foundation.lazy.LazyListState 
     // up under it.
     val pinned = LocalPinnedHeight.current
     if (shown == null) {
-        Box(Modifier.padding(top = pinned)) {
+        Box(Modifier.padding(top = pinned, bottom = LocalUnderPlayer.current)) {
             error?.let { LoadFailed(it, onDownloads, onRetry = retry) } ?: MoodsSkeleton()
         }
         return
     }
     val shelves = shown.shelves.filter { s -> s.items.any { it.color != null } }
     if (shelves.isEmpty()) {
-        Box(Modifier.padding(top = pinned)) { Message("Search songs, albums, artists and playlists") }
+        Box(Modifier.padding(top = pinned, bottom = LocalUnderPlayer.current)) { Message("Search songs, albums, artists and playlists") }
         return
     }
-    LazyColumn(state = state, contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = pinned, bottom = 24.dp)) {
+    LazyColumn(state = state, contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = pinned, bottom = 24.dp + LocalUnderPlayer.current)) {
         shelves.forEach { shelf ->
             if (shelf.title.isNotEmpty()) {
                 item(contentType = "title") {
