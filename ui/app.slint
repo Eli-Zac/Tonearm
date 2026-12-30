@@ -12666,6 +12666,11 @@ component Bar inherits Rectangle {
     property <length> band-to: max(root.width * min(max(root.zone-to, root.zone-from), 1), self.band-from + 28px);
     property <bool> over-mix: root.mix-tip != "" && root.zone-from < 1 && touch.has-hover
         && touch.mouse-x >= self.band-from - 6px && touch.mouse-x <= self.band-to + 6px;
+    // Right clicked: the hint goes, not to lie behind the menu.
+    property <bool> menu-pressed;
+    changed over-mix => {
+        if !self.over-mix { self.menu-pressed = false; }
+    }
     property <bool> waiting;
     changed loading => {
         if (!self.loading) {
@@ -12796,7 +12801,7 @@ component Bar inherits Rectangle {
         width: root.band-to - root.band-from;
         tip: root.mix-tip;
         hovered: root.over-mix && !Scroll.active;
-        pressed: touch.pressed;
+        pressed: touch.pressed || root.menu-pressed;
     }
     touch := TouchArea {
         enabled: root.enabled && !root.fixed;
@@ -12829,6 +12834,7 @@ component Bar inherits Rectangle {
                 root.picked(root.under(self.mouse-x, self.mouse-y));
             }
             if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right && root.over-mix) {
+                root.menu-pressed = true;
                 root.mix-menu();
             }
         }

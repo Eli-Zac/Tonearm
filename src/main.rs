@@ -3943,12 +3943,12 @@ impl App {
                 let backdrop = if top && data.has_art { backdrop_of(&data.art) } else { Image::default() };
                 // Songs YouTube Music counts the plays of (an album's, an
                 // artist's Popular ones and all their top songs) show them
-                // in a column of their own, as it words them.
+                // in a column of their own, whose heading says what they are.
                 let plays_column = style >= 1;
                 let mut place = item_line::Place::Row;
                 if let Some(plays) = item.plays().filter(|_| plays_column) {
                     place = item_line::Place::RowBesidePlays;
-                    data.plays = plays.into();
+                    data.plays = plays.trim_end_matches(" plays").into();
                     self.ui.set_list_plays(true);
                 }
                 set_line(&mut data, &item, place, list);

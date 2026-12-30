@@ -61,15 +61,22 @@ pub(crate) fn known_picture(id: &str) -> Option<String> {
     ARTIST_PICTURES.lock().unwrap_or_else(|e| e.into_inner()).get(id).cloned()
 }
 
-/// Whose songs a list mostly has, by their page's browse id.
-fn mostly_by(page: &Page) -> Option<String> {
-    let mut songs: BTreeMap<&str, usize> = BTreeMap::new();
+/// Whose songs a list mostly has: their page's browse id, and their name.
+fn mostly_by(page: &Page) -> Option<(String, String)> {
+    let mut songs: BTreeMap<&str, (usize, &str)> = BTreeMap::new();
     for item in page.shelves.iter().flat_map(|s| &s.items) {
-        if let Some(id) = item.artists.first().and_then(|(_, id)| id.as_deref()).filter(|id| id.starts_with("UC")) {
-            *songs.entry(id).or_default() += 1;
+        if let Some((name, Some(id))) = item.artists.first().filter(|(_, id)| id.as_ref().is_some_and(|id| id.starts_with("UC"))) {
+            songs.entry(id).or_insert((0, name)).0 += 1;
         }
     }
-    songs.into_iter().max_by_key(|&(_, count)| count).map(|(id, _)| id.to_string())
+    songs.into_iter().max_by_key(|(_, (count, _))| *count).map(|(id, (_, name))| (id.to_string(), name.to_string()))
+}
+
+/// What an artist's list of all their top songs is called: YouTube Music
+/// says only "Top songs".
+fn top_songs_of(name: &str) -> String {
+    let own = if name.ends_with(['s', 'S']) { "'" } else { "'s" };
+    format!("{name}{own} top songs")
 }
 
 /// The id an artist's songs name them by, on the page `id` of theirs: their
@@ -1037,13 +1044,13 @@ impl Client {
             let named = artist_id(&page, model::artist_page(id).as_str(), &name);
             page.header.iter_mut().for_each(|h| h.artist_id = Some(named.clone()));
         }
-        self.picture_top_songs(id, &mut page);
+        self.name_top_songs(id, &mut page);
         Ok(page)
     }
 
-    /// The list of all an artist's top songs has the artist's picture, where
-    /// YouTube Music gives it its first song's cover.
-    fn picture_top_songs(&self, id: &str, page: &mut Page) {
+    /// The list of all an artist's top songs has the artist's name and
+    /// picture, where YouTube Music gives it its first song's cover.
+    fn name_top_songs(&self, id: &str, page: &mut Page) {
         let Some(header) = &page.header else { return };
         if header.kind == PageKind::Artist {
             if header.thumb.is_empty() {
@@ -1060,8 +1067,13 @@ impl Client {
         if !id.starts_with("VLOLAK5uy_") || header.title != "Top songs" {
             return;
         }
-        let picture = known_picture(id).or_else(|| self.artist_picture(&mostly_by(page)?));
-        if let (Some(picture), Some(header)) = (picture, page.header.as_mut()) {
+        let artist = mostly_by(page);
+        let picture = known_picture(id).or_else(|| self.artist_picture(&artist.as_ref()?.0));
+        let Some(header) = page.header.as_mut() else { return };
+        if let Some((_, name)) = artist {
+            header.title = top_songs_of(&name);
+        }
+        if let Some(picture) = picture {
             header.thumb = picture;
         }
     }
@@ -2024,6 +2036,16 @@ mod tests {
         // As a pin opened before the artist's page.
         ARTIST_PICTURES.lock().unwrap().clear();
         assert_eq!(shown(), picture);
+    }
+
+    #[test]
+    fn a_top_songs_list_names_its_artist() {
+        assert_eq!(top_songs_of("Eminem"), "Eminem's top songs");
+        assert_eq!(top_songs_of("The Strokes"), "The Strokes' top songs");
+        let song = |name: &str, id: &str| Item { artists: vec![(name.into(), Some(id.into()))], ..Item::default() };
+        let mut page = Page::default();
+        page.shelves.push(Shelf { items: vec![song("JENNIE", "UCb"), song("The Weeknd", "UCa"), song("The Weeknd", "UCa")], ..Shelf::default() });
+        assert_eq!(mostly_by(&page), Some(("UCa".into(), "The Weeknd".into())));
     }
 
     #[test]
