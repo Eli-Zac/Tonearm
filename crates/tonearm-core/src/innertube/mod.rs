@@ -79,6 +79,27 @@ fn top_songs_of(name: &str) -> String {
     format!("{name}{own} top songs")
 }
 
+/// The one id of each artist whose page was opened, by every id it goes by:
+/// an artist's songs, albums and library entry don't all name them the same.
+static ARTIST_IDS: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+
+fn note_artist(ids: &[&str], named: &str) {
+    let mut known = ARTIST_IDS.lock().unwrap_or_else(|e| e.into_inner());
+    for id in ids {
+        known.insert(id.to_string(), named.to_string());
+    }
+}
+
+/// Whether two ids open the same artist's page.
+pub fn same_artist(a: &str, b: &str) -> bool {
+    let known = ARTIST_IDS.lock().unwrap_or_else(|e| e.into_inner());
+    let one = |id: &str| {
+        let id = model::artist_page(id);
+        known.get(&id).cloned().unwrap_or(id)
+    };
+    one(a) == one(b)
+}
+
 /// The id an artist's songs name them by, on the page `id` of theirs: their
 /// page's, or their own YouTube channel's, which opens the same page.
 fn artist_id(page: &Page, id: &str, name: &str) -> String {
@@ -1041,7 +1062,10 @@ impl Client {
             }
         }
         if let Some(name) = page.header.as_ref().filter(|h| h.kind == PageKind::Artist).map(|h| h.title.clone()) {
-            let named = artist_id(&page, model::artist_page(id).as_str(), &name);
+            let opened = model::artist_page(id);
+            let named = artist_id(&page, &opened, &name);
+            let channel = page.header.as_ref().and_then(|h| h.channel_id.as_deref());
+            note_artist(&[&opened, channel.unwrap_or(&opened)], &named);
             page.header.iter_mut().for_each(|h| h.artist_id = Some(named.clone()));
         }
         self.name_top_songs(id, &mut page);
@@ -2036,6 +2060,13 @@ mod tests {
         // As a pin opened before the artist's page.
         ARTIST_PICTURES.lock().unwrap().clear();
         assert_eq!(shown(), picture);
+    }
+
+    #[test]
+    fn an_artists_ids_are_one_artist() {
+        note_artist(&["UCpage", "UCown"], "UCpage");
+        assert!(same_artist("MPLAUCown", "UCpage"));
+        assert!(!same_artist("UCother", "UCpage"));
     }
 
     #[test]

@@ -1207,6 +1207,8 @@ impl Tonearm {
             download_beside: place.on_page
                 && item.kind != ItemKind::Artist
                 && !item.browse_id.as_ref().is_some_and(|id| id.starts_with(tonearm_core::spotify::PREFIX)),
+            save_beside: place.on_page && item.library_playlist.is_some(),
+            follow_beside: place.on_page,
             sound_sync: place.sound_sync,
         };
         menu::menu(&item, &context)

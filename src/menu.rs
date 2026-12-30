@@ -473,11 +473,8 @@ impl App {
             pinned: self.quick_access.borrow().contains(item),
             own: self.is_own(item),
             album_looked: ALBUM_LOOKED.get() == MENU.get(),
-            on_page: false,
             play_beside,
-            shuffle_beside: false,
-            download_beside: false,
-            sound_sync: false,
+            ..core_menu::Context::default()
         };
         self.core_lines(lines, item, &context, queued);
         // Anything else with a page: a Spotify playlist can be copied.
@@ -712,10 +709,13 @@ impl App {
             item.library = header.playlist_id.clone().zip(header.liked);
             item.artists = header.byline_browse_id.clone().map(|id| (header.byline.clone(), Some(id))).into_iter().collect();
             let hero = self.ui.get_header();
+            let fit = self.ui.get_hero_fit();
             let context = core_menu::Context {
                 play_beside: hero.can_play,
-                shuffle_beside: hero.can_shuffle && self.ui.get_hero_fit() >= 1,
-                download_beside: hero.download.step != 0 && self.ui.get_hero_fit() >= 5,
+                shuffle_beside: hero.can_shuffle && fit >= 1,
+                download_beside: hero.download.step != 0 && fit >= 5,
+                save_beside: hero.can_like && fit >= 4,
+                follow_beside: hero.can_follow && fit >= 3,
                 signed_in: self.client.signed_in(),
                 followed: header.subscribed == Some(true),
                 downloads: true,

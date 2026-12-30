@@ -393,12 +393,19 @@ export component EdgeFades inherits Rectangle {
 // (`StripArrows`), and it says where the wheel or a finger left it (`moved`).
 export component Strip inherits Scroller {
     in property <length> at;
+    // From one card, or column of songs, to the next, and the bare part of it.
+    in property <length> step;
+    in property <length> gap;
     callback moved(length);
     // Made again as the page scrolls back to it: there already, not gliding.
     property <bool> glides;
     property <bool> settling;
-    out property <bool> before: self.content-x < 0;
-    out property <bool> after: self.content-x > self.width - self.content-width;
+    // One is cut at that edge, which fades: whole ones never look dimmed.
+    pure function cut(edge: length) -> bool {
+        return mod(edge, root.step) > 1px && mod(edge, root.step) < root.step - 1px;
+    }
+    out property <bool> before: self.content-x < 0 && self.cut(-self.content-x);
+    out property <bool> after: self.content-x > self.width - self.content-width && self.cut(self.width + self.gap - self.content-x);
     animate content-x { duration: root.glides ? 300ms : 0ms; easing: ease-out; }
     init => { self.content-x = root.at; }
     changed at => {
@@ -424,25 +431,29 @@ export component Strip inherits Scroller {
 // and greyed at the strip's ends. For a strip with all in view, none.
 export component StripArrows inherits HorizontalLayout {
     in property <length> at;
-    // The strip's own width, all of what is in it, and one turn.
+    // The strip's kind, its own width and how many it has (see `Strips`).
+    in property <int> kind;
     in property <length> room;
-    in property <length> content;
-    in property <length> step;
+    in property <int> count;
     callback moved(length);
+    property <length> content: Strips.content(root.kind, root.count, root.room);
+    property <length> card: Strips.step(root.kind, root.room);
+    // A turn is the whole cards in view, and starts on one from anywhere.
+    property <int> turn: Strips.whole(root.kind, root.room);
     spacing: 8px;
     PillButton {
         small: true;
         glyph: Icons.left;
         tip: "Scroll left";
         enabled: root.at < -0.5px;
-        clicked => { root.moved(min(0px, root.at + root.step)); }
+        clicked => { root.moved(min(0px, (root.turn - ceil(-root.at / root.card - 0.01)) * root.card)); }
     }
     PillButton {
         small: true;
         glyph: Icons.right;
         tip: "Scroll right";
         enabled: root.at > root.room - root.content + 0.5px;
-        clicked => { root.moved(max(root.room - root.content, root.at - root.step)); }
+        clicked => { root.moved(max(root.room - root.content, -(root.turn + floor(-root.at / root.card + 0.01)) * root.card)); }
     }
 }
 
@@ -454,10 +465,18 @@ export global Strips {
         return kind == 10 ? Edge.row-width(page) : kind == 2 || kind == 11 ? page - 2 * (Edge.page - Edge.card) : 0px;
     }
     public pure function content(kind: int, count: int, room: length) -> length {
-        return kind == 10 ? ceil(count / 4) * SongGrids.column(room) - SongGrids.gap : count * (kind == 11 ? VideoCards.step : self.card);
+        return kind == 10 ? ceil(count / 4) * self.step(kind, room) - SongGrids.gap : count * self.step(kind, room);
     }
+    // From one card, or column of songs, to the next.
     public pure function step(kind: int, room: length) -> length {
-        return kind == 10 ? room + SongGrids.gap : room * 0.8;
+        return kind == 10 ? SongGrids.column(room) : kind == 11 ? VideoCards.step : self.card;
+    }
+    // How many of them show whole at once.
+    public pure function whole(kind: int, room: length) -> int {
+        return max(1, floor((room + (kind == 10 ? SongGrids.gap : 0px)) / self.step(kind, room) + 0.01));
+    }
+    public pure function turns(kind: int, count: int, room: length) -> bool {
+        return room > 0px && self.content(kind, count, room) > room + 1px;
     }
 }
 
@@ -493,6 +512,8 @@ export component SongGrid inherits Rectangle {
     flick := Strip {
         at: root.at;
         moved(x) => { root.moved(x); }
+        step: root.col-w;
+        gap: SongGrids.gap;
         content-width: max(self.width, ceil(root.cards.length / 4) * root.col-w - SongGrids.gap);
         content-height: self.height;
         for card[i] in root.cards: cell := ArtRow {
@@ -535,11 +556,9 @@ export component SongGrid inherits Rectangle {
         }
     }
     EdgeFades {
-        // Only between two columns, as the wheel can leave it.
-        property <bool> cut: mod(-flick.content-x, root.col-w) > 1px && mod(-flick.content-x, root.col-w) < root.col-w - 1px;
         past-before: Edge.row;
-        before: flick.before && self.cut;
-        after: flick.after && self.cut;
+        before: flick.before;
+        after: flick.after;
     }
 }
 
@@ -645,6 +664,7 @@ export component VideoCarousel inherits Rectangle {
     flick := Strip {
         at: root.at;
         moved(x) => { root.moved(x); }
+        step: VideoCards.step;
         content-width: max(self.width, root.cards.length * VideoCards.step);
         content-height: self.height;
         for card[i] in root.cards: VideoCard {
@@ -1019,6 +1039,7 @@ export component Carousel inherits Rectangle {
     flick := Strip {
         at: root.at;
         moved(x) => { root.moved(x); }
+        step: Strips.card;
         content-width: max(self.width, strip.preferred-width);
         content-height: self.height;
         strip := HorizontalLayout {
@@ -1109,9 +1130,9 @@ export component SectionHeader inherits Rectangle {
     in property <bool> more;
     in property <bool> play-all;
     in property <length> strip-at;
+    in property <int> strip-kind;
     in property <length> strip-room;
-    in property <length> strip-content;
-    in property <length> strip-step;
+    in property <int> strip-count;
     callback strip-moved(length);
     callback more-clicked;
     callback play-all-clicked;
@@ -1122,12 +1143,12 @@ export component SectionHeader inherits Rectangle {
         width: parent.width;
         title: root.title;
         bones: root.bones;
-        if root.strip-content > root.strip-room + 1px: StripArrows {
+        if Strips.turns(root.strip-kind, root.strip-count, root.strip-room): StripArrows {
             opacity: heading.shown;
             at: root.strip-at;
+            kind: root.strip-kind;
             room: root.strip-room;
-            content: root.strip-content;
-            step: root.strip-step;
+            count: root.strip-count;
             moved(x) => { root.strip-moved(x); }
         }
         if root.play-all: PillButton {

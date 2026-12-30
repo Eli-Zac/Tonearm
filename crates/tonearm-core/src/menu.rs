@@ -5,7 +5,7 @@
 //! playlist's songs, and an artist's shuffle or radio.
 
 use crate::dj::live;
-use crate::innertube::model::{artist_page, Item, Kind, Page, PageKind, Shelf};
+use crate::innertube::model::{Item, Kind, Page, PageKind, Shelf};
 use crate::innertube::{self, Client};
 use crate::party_list::Pick;
 use crate::{karaoke, offline, quick_access, spotify};
@@ -51,6 +51,9 @@ pub struct Context<'a> {
     pub play_beside: bool,
     pub shuffle_beside: bool,
     pub download_beside: bool,
+    /// So is the tick that saves it, or an artist's Follow, on its own page.
+    pub save_beside: bool,
+    pub follow_beside: bool,
     /// This device plays the song, so its sound can be lined up.
     pub sound_sync: bool,
 }
@@ -58,7 +61,7 @@ pub struct Context<'a> {
 impl Context<'_> {
     /// Whether the page `id` is the one the menu is over.
     fn is_here(&self, id: &str) -> bool {
-        self.page.is_some_and(|page| artist_page(page) == artist_page(id))
+        self.page.is_some_and(|page| innertube::same_artist(page, id))
     }
 }
 
@@ -368,7 +371,7 @@ fn artist_menu(item: &Item, id: &str, context: &Context) -> Menu {
     if !context.shuffle_beside {
         buttons.push(Line::new("Shuffle", Icon::Shuffle, Action::ArtistShuffle(id.into())));
     }
-    if let Some(channel) = channel_of(id).filter(|_| context.signed_in) {
+    if let Some(channel) = channel_of(id).filter(|_| context.signed_in && !context.follow_beside) {
         let action = Action::Follow { channel: channel.into(), follow: !context.followed };
         buttons.push(if context.followed {
             Line::new("Unfollow", Icon::Check, action).short("Following").on(true)
@@ -376,9 +379,13 @@ fn artist_menu(item: &Item, id: &str, context: &Context) -> Menu {
             Line::new("Follow", Icon::Artist, action)
         });
     }
+    let mut pin = pin_lines(item, context);
+    if buttons.is_empty() && !pin.is_empty() {
+        buttons.push(pin.remove(0));
+    }
     buttons.extend(share_line(item));
     let mut lines = vec![Line::new("Start radio", Icon::Radio, Action::ArtistRadio(id.into()))];
-    lines.extend(pin_lines(item, context));
+    lines.extend(pin);
     Menu { buttons, lines, ..Menu::default() }
 }
 
@@ -393,8 +400,12 @@ fn list_menu(item: &Item, context: &Context) -> Menu {
     menu.buttons.extend(first);
     if context.own {
         menu.buttons.push(Line::new("Edit playlist", Icon::Edit, Action::EditPlaylist).short("Edit"));
-    } else if context.signed_in {
+    } else if context.signed_in && !context.save_beside {
         menu.buttons.extend(save_line(item));
+    }
+    let mut pin = pin_lines(item, context);
+    if menu.buttons.is_empty() && !pin.is_empty() {
+        menu.buttons.push(pin.remove(0));
     }
     menu.buttons.extend(share_line(item));
 
@@ -417,7 +428,7 @@ fn list_menu(item: &Item, context: &Context) -> Menu {
             None => Some(Line::new("Download", Icon::Download, Action::DownloadAll)),
         });
     }
-    menu.lines.extend(pin_lines(item, context));
+    menu.lines.extend(pin);
     menu.lines.sort_by_key(Line::group);
     menu
 }
@@ -914,6 +925,34 @@ mod tests {
         assert_eq!(labels(&menu(&album, &downloads).lines), ["Shuffle", "Download", "Pin to Quick access"]);
         let beside = Context { download_beside: true, ..downloads };
         assert_eq!(labels(&menu(&album, &beside).lines), ["Shuffle", "Pin to Quick access"]);
+    }
+
+    #[test]
+    fn a_pages_own_menu_leaves_out_what_the_page_shows() {
+        let on_page = Context {
+            play_beside: true,
+            shuffle_beside: true,
+            save_beside: true,
+            follow_beside: true,
+            ..signed_in()
+        };
+        let album = Item {
+            kind: Kind::Album,
+            browse_id: Some("MPREb_1".into()),
+            artists: vec![("A".into(), Some("UCa".into()))],
+            library: Some(("OLAK1".into(), true)),
+            ..Item::default()
+        };
+        // Pinning takes the first button's empty place, so Share isn't alone.
+        let menu_of = |item: &Item| menu(item, &on_page);
+        assert_eq!(buttons(&menu_of(&album)), ["Pin", "Share"]);
+        assert_eq!(labels(&menu_of(&album).lines), ["Go to artist"]);
+        // On the artist's page nothing of theirs offers to go there.
+        let on_artist = Context { page: Some("UCa"), ..signed_in() };
+        assert!(!labels(&menu(&album, &on_artist).lines).contains(&"Go to artist"));
+        let artist = Item { kind: Kind::Artist, browse_id: Some("UCx".into()), ..Item::default() };
+        assert_eq!(buttons(&menu_of(&artist)), ["Pin", "Share"]);
+        assert_eq!(labels(&menu_of(&artist).lines), ["Start radio"]);
     }
 
     #[test]

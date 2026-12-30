@@ -2916,8 +2916,8 @@ export component AppWindow inherits Window {
                                     // The arrows of the strip under it.
                                     property <int> below: root.rows[index + 1].kind;
                                     strip-room: Strips.room(self.below, parent.width);
-                                    strip-content: self.strip-room > 0px ? Strips.content(self.below, root.rows[index + 1].cards.length, self.strip-room) : 0px;
-                                    strip-step: Strips.step(self.below, self.strip-room);
+                                    strip-kind: self.below;
+                                    strip-count: self.strip-room > 0px ? root.rows[index + 1].cards.length : 0;
                                     strip-at: root.rows[index + 1].strip-at;
                                     strip-moved(x) => { root.rows[index + 1].strip-at = x; }
                                 }
@@ -3822,11 +3822,11 @@ export component AppWindow inherits Window {
                         spacing: 8px;
                         Heading {
                             title: "Played lately";
-                            if root.profile-played.length * Strips.card > played-lately.width + 1px: StripArrows {
+                            if Strips.turns(2, root.profile-played.length, played-lately.width): StripArrows {
                                 at: played-lately.at;
                                 room: played-lately.width;
-                                content: root.profile-played.length * Strips.card;
-                                step: Strips.step(2, self.room);
+                                kind: 2;
+                                count: root.profile-played.length;
                                 moved(x) => { played-lately.at = x; }
                             }
                         }
