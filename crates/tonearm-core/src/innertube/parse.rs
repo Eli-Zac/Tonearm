@@ -886,20 +886,11 @@ pub fn page(v: &Value) -> Page {
         }
         crate::item_line::name_artist(&mut page);
     }
-    // A track YouTube Music sends as its artist's "- Topic" video for a
-    // while: the song's own audio, shown as the album's other tracks.
-    if page.header.as_ref().is_some_and(|h| matches!(h.kind, PageKind::Album | PageKind::Single)) {
-        for item in page.shelves.iter_mut().flat_map(|s| s.items.iter_mut()) {
-            let first = item.subtitle.split(" • ").next().unwrap_or("");
-            if let Some(artist) = first.strip_suffix(" - Topic") {
-                item.subtitle = artist.to_string();
-                for (name, _) in item.artists.iter_mut() {
-                    if let Some(plain) = name.strip_suffix(" - Topic") {
-                        *name = plain.to_string();
-                    }
-                }
-                item.kind = Kind::Song;
-            }
+    let album = page.header.as_ref().is_some_and(|h| matches!(h.kind, PageKind::Album | PageKind::Single));
+    for item in page.shelves.iter_mut().flat_map(|s| s.items.iter_mut()) {
+        if topic_song(item) && album {
+            // The album's other tracks name only the artist.
+            item.subtitle = item.subtitle.split(" • ").next().unwrap_or("").to_string();
         }
     }
     // Album tracks carry no artwork of their own. Use the album cover.
@@ -911,6 +902,35 @@ pub fn page(v: &Value) -> Page {
         }
     }
     page
+}
+
+/// A song YouTube Music sends for a while as its artist's "- Topic" video,
+/// the song's own audio under its cover: made the song it is, with the plain
+/// artist and plays for views. False when `item` isn't one.
+fn topic_song(item: &mut Item) -> bool {
+    const TOPIC: &str = " - Topic";
+    if item.video_id.is_none() || !item.subtitle.split(" • ").any(|part| part.ends_with(TOPIC)) {
+        return false;
+    }
+    let part = |part: &str| match part {
+        "Video" => "Song".to_string(),
+        "1 view" => "1 play".to_string(),
+        _ => match part.strip_suffix(" views") {
+            Some(count) => format!("{count} plays"),
+            None => part.strip_suffix(TOPIC).unwrap_or(part).to_string(),
+        },
+    };
+    item.subtitle = item.subtitle.split(" • ").map(part).collect::<Vec<_>>().join(" • ");
+    for (name, _) in item.artists.iter_mut() {
+        if let Some(plain) = name.strip_suffix(TOPIC) {
+            *name = plain.to_string();
+        }
+    }
+    if item.thumb.contains(super::VIDEO_FRAME) {
+        item.thumb.push_str(super::SONG_FRAME);
+    }
+    item.kind = Kind::Song;
+    true
 }
 
 /// "Suggestions", which YouTube Music sometimes sends as the next part of a
@@ -1077,6 +1097,32 @@ mod tests {
 
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_topic_video_is_the_song_it_plays() {
+        let row = |line: &str, artist: &str| Item {
+            video_id: Some("a".into()),
+            subtitle: line.into(),
+            thumb: "https://i.ytimg.com/vi/a/sddefault.jpg?sqp=x".into(),
+            artists: vec![(artist.into(), Some("UCa".into()))],
+            ..Item::default()
+        };
+        // As Home, a search and a playlist word it.
+        for (line, plain) in [
+            ("Shelly - Topic • 1.9M views", "Shelly • 1.9M plays"),
+            ("Video • Shelly - Topic • 1 view", "Song • Shelly • 1 play"),
+            ("Shelly - Topic", "Shelly"),
+        ] {
+            let mut item = row(line, "Shelly - Topic");
+            assert!(topic_song(&mut item));
+            assert_eq!(item.subtitle, plain);
+            assert_eq!(item.artists[0], ("Shelly".to_string(), Some("UCa".to_string())));
+            assert!(!super::super::is_video(&item), "{line}");
+        }
+        let mut video = row("Shelly • 1.9M views", "Shelly");
+        assert!(!topic_song(&mut video));
+        assert!(super::super::is_video(&video));
+    }
 
     #[test]
     fn the_account_has_its_id_name_and_picture() {

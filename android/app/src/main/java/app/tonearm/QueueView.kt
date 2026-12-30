@@ -466,7 +466,7 @@ internal fun QueueRow(
     onLongClick: (() -> Unit)? = null,
 ) {
     // A video shows its frame 16:9, as in search.
-    val wide = song.isVideo || song.cover.contains("i.ytimg.com/vi")
+    val wide = song.isVideo
     ArtRow(
         song.title,
         remember(song) { core.queueLine(song) },

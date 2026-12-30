@@ -586,8 +586,15 @@ pub fn is_video(item: &Item) -> bool {
     if said(item).any(|p| p == "Video" || p.ends_with(" views") || p == "1 view") {
         return true;
     }
-    item.thumb.contains("i.ytimg.com/vi") && item.plays().is_none()
+    item.thumb.contains(VIDEO_FRAME) && !item.thumb.ends_with(SONG_FRAME) && item.plays().is_none()
 }
+
+/// In the link of every frame of a YouTube video.
+const VIDEO_FRAME: &str = "i.ytimg.com/vi";
+
+/// Ends the link of a frame that holds a song's cover, so the song stays one
+/// wherever it is kept or sent. A link's `#` part is never asked for.
+const SONG_FRAME: &str = "#song";
 
 /// A video for drawing: the same as `is_video`, so the list, the player and
 /// the Song | Video switch agree on what is one.
