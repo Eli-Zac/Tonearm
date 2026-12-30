@@ -1,7 +1,7 @@
 //! Home's top on the phone, as the desktop's: the sky for the time of day
 //! and the greeting over it, from the core's `daytime`.
 
-use tonearm_core::{daytime, hello, store};
+use tonearm_core::{daytime, hello, opening, store};
 
 /// The name last greeted, for a start before the account has answered.
 const NAME: &str = "greeted-as";
@@ -52,6 +52,25 @@ pub fn home_day(hour: f32, name: Option<String>) -> HomeDay {
         plain: daytime::greeting(hour, ""),
         plain_longest: daytime::longest(""),
     }
+}
+
+/// How long Home takes to come in as Tonearm opens, and how long it waits for
+/// its sky before it just shows, in milliseconds.
+#[derive(uniffi::Record)]
+pub struct HomeOpens {
+    pub whole: u32,
+    pub patience: u32,
+}
+
+#[uniffi::export]
+pub fn home_opens() -> HomeOpens {
+    HomeOpens { whole: opening::WHOLE, patience: opening::PATIENCE }
+}
+
+/// How far in a thing on Home is, as the core's `opening::come`.
+#[uniffi::export]
+pub fn home_come(now: f32, across: f32, down: f32) -> f32 {
+    opening::come(now, across, down)
 }
 
 /// The blurs a greeting is drawn at, as standard deviations for letters of

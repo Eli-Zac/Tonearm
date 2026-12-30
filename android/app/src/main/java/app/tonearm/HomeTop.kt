@@ -17,6 +17,7 @@ import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
@@ -26,12 +27,16 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -48,7 +53,12 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.findRootCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextLayoutResult
@@ -70,7 +80,9 @@ import kotlin.math.max
 import kotlin.math.sin
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import uniffi.tonearm_android.HomeDay
 import uniffi.tonearm_android.Tonearm as Core
 
@@ -154,6 +166,56 @@ private object HomeSky {
             moonlight = if (night) 1f else 0f
         }
     }
+}
+
+/** Home coming in as Tonearm opens, the desktop's `Opening`: once, with the
+ *  sky, and over at once with a touch or Home going. */
+private object Opening {
+    /** The milliseconds since it began. */
+    var now by mutableFloatStateOf(0f)
+    var over by mutableStateOf(false)
+}
+
+/** Whether this is Home, whose parts take their turn ([comesIn]). */
+private val LocalOpens = staticCompositionLocalOf { false }
+
+/** Home, coming in once as Tonearm opens. */
+@Composable
+fun HomeOpens(home: @Composable () -> Unit) {
+    LaunchedEffect(Unit) {
+        if (Opening.over) return@LaunchedEffect
+        try {
+            val opens = uniffi.tonearm_android.homeOpens()
+            withTimeoutOrNull(opens.patience.toLong()) { snapshotFlow { HomeSky.up != null }.first { it } } ?: return@LaunchedEffect
+            val whole = opens.whole.toInt()
+            animate(0f, whole.toFloat(), animationSpec = tween(whole, easing = LinearEasing)) { v, _ -> Opening.now = v }
+        } finally {
+            Opening.over = true
+        }
+    }
+    val touched = Modifier.pointerInput(Unit) {
+        awaitPointerEventScope {
+            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            Opening.over = true
+        }
+    }
+    CompositionLocalProvider(LocalOpens provides true) { Box(touched.fillMaxSize()) { home() } }
+}
+
+/** On Home as it comes in, fades this in at its turn, by where it is in the
+ *  window (the core's `opening`). Everything a page is made of has it: cards,
+ *  chips, rows and headings. */
+@Composable
+fun Modifier.comesIn(): Modifier {
+    if (!LocalOpens.current || Snapshot.withoutReadObservation { Opening.over }) return this
+    // The last to come, until it is placed.
+    val place = remember { floatArrayOf(1f, 1f) }
+    return onGloballyPositioned {
+        val at = it.positionInWindow()
+        val window = it.findRootCoordinates().size
+        place[0] = at.x / window.width
+        place[1] = at.y / window.height
+    }.graphicsLayer { alpha = if (Opening.over) 1f else uniffi.tonearm_android.homeCome(Opening.now, place[0], place[1]) }
 }
 
 /** Greets someone else until the app restarts, to see a long name:

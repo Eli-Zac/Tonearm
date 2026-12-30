@@ -9,6 +9,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
+use slint::Model;
 use tonearm_core::innertube::model::Page;
 
 /// A page asked for this recently isn't asked for again.
@@ -95,7 +96,59 @@ pub(crate) fn forget(route: &Route) {
     }
 }
 
+/// Where each page of the history was scrolled to when it was left, by its
+/// place there: the row at its top, and how far into it. Back and Forward find
+/// it as it was, as on the phone.
+#[derive(Default)]
+pub(crate) struct Spots {
+    left: RefCell<HashMap<usize, (i32, f32)>>,
+    /// The place in the history of the page on screen.
+    pub(crate) on: Cell<usize>,
+    /// Back or Forward was pressed: the next page opened is one left before.
+    pub(crate) returning: Cell<bool>,
+}
+
+impl Spots {
+    /// Leaves the page on screen at `spot`, or at its top.
+    fn leave(&self, spot: Option<(i32, f32)>) {
+        let mut left = self.left.borrow_mut();
+        match spot {
+            Some(spot) => left.insert(self.on.get(), spot),
+            None => left.remove(&self.on.get()),
+        };
+    }
+
+    /// Where the page now on screen was left, if it is one gone back to. A
+    /// new page takes the place of all that were after the one it is from.
+    fn found(&self, returning: bool) -> Option<(i32, f32)> {
+        let on = self.on.get();
+        let mut left = self.left.borrow_mut();
+        if !returning {
+            left.retain(|place, _| *place < on);
+        }
+        left.get(&on).copied()
+    }
+}
+
 impl App {
+    /// Opens a page: at its top, or where it was left on going back to it
+    /// while it is still kept. One that has to load again starts at its top.
+    pub(crate) fn open(self: &Rc<Self>, route: Route, push: bool) {
+        let returning = self.spots.returning.take();
+        let scrolled = self.ui.get_ro_scroll() < 0.0;
+        self.spots.leave(scrolled.then(|| (self.ui.get_page_row(), self.ui.get_page_past())));
+        let before = self.page.borrow().generation;
+        self.open_page(route, push);
+        if self.page.borrow().generation == before {
+            return;
+        }
+        let Some((row, past)) = self.spots.found(returning) else { return };
+        let rows = self.page.borrow().rows.row_count() as i32;
+        if rows > 0 && !self.ui.get_loading() {
+            self.scroll_to(row.min(rows - 1), past);
+        }
+    }
+
     /// Forgets the page open now, which just changed, and has the others
     /// asked for again.
     pub(crate) fn forget_open_page(&self) {
@@ -202,6 +255,23 @@ mod tests {
         let (before, matched) = (page("Everlong", None), page("Everlong", Some("a")));
         assert_eq!(looks(&before, false), looks(&matched, false));
         assert_ne!(looks(&before, true), looks(&matched, true));
+    }
+
+    #[test]
+    fn a_page_gone_back_to_is_where_it_was_left() {
+        let spots = Spots::default();
+        let go = |from: Option<(i32, f32)>, to: usize, returning: bool| {
+            spots.leave(from);
+            spots.on.set(to);
+            spots.found(returning)
+        };
+        assert_eq!(go(Some((9, 4.0)), 1, false), None);
+        assert_eq!(go(Some((3, 0.0)), 0, true), Some((9, 4.0)));
+        assert_eq!(go(Some((9, 4.0)), 1, true), Some((3, 0.0)));
+        // Left at its top, and another page opened where one was before.
+        assert_eq!(go(None, 0, true), Some((9, 4.0)));
+        assert_eq!(go(None, 1, false), None);
+        assert_eq!(go(None, 0, true), None);
     }
 
     #[test]

@@ -1022,6 +1022,7 @@ struct App {
     home_top: RefCell<home_top::State>,
     /// A mood chip was just picked: the page it opens keeps the scroll.
     chip_picked: Cell<bool>,
+    spots: page_keep::Spots,
     pinned_rows: RefCell<PinnedRows>,
     profile: RefCell<Profile>,
     listening: RefCell<listening_page::ListeningPage>,
@@ -2013,7 +2014,8 @@ impl App {
 
     // --------------------------------------------------------------- pages
 
-    fn open(self: &Rc<Self>, route: Route, push: bool) {
+    /// See `open` (page_keep.rs), which everything goes through.
+    fn open_page(self: &Rc<Self>, route: Route, push: bool) {
         // Going to a page, as from a linked name in the player bar, closes
         // expanded Now playing so the page shows. A page loaded again on
         // its own (not pushed) leaves it be.
@@ -2120,6 +2122,8 @@ impl App {
             // set after, the list first laid them out at the last page's
             // scroll, and either kept it or worked its way back up by its
             // guess of their heights, leaving a gap over the first row.
+            self.ui.set_scroll_row(-1);
+            self.spots.on.set(self.history.borrow().len().saturating_sub(1));
             if !stays {
                 self.ui.set_ro_scroll(0.0);
             }
@@ -4098,6 +4102,7 @@ impl App {
                 history.last().cloned()
             };
             if let Some(route) = under {
+                self.spots.returning.set(true);
                 self.open(route, false);
             }
             return;
@@ -4113,6 +4118,7 @@ impl App {
             history.last().cloned()
         };
         if let Some(route) = previous {
+            self.spots.returning.set(true);
             self.open(route, false);
         }
     }
@@ -4137,6 +4143,7 @@ impl App {
         self.ui.set_mix_full(false);
         let Some(route) = self.forward.borrow_mut().pop() else { return };
         self.history.borrow_mut().push(route.clone());
+        self.spots.returning.set(true);
         self.open(route, false);
     }
 
@@ -8644,8 +8651,12 @@ impl App {
         let px = self.ui.get_lyrics_font() * scale;
         let resized = std::mem::replace(&mut state.px, px) != px;
         self.ui.set_lyrics_source(found.source.into());
+        let again = kept.is_some();
         let rows = if let Some(shown) = kept {
-            lyric_rows::update(&shown, rows, resized);
+            // Nothing broken anew, as at most steps of a panel's edge dragged.
+            if !lyric_rows::update(&shown, rows, resized) {
+                return;
+            }
             let sung = found.lines.get(self.ui.get_lyrics_line() as usize);
             self.ui.set_lyrics_sung(sung.map_or_else(ModelRc::default, |l| syllable_data(&l.syllables)));
             shown
@@ -8673,23 +8684,46 @@ impl App {
             return;
         }
         // The lines under lines (kind 4) blur too, at their smaller size.
-        let lines: Vec<(usize, String, f32)> = rows
+        let mut lines: Vec<(usize, String, f32)> = rows
             .iter()
             .enumerate()
             .filter(|(_, row)| (row.kind == 0 || row.kind == 4) && row.soft_height == 0.0)
             .map(|(index, row)| (index, row.text.to_string(), if row.kind == 4 { px * 0.6 } else { px }))
             .collect();
+        // The blurs, as standard deviations in pixels.
+        let blurs = [0.9, 1.7, 3.2].map(|blur| blur * scale);
+        let margin = (blurs[2] * 3.0).ceil() as u32 + 1;
+        let draw = move |text: &str, px: f32| {
+            let [soft, softer, softest] = blurs.map(|blur| blur::render(text, px, blur, margin));
+            Some([soft?, softer?, softest?])
+        };
+        let put = move |model: &VecModel<LyricRow>, index: usize, [soft, softer, softest]: [images::Pixels; 3]| {
+            let Some(mut row) = model.row_data(index) else { return };
+            row.soft_pad = margin as f32 / scale;
+            row.soft_height = soft.height() as f32 / scale;
+            row.soft = Image::from_rgba8(soft);
+            row.softer = Image::from_rgba8(softer);
+            row.softest = Image::from_rgba8(softest);
+            model.set_row_data(index, row);
+        };
+        // The few in view broken anew as the panel's edge is dragged: at
+        // once, or each would flash sharp.
+        if again && !resized {
+            let sung = self.ui.get_lyrics_line();
+            lines.retain(|(index, text, px)| {
+                let near = rows.row_data(*index).is_some_and(|row| (sung - 6..=sung + 20).contains(&row.line));
+                if let Some(drawn) = near.then(|| draw(text, *px)).flatten() {
+                    put(&rows, *index, drawn);
+                    return false;
+                }
+                true
+            });
+        }
         std::thread::spawn(move || {
-            // The blurs, as standard deviations in pixels.
-            let blurs = [0.9, 1.7, 3.2].map(|blur| blur * scale);
-            let margin = (blurs[2] * 3.0).ceil() as u32 + 1;
             for chunk in lines.chunks(6) {
                 let drawn: Vec<_> = chunk
                     .iter()
-                    .filter_map(|(index, text, px)| {
-                        let [soft, softer, softest] = blurs.map(|blur| blur::render(text, *px, blur, margin));
-                        Some((*index, soft?, softer?, softest?))
-                    })
+                    .filter_map(|(index, text, px)| Some((*index, draw(text, *px)?)))
                     .collect();
                 let keep_going = Arc::new(std::sync::atomic::AtomicBool::new(true));
                 let flag = keep_going.clone();
@@ -8701,14 +8735,8 @@ impl App {
                         flag.store(false, Ordering::SeqCst);
                         return;
                     };
-                    for (index, soft, softer, softest) in drawn {
-                        let Some(mut row) = model.row_data(index) else { continue };
-                        row.soft_pad = margin as f32 / scale;
-                        row.soft_height = soft.height() as f32 / scale;
-                        row.soft = Image::from_rgba8(soft);
-                        row.softer = Image::from_rgba8(softer);
-                        row.softest = Image::from_rgba8(softest);
-                        model.set_row_data(index, row);
+                    for (index, drawn) in drawn {
+                        put(model, index, drawn);
                     }
                 });
                 // Stops early once the window has moved on. The answer
@@ -11539,6 +11567,7 @@ fn main() -> Result<(), slint::PlatformError> {
         arriving: slint::Timer::default(),
         home_top: RefCell::default(),
         chip_picked: Cell::new(false),
+        spots: page_keep::Spots::default(),
         profile: RefCell::default(),
         listening: RefCell::default(),
         lab: RefCell::default(),

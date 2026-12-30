@@ -434,7 +434,7 @@ fun ArtRow(
     under: @Composable ColumnScope.() -> Unit = {},
     end: @Composable RowScope.() -> Unit = {},
 ) {
-    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.comesIn().then(modifier).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         art()
         Column(Modifier.weight(1f).padding(start = if (compact) 10.dp else 14.dp)) {
             Title(title, if (compact) 14.sp else 16.sp, color = if (current) Tonearm.accent else Tonearm.text)
@@ -774,7 +774,7 @@ private fun SongBadge(text: String) {
 @Composable
 fun GridRow(item: Item, playing: Boolean, onClick: () -> Unit, onMenu: () -> Unit) {
     Row(
-        Modifier
+        Modifier.comesIn()
             .fillMaxWidth()
             .combinedClickable(onClick = onClick, onLongClick = onMenu)
             .padding(start = 16.dp, top = 8.dp, bottom = 8.dp),
@@ -811,7 +811,7 @@ fun GridRow(item: Item, playing: Boolean, onClick: () -> Unit, onMenu: () -> Uni
 fun FeatureCard(item: Item, size: Dp, actions: Actions) {
     val song = item.videoId != null
     Box(
-        Modifier.size(size).clip(Tonearm.panelShape).outlined(Tonearm.panelShape)
+        Modifier.comesIn().size(size).clip(Tonearm.panelShape).outlined(Tonearm.panelShape)
             .combinedClickable(onClick = { actions.tap(item) }, onLongClick = { actions.menu(item) }),
     ) {
         Picture(item.thumb.ifEmpty { null }, within = Modifier.background(Tonearm.raised))
@@ -863,7 +863,7 @@ fun ItemCard(item: Item, width: Dp, wide: Boolean, actions: Actions) {
     val shape = if (item.round()) CircleShape else Tonearm.tileShape
     val artHeight = if (wide) width * 9f / 16f else width
     Column(
-        Modifier.width(width).combinedClickable(
+        Modifier.comesIn().width(width).combinedClickable(
             // Tonearm Mixes' card while it makes the mixes has nothing to open yet.
             onClick = { if (item.browseId != DJ_MAKING) actions.tap(item) },
             // Its menu, on a long press, as the desktop's right click.
@@ -997,7 +997,7 @@ fun SongPages(items: List<Item>, actions: Actions, onTap: (Item) -> Unit) {
 @Composable
 fun SectionHeader(title: String, onShowAll: (() -> Unit)?, onPlayAll: (() -> Unit)? = null) {
     Row(
-        Modifier.fillMaxWidth()
+        Modifier.comesIn().fillMaxWidth()
             .then(
                 if (onShowAll != null) {
                     Modifier.clickable(
@@ -1100,7 +1100,7 @@ fun LazyListScope.shelf(
         // fetched again.
         item(contentType = "dj-making") {
             Bones(shelf.blank) { Column {
-                DjMakingCard(making.title, strip = making.subtitle != DJ_MAKING_NOW)
+                Box(Modifier.comesIn()) { DjMakingCard(making.title, strip = making.subtitle != DJ_MAKING_NOW) }
                 AnimatedContent(
                     targetState = DjFresh.done,
                     transitionSpec = {
@@ -2878,7 +2878,7 @@ fun Chip(label: String, selected: Boolean = false, onClick: () -> Unit) {
     val press = remember { MutableInteractionSource() }
     val pressed by press.collectIsPressedAsState()
     Box(
-        Modifier.height(34.dp).clip(Tonearm.iconShape).coming()
+        Modifier.comesIn().height(34.dp).clip(Tonearm.iconShape).coming()
             .background(if (selected) Tonearm.text else if (pressed) Color(0x24FFFFFF) else Color(0x14FFFFFF))
             .clickable(interactionSource = press, indication = null, onClick = onClick)
             .padding(horizontal = 14.dp),

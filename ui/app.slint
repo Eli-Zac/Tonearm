@@ -15954,6 +15954,9 @@ export component AppWindow inherits Window {
     // edge. The list's own `content-y` is measured against its guess of
     // its height, so the scrollbar's thumb stalled and jumped by it.
     property <length> page-scroll;
+    // That row, and how much of it is past the edge.
+    out property <int> page-row;
+    out property <length> page-past;
     pure function row-height(kind: int, style: int, mix: string) -> length {
         return kind == 0 ? 56px
             // The list's own songs are a line each in the Compact view.
@@ -15999,6 +16002,8 @@ export component AppWindow inherits Window {
     in property <length> aside-beside;
     // Scrolls the page list to a row: Rust sets the row, then counts the ask.
     in property <int> scroll-row: -1;
+    // And this far into it.
+    in property <length> scroll-past;
     in property <int> scroll-ask;
     property <length> aside-full: ArtistColumn.height(root.artist-aside);
     property <bool> aside-side: !root.compact && root.aside-full > 0 && root.aside-row >= 0;
@@ -16177,18 +16182,7 @@ export component AppWindow inherits Window {
     // Sync takes it back to the line being sung.
     in-out property <bool> lyrics-free;
     callback lyrics-width-changed();
-    // While an edge is dragged the lines keep their breaks, broken anew once
-    // it is let go, rather than laid out again at every step.
-    changed lyrics-width => {
-        if !root.resizing {
-            root.lyrics-width-changed();
-        }
-    }
-    changed resizing => {
-        if !root.resizing {
-            root.lyrics-width-changed();
-        }
-    }
+    changed lyrics-width => { root.lyrics-width-changed(); }
 
     // Follows the sung line to `to`. The view itself goes there at once, so
     // the wheel scrolls from where it is either way, and each line lags
@@ -16786,7 +16780,7 @@ export component AppWindow inherits Window {
                             changed ask => {
                                 if root.scroll-row >= 0 && root.scroll-row < root.rows.length {
                                     let now = self.content-y >= 0 ? -self.content-y : root.page-scroll;
-                                    let target = root.row-top(root.rows[root.scroll-row], self.width);
+                                    let target = root.row-top(root.rows[root.scroll-row], self.width) + root.scroll-past;
                                     self.content-y = max(min(0px, self.height - self.content-height), min(0px, self.content-y + now - target));
                                 }
                             }
@@ -16817,6 +16811,8 @@ export component AppWindow inherits Window {
                                 function tell-scroll() {
                                     if self.in-view <= 0 && self.in-view + self.height > 0 {
                                         root.page-scroll = root.row-top(row, self.width) - self.in-view;
+                                        root.page-row = index;
+                                        root.page-past = -self.in-view;
                                     }
                                 }
                                 // Not on `init`: a row just made has no place

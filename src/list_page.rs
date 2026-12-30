@@ -170,7 +170,13 @@ impl App {
         // what is here, and on to them as they come (`show_recommended`).
         self.page.borrow_mut().add_asked = found.is_none();
         let Some(index) = found.or(shown().count().checked_sub(1)) else { return };
-        self.ui.set_scroll_row(index as i32);
+        self.scroll_to(index as i32, 0.0);
+    }
+
+    /// Scrolls the page to `past` pixels into its row `index`.
+    pub(crate) fn scroll_to(&self, index: i32, past: f32) {
+        self.ui.set_scroll_row(index);
+        self.ui.set_scroll_past(past);
         // Asked again as the rows it passes are made and measured.
         for wait in [0, 60, 160] {
             let ui = self.ui.as_weak();

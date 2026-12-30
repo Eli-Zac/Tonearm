@@ -893,7 +893,7 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
                         // Home runs up under the status bar, so its glows
                         // reach the top edge rather than stopping short.
                         Tab.Home -> Box {
-                            HomeScreen(core, actions, headerButtons)
+                            HomeOpens { HomeScreen(core, actions, headerButtons) }
                         }
                         Tab.Explore -> ExploreScreen(core, actions, headerButtons)
                         Tab.Search -> SearchScreen(core, actions) { searchedWords = it }

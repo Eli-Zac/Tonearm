@@ -298,7 +298,7 @@ fun QuickAccessShelf(core: Core, actions: Actions) {
             }
             if (pages > 1) {
                 Row(
-                    Modifier.fillMaxWidth().padding(top = dotsGap),
+                    Modifier.comesIn().fillMaxWidth().padding(top = dotsGap),
                     horizontalArrangement = Arrangement.Center,
                 ) {
                     repeat(pages) { i ->

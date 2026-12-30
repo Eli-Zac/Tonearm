@@ -33,26 +33,33 @@ fn same(a: &LyricRow, b: &LyricRow) -> bool {
 }
 
 /// Makes `shown` what `rows` are, leaving alone every row that is the same.
-/// `redraw`: their size changed, so none keeps its blurred pictures.
-pub(crate) fn update(shown: &VecModel<LyricRow>, rows: Vec<LyricRow>, redraw: bool) {
+/// `redraw`: their size changed, so none keeps its blurred pictures. False
+/// when all of them were the same.
+pub(crate) fn update(shown: &VecModel<LyricRow>, rows: Vec<LyricRow>, redraw: bool) -> bool {
     let mut before = places(shown.iter());
     let mut at = 0;
+    let mut changed = false;
     for (place, row) in places(rows.iter().cloned()).into_iter().zip(rows) {
         while before.get(at).is_some_and(|b| *b < place) {
             before.remove(at);
             shown.remove(at);
+            changed = true;
         }
         if before.get(at) != Some(&place) {
             before.insert(at, place);
             shown.insert(at, row);
+            changed = true;
         } else if redraw || shown.row_data(at).is_none_or(|was| !same(&was, &row)) {
             shown.set_row_data(at, row);
+            changed = true;
         }
         at += 1;
     }
     while shown.row_count() > at {
         shown.remove(at);
+        changed = true;
     }
+    changed
 }
 
 #[cfg(test)]
@@ -87,7 +94,8 @@ mod tests {
         shown.set_row_data(3, drawn);
         for (rows, last) in [(narrow(), 5), (wide(), 3), (narrow(), 5)] {
             let wanted = texts(&VecModel::from(rows.clone()));
-            update(&shown, rows, false);
+            assert!(update(&shown, rows.clone(), false));
+            assert!(!update(&shown, rows, false));
             assert_eq!(texts(&shown), wanted);
             assert_eq!(shown.row_data(last).unwrap().soft_height, 9.0);
         }

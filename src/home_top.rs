@@ -131,7 +131,8 @@ fn left(position: &str, duration: &str) -> String {
 pub(crate) fn opening(ui: &AppWindow) {
     let global = ui.global::<Opening>();
     global.set_whole(opening::WHOLE as f32);
-    global.on_come(opening::come);
+    // The same pace in any window: a large one's shares.
+    global.on_come(|now, across, down| opening::come(now, across / 1600.0, down / 900.0));
 }
 
 /// Home is just there, all of it, as anyone does something.
