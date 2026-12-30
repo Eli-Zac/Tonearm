@@ -1073,6 +1073,8 @@ export struct StatusPart {
     tail: string,
     mix: bool,
     led: bool,
+    // The line up to its end, at its widest: what tells whether it fits.
+    so-far: string,
     out: bool,
     dot-out: bool,
 }
@@ -1242,15 +1244,14 @@ component StatusPlace inherits HorizontalLayout {
     in property <length> light;
     in property <length> reach;
     in property <float> glow;
-    // From its start to the line's end. Words that reach past it are cut
-    // short, or left out with their bullet where too few would show.
+    // The whole line's. What doesn't fit whole is left out with its bullet;
+    // only the first thing said is ever cut short.
     in property <length> room;
-    property <length> least: root.part.percent >= 0 || root.part.mix ? said.grown : min(said.grown, 44px);
-    property <bool> left-out: root.room < led.grown + root.least;
+    property <bool> fits: !root.part.led || so-far.preferred-width <= root.room;
     spacing: 0px;
     led := Unfolding {
-        content: root.part.led ? dot.preferred-width + 10px : 0px;
-        out: root.part.dot-out || root.left-out;
+        content: root.part.led && root.fits ? dot.preferred-width + 10px : 0px;
+        out: root.part.dot-out;
         dot := Bullet {
             x: 5px;
             height: parent.height;
@@ -1259,11 +1260,17 @@ component StatusPlace inherits HorizontalLayout {
         }
     }
     said := Unfolding {
-        content: words.preferred-width;
-        out: root.part.out || root.left-out;
+        content: root.fits ? min(words.preferred-width, root.room) : 0px;
+        out: root.part.out;
+        so-far := Text {
+            visible: false;
+            text: root.part.so-far;
+            font-size: 12px;
+            font-weight: 500;
+        }
         words := StatusWords {
             x: 0;
-            width: self.preferred-width - max(0px, led.grown + said.grown - root.room);
+            width: min(self.preferred-width, root.room);
             height: parent.height;
             part: root.part;
             light: root.light - parent.x;
@@ -14903,8 +14910,9 @@ export component AppWindow inherits Window {
     // quality. play-status-downloaded puts a download mark before it.
     in property <bool> play-status-downloaded;
     in property <bool> play-status-downloaded-out;
-    // All of it in words, for where it is cut short.
+    // All of it in words, for where some is left out, and as it is measured.
     in property <string> play-status-full;
+    in property <string> play-status-widest;
     in property <bool> play-status-busy;
     in property <[StatusPart]> play-status-parts;
     // The Status line page's part of it, after the tempo while Mixing.
@@ -24156,20 +24164,20 @@ export component AppWindow inherits Window {
             property <float> pass: clamp(status-clock.phase / 0.64, 0, 1);
             // Where the band's middle is, eased, its half width, and how
             // bright it is.
-            property <length> light: self.pass * self.pass * (3 - 2 * self.pass) * self.seen;
-            property <length> reach: 0.3 * self.seen;
+            property <length> light: self.pass * self.pass * (3 - 2 * self.pass) * self.preferred-width;
+            property <length> reach: 0.3 * self.preferred-width;
             property <float> glow: self.lit * sin(self.pass * 180deg);
             property <length> middle: round((side + centre / 2) / 1phx) * 1phx;
-            // Its parts are laid out in full, and each ends where the room does.
-            property <length> seen: min(self.preferred-width, centre);
-            x: self.middle - self.seen / 2;
+            // For its words, after the download mark.
+            property <length> room: centre - saved-room.content;
+            x: self.middle - self.preferred-width / 2;
             y: transport-y + 50px;
             width: self.preferred-width;
             height: 15px;
             spacing: 0px;
             // Slides between pixels.
             transform-rotation: 0.01deg;
-            Unfolding {
+            saved-room := Unfolding {
                 content: root.play-status-downloaded ? saved-mark.width + 5px : 0px;
                 out: root.play-status-downloaded-out;
                 saved-mark := IconBeside {
@@ -24183,28 +24191,34 @@ export component AppWindow inherits Window {
             }
             for part in root.play-status-parts: StatusPlace {
                 part: part;
-                room: centre - self.x;
+                room: status-line.room;
                 light: status-line.light - self.x;
                 reach: status-line.reach;
                 glow: status-line.glow;
             }
             for part in root.play-status-details: StatusPlace {
                 part: part;
-                room: centre - self.x;
+                room: status-line.room;
                 light: status-line.light - self.x;
                 reach: status-line.reach;
                 glow: status-line.glow;
             }
         }
 
-        // Cut short, the whole line shows on hover.
+        status-whole := Text {
+            visible: false;
+            text: root.play-status-widest;
+            font-size: 12px;
+            font-weight: 500;
+        }
+        // With something left out, the whole line shows on hover.
         TipSource {
             x: side;
             y: transport-y + 50px;
             width: centre;
             height: 15px;
             tip: root.play-status-full;
-            hovered: status-touch.has-hover && status-line.preferred-width > centre;
+            hovered: status-touch.has-hover && status-whole.preferred-width > status-line.room;
         }
         status-touch := TouchArea {
             x: side;

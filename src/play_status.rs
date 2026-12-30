@@ -42,6 +42,8 @@ struct Shown {
     busy: bool,
     /// The whole line in words.
     full: String,
+    /// The line at its widest, to measure.
+    widest: String,
 }
 
 impl Shown {
@@ -53,11 +55,16 @@ impl Shown {
         let mut places = places(line, PLACES);
         places[0].mix = tempo;
         places.extend(self::places(details, DETAIL_PLACES));
-        let mut led = false;
+        let mut widest = String::new();
         for place in places.iter_mut().filter(|p| says_something(p)) {
-            place.led = std::mem::replace(&mut led, true);
+            place.led = !widest.is_empty();
+            if place.led {
+                widest.push_str(" • ");
+            }
+            widest.push_str(&widest_words(place));
+            place.so_far = widest.as_str().into();
         }
-        Shown { marked: rest.is_some(), places, busy: play_status::is_busy(line) || play_status::is_busy(details), full }
+        Shown { marked: rest.is_some(), places, busy: play_status::is_busy(line) || play_status::is_busy(details), full, widest }
     }
 }
 
@@ -186,6 +193,14 @@ fn says_something(place: &StatusPart) -> bool {
     place.percent >= 0 || !place.text.is_empty()
 }
 
+/// What a place says with its number at its widest, so that nothing comes or
+/// goes from the line as the number moves.
+fn widest_words(place: &StatusPart) -> String {
+    let number = if place.percent >= 0 { "100" } else { "" };
+    let tempo = if place.mix { " 000.0 BPM 00A" } else { "" };
+    format!("{}{number}{}{tempo}", place.text, place.tail)
+}
+
 /// `words` in `count` places, the ones over left empty.
 fn places(words: &str, count: usize) -> Vec<StatusPart> {
     let things = words.splitn(count, " • ").filter(|s| !s.is_empty());
@@ -246,4 +261,23 @@ fn show(ui: &crate::AppWindow, shown: Shown) {
     ui.set_play_status_downloaded_out(false);
     ui.set_play_status_busy(shown.busy);
     ui.set_play_status_full(shown.full.into());
+    ui.set_play_status_widest(shown.widest.into());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_place_is_measured_with_what_is_before_it() {
+        let shown = Shown::new("Downloaded • Quality: Normal", "Stream: Here • Loaded: 7%", false);
+        let so_far: Vec<_> = shown.places.iter().filter(|p| says_something(p)).map(|p| (p.led, p.so_far.to_string())).collect();
+        let said = |led, words: &str| (led, words.to_string());
+        assert_eq!(so_far, [
+            said(false, "Quality: Normal"),
+            said(true, "Quality: Normal • Stream: Here"),
+            said(true, "Quality: Normal • Stream: Here • Loaded:\u{a0}100%"),
+        ]);
+        assert_eq!(shown.widest, so_far[2].1);
+    }
 }
