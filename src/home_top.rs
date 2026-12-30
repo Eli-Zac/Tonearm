@@ -4,9 +4,9 @@
 //! than the page, so it is there before anything has loaded.
 
 use super::*;
-use crate::{blur, home_sky, HelloFrame, HomeTop};
+use crate::{blur, home_sky, HelloFrame, HomeTop, Opening};
 use slint::{Rgba8Pixel, SharedPixelBuffer};
-use tonearm_core::{daytime, hello};
+use tonearm_core::{daytime, hello, opening};
 
 /// The row kind of Home's top: `style` is its rows of shortcuts.
 pub(crate) const TOP: i32 = 22;
@@ -127,6 +127,18 @@ fn left(position: &str, duration: &str) -> String {
     }
 }
 
+/// Before the window is up: how Home comes in.
+pub(crate) fn opening(ui: &AppWindow) {
+    let global = ui.global::<Opening>();
+    global.set_whole(opening::WHOLE as f32);
+    global.on_come(opening::come);
+}
+
+/// Home is just there, all of it, as anyone does something.
+pub(crate) fn opened(ui: &AppWindow) {
+    ui.global::<Opening>().set_over(true);
+}
+
 impl App {
     /// Once the window is up: the sky and the greeting, then the clock.
     pub(crate) fn home_top_begin(self: &Rc<Self>) {
@@ -146,6 +158,12 @@ impl App {
             app.play_shortcut(item);
         });
         self.look_at_clock();
+        let ui = self.ui.as_weak();
+        slint::Timer::single_shot(Duration::from_millis(opening::PATIENCE.into()), move || {
+            if let Some(ui) = ui.upgrade().filter(|ui| !ui.global::<HomeTop>().get_here()) {
+                opened(&ui);
+            }
+        });
         let weak = Rc::downgrade(self);
         self.home_top.borrow().timer.start(TimerMode::Repeated, LOOK, move || {
             if let Some(app) = weak.upgrade() {

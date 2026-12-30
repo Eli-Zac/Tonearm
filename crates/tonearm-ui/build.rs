@@ -12,6 +12,7 @@ fn main() {
     check_bones("../../ui/app.slint");
     check_cover_rows("../../ui/app.slint");
     check_play_signs("../../ui/app.slint");
+    check_opening("../../ui/app.slint");
     let config = slint_build::CompilerConfiguration::new().with_style("fluent-dark".into());
     slint_build::compile_with_config("../../ui/app.slint", config).expect("slint build failed");
 }
@@ -287,6 +288,32 @@ fn check_overlays(path: &str) {
             wrong.join("\n")
         );
     }
+}
+
+/// Stops the build when a part of Home's top is not in a `ComesIn`, or a
+/// page's rows are not `PageRow`s: it would be there at once while the rest
+/// of Home comes in. The greeting comes in its own way.
+fn check_opening(path: &str) {
+    let text = std::fs::read_to_string(path).expect("ui/app.slint");
+    let (mut inside, mut found) = (false, 0);
+    let mut wrong = Vec::new();
+    for (i, line) in text.lines().enumerate() {
+        if line.starts_with("component ") {
+            inside = line.starts_with("component HomeTopRow ");
+        }
+        let row = line.trim_start().starts_with("for row[index] in root.rows: ");
+        let part = inside && line.ends_with(" {") && line.starts_with("    ") && !line.starts_with("     ") && !line.contains("=>") && !line.contains("function ");
+        if !row && !part {
+            continue;
+        }
+        found += 1;
+        let ok = if row { line.contains(": PageRow {") } else { line.contains("ComesIn {") || line.contains("HelloLine {") };
+        if !ok {
+            wrong.push(format!("  ui/app.slint:{}: {}", i + 1, line.trim()));
+        }
+    }
+    assert!(found > 4, "ui/app.slint: Home's top and the page's rows were not found");
+    assert!(wrong.is_empty(), "put it in a ComesIn, to come in with the rest of Home:\n{}", wrong.join("\n"));
 }
 
 /// Stops the build when a scroll area is not a `Scroller`: a mouse held down

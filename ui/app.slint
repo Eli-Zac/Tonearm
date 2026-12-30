@@ -10424,6 +10424,28 @@ export global HomeTop {
     }
 }
 
+// Home coming in as Tonearm opens (`tonearm_core::opening`), once: begun by
+// `HomeTop.here`, and over at once with a click, a scroll or another page.
+export global Opening {
+    // The milliseconds it takes, and how far in what is `down` the window is.
+    in property <float> whole: 1;
+    pure callback come(float, float) -> float;
+    in-out property <bool> over;
+    // The milliseconds since it began, kept by the window.
+    in-out property <float> now;
+}
+
+// A row of a page. Home's `top` has parts that each take their own turn.
+component PageRow inherits Rectangle {
+    in property <bool> top;
+    opacity: Opening.over || root.top ? 1 : Opening.come(Opening.now, self.absolute-position.y / 1px);
+}
+
+// Whatever is in it fades in as Home does, in its turn by where it is.
+component ComesIn inherits Rectangle {
+    opacity: Opening.over ? 1 : Opening.come(Opening.now, self.absolute-position.y / 1px);
+}
+
 // Holiday themes: whether Tonearm is dressed for Christmas
 // (`tonearm_core::season`), and whether snow falls over Home, for a moment
 // each time the app starts.
@@ -13239,7 +13261,8 @@ component ResumeCard inherits Rectangle {
 
 // Home's top, over the sky: the greeting, the song to carry on with across
 // from it or, with no room there, under it, and Quick access's shortcuts,
-// two rows of as many as fit, or four in one column.
+// two rows of as many as fit, or four in one column. All but the greeting goes
+// in a `ComesIn`; the build refuses it bare.
 component HomeTopRow inherits Rectangle {
     // The song in the player, if there is one.
     in property <string> title;
@@ -13253,9 +13276,6 @@ component HomeTopRow inherits Rectangle {
     callback toggle-play();
     callback menu(int);
     callback open(string);
-    // The milliseconds since it came in (`LyricsIn`).
-    property <float> now: HomeTop.here ? LyricsIn.whole : 0;
-    animate now { duration: LyricsIn.whole * 1ms; }
     property <bool> song: root.title != "";
     property <int> across: HomeTop.across(root.width);
     property <length> tile-w: (root.width - (root.across - 1) * HomeTop.tile-gap) / root.across;
@@ -13269,43 +13289,57 @@ component HomeTopRow inherits Rectangle {
         width: root.beside && root.song ? root.width - root.card-w - 24px : root.width;
         height: 64px;
     }
-    if !root.song: Text {
+    if !root.song: ComesIn {
         x: 0;
         y: root.hello-y + 67px;
         width: root.width;
         height: 22px;
-        opacity: LyricsIn.come(root.now, 1);
-        text: "Search for a song, or pick a mood below";
-        color: #fffffff2;
-        font-size: 16px;
-        vertical-alignment: center;
-        overflow: elide;
+        Text {
+            width: 100%;
+            height: 100%;
+            text: "Search for a song, or pick a mood below";
+            color: #fffffff2;
+            font-size: 16px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
     }
-    if root.song: ResumeCard {
+    if root.song: ComesIn {
         x: root.beside ? root.width - self.width : 0px;
         y: root.beside ? 82px : 132px;
         width: root.card-w;
-        opacity: LyricsIn.come(root.now, 1);
-        title: root.title;
-        artist: root.artist;
-        left: root.left;
-        playing: root.playing;
-        art: root.art;
-        has-art: root.has-art;
-        song: root.song-id;
-        toggle-play => { root.toggle-play(); }
+        height: card.height;
+        card := ResumeCard {
+            x: 0;
+            y: 0;
+            width: 100%;
+            title: root.title;
+            artist: root.artist;
+            left: root.left;
+            playing: root.playing;
+            art: root.art;
+            has-art: root.has-art;
+            song: root.song-id;
+            toggle-play => { root.toggle-play(); }
+        }
     }
-    for tile[i] in HomeTop.tiles: HomeTile {
+    for tile[i] in HomeTop.tiles: ComesIn {
         x: mod(i, root.across) * (root.tile-w + HomeTop.tile-gap);
         y: HomeTop.tiles-y + floor(i / root.across) * (HomeTop.tile-h + HomeTop.tile-gap);
         width: root.tile-w;
+        height: HomeTop.tile-h;
         visible: i < max(2, root.across) * root.rows;
-        item: tile;
-        song-source: 12;
-        clicked => { HomeTop.tile-open(i); }
-        play => { HomeTop.tile-play(i); }
-        open(b) => { root.open(b); }
-        menu => { root.menu(i); }
+        HomeTile {
+            x: 0;
+            y: 0;
+            width: 100%;
+            item: tile;
+            song-source: 12;
+            clicked => { HomeTop.tile-open(i); }
+            play => { HomeTop.tile-play(i); }
+            open(b) => { root.open(b); }
+            menu => { root.menu(i); }
+        }
     }
 }
 
@@ -14909,6 +14943,11 @@ export component AppWindow inherits Window {
     // The last song's lyrics fading out, before the next song's fade in
     // (`LYRICS_SWAP` in main.rs).
     in property <bool> lyrics-leaving;
+    // The milliseconds since Home began to come in (`Opening`).
+    property <float> opening: HomeTop.here ? Opening.whole : 0;
+    animate opening { duration: Opening.whole * 1ms; }
+    changed opening => { Opening.now = root.opening; }
+
     // The milliseconds since the lyrics looked for were found (`LyricsIn`).
     property <float> lyrics-in: root.lyrics-state == 1 ? 0 : LyricsIn.whole;
     animate lyrics-in { duration: root.lyrics-state == 1 ? 0ms : LyricsIn.whole * 1ms; }
@@ -16528,6 +16567,11 @@ export component AppWindow inherits Window {
                     property <bool> at-top: page-list.content-y >= -4px;
                     changed at-top => { root.page-at-top = self.at-top; }
                     property <bool> home: root.nav == 0 && root.header.kind == 0;
+                    changed home => {
+                        if !self.home {
+                            Opening.over = true;
+                        }
+                    }
                     // Where the sky's top is, scrolling away with the page:
                     // at first the island's own top edge, over the room
                     // above the page.
@@ -16699,7 +16743,8 @@ export component AppWindow inherits Window {
                             property <Point> at: self.absolute-position;
                             changed at => { root.page-at = self.at; }
                             changed width => { root.page-w = self.width; }
-                            for row[index] in root.rows: Rectangle {
+                            for row[index] in root.rows: PageRow {
+                                top: row.kind == 22;
                                 // The wrapped cards take the lines they need at
                                 // this width, inside the same 16 pixel margins.
                                 height: (row.kind == 13 ? CardGrid.height(self.width - 32px, row.cards.length, row.style == 1)

@@ -11333,6 +11333,7 @@ fn main() -> Result<(), slint::PlatformError> {
     home_sky::install(&ui);
     cover_fade::install(&ui);
     output_device::watch(&ui);
+    home_top::opening(&ui);
     // Another font for the whole window, to compare how text draws:
     // TONEARM_FONT="Segoe UI Variable Text".
     if let Ok(font) = std::env::var("TONEARM_FONT") {
@@ -11345,6 +11346,9 @@ fn main() -> Result<(), slint::PlatformError> {
             move |active| {
                 if let Some(ui) = weak.upgrade() {
                     ui.global::<Scroll>().set_active(active);
+                    if active {
+                        home_top::opened(&ui);
+                    }
                 }
             },
             // The system's back and forward, as the top bar's buttons.
@@ -11382,6 +11386,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     if done {
                         presses.set_count(presses.get_begun());
                     } else {
+                        home_top::opened(&ui);
                         presses.set_begun(presses.get_begun().wrapping_add(1));
                     }
                 }
