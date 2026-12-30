@@ -42,3 +42,12 @@ pub struct Device {
     /// Has a screen: a TV, or a Chromecast plugged into one.
     pub screen: bool,
 }
+
+impl Device {
+    /// Its model to show: "TV" for one that gives only a sales code, as
+    /// "86UT8050PSB.AAUFLJD".
+    pub fn model_name(&self) -> &str {
+        let code = !self.model.contains(' ') && self.model.chars().filter(char::is_ascii_digit).count() >= 3;
+        if self.screen && !self.group && code { "TV" } else { &self.model }
+    }
+}

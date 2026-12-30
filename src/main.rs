@@ -660,6 +660,7 @@ struct Made {
 /// The page a shelf is made for.
 struct ShelfKind {
     kind: Option<PageKind>,
+    /// Whose page it is: an album's artist, or the artist.
     byline: String,
     /// The page's only shelf, its cards wrapped.
     wrap: bool,
@@ -1451,7 +1452,11 @@ fn set_line(data: &mut ItemData, item: &Item, place: item_line::Place, list: Lis
         (line.into(), ModelRc::new(VecModel::from(runs)))
     };
     (data.subtitle, data.runs) = with_links(place);
-    (data.beside_album, data.beside_album_runs) = with_links(item_line::Place::RowBesideAlbum);
+    (data.beside_album, data.beside_album_runs) = match place {
+        // The columns say all of it.
+        item_line::Place::TopSong | item_line::Place::TopSongBesidePlays => Default::default(),
+        _ => with_links(item_line::Place::RowBesideAlbum),
+    };
 }
 
 /// The first credited artist, for scrobbling. YouTube's links name each
@@ -3518,6 +3523,7 @@ impl App {
                 1 if dense_song => 32.0,
                 1 if row.style == 1 => 48.0,
                 1 => self.ui.global::<CoverRows>().get_song(),
+                2 if row.style == 2 => 214.0,
                 2 | 11 => 236.0,
                 5 => 84.0,
                 6 => 32.0,
@@ -3554,6 +3560,7 @@ impl App {
                         t.mixed += 1;
                     }
                 }
+                2 if row.style == 2 => t.tiles += 1,
                 2 | 11 => t.cards += 1,
                 21 => t.episodes += 1,
                 4 => t.heroes += 1,
@@ -3594,7 +3601,8 @@ impl App {
         let (kind, byline) = {
             let page = self.page.borrow();
             let header = page.header.as_ref();
-            (header.map(|h| h.kind), header.map(|h| h.byline.clone()).unwrap_or_default())
+            let by = |h: &Header| if h.kind == PageKind::Artist { h.title.clone() } else { h.byline.clone() };
+            (header.map(|h| h.kind), header.map(by).unwrap_or_default())
         };
         // The page's first chunk: nothing on it yet but Home's top and what
         // stands in for the rest, which this takes the place of. Home that
@@ -3875,6 +3883,7 @@ impl App {
                 made.items.push(item);
                 made.next_id += 1;
             }
+            let tiles = cards.row_count() > 0 && cards.iter().all(|card| matches!(card.tile, 1..=3));
             if !joined { made.rows.push(RowData {
                 kind: match shelf.layout {
                     _ if sign_in => 17,
@@ -3886,7 +3895,7 @@ impl App {
                     Layout::Cards | Layout::Feature => 2,
                 },
                 // Wrapped videos keep their wide frames.
-                style: i32::from(wrap && shelf.layout == Layout::Wide),
+                style: if tiles { 2 } else { i32::from(wrap && shelf.layout == Layout::Wide) },
                 cards: ModelRc::from(cards),
                 ..RowData::default()
             }); }
@@ -3938,9 +3947,11 @@ impl App {
                 // artist's Popular ones and all their top songs) show them
                 // in a column of their own, whose heading says what they are.
                 let plays_column = style >= 1;
-                let mut place = item_line::Place::Row;
+                // An artist's own top songs needn't name them.
+                let own = style == 2 && kind == Some(PageKind::Artist) && detail::only_by(&item, byline);
+                let mut place = if own { item_line::Place::TopSong } else { item_line::Place::Row };
                 if let Some(plays) = item.plays().filter(|_| plays_column) {
-                    place = item_line::Place::RowBesidePlays;
+                    place = if own { item_line::Place::TopSongBesidePlays } else { item_line::Place::RowBesidePlays };
                     data.plays = plays.trim_end_matches(" plays").into();
                     self.ui.set_list_plays(true);
                 }

@@ -97,6 +97,9 @@ export component Bullet inherits Text {
 // rows, song grids). Place each page row from these, never by hand.
 export global Edge {
     out property <length> page: 24px;
+    // Over a page's title when it scrolls with the page: as high as the
+    // titles that stay put (Explore, Library).
+    out property <length> page-top: 18px;
     out property <length> card: 10px;
     out property <length> row: 8px;
     // A page's row with a hover: it starts a row's room before the page's

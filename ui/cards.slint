@@ -164,7 +164,8 @@ export component Card inherits Rectangle {
         running: root.hot;
         triggered => { root.rested(); }
     }
-    height: 232px;
+    // A tile of Explore's has no line under its name.
+    height: item.tile >= 1 && item.tile <= 3 ? 210px : 232px;
     border-radius: Theme.radius;
     background: root.hot ? Theme.hover : transparent;
     animate background { duration: Fade.hover; }

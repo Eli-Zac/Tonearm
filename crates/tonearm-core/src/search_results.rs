@@ -147,11 +147,12 @@ pub fn group(page: &mut Page, query: &str) {
             items.truncate(if group == Group::Songs { SONGS_SHOWN } else { VIDEOS_SHOWN });
         }
         // The heading says what they are, so "Video • " need not. Albums
-        // keep "Single" and "EP", which the heading does not say.
+        // keep "Single" and "EP", which the heading does not say, and a
+        // profile its word: nothing else tells its card from an artist's.
         if group != Group::Other {
             for item in &mut items {
                 if let Some((first, rest)) = item.subtitle.split_once(" • ") { // rewrites the line
-                    if first == kind_label(item) && first != "Single" && first != "EP" {
+                    if first == kind_label(item) && !matches!(first, "Single" | "EP" | "Profile") {
                         item.subtitle = rest.to_string();
                     }
                 }

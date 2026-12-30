@@ -86,7 +86,7 @@ impl App {
             .iter()
             .map(|d| CastDevice {
                 name: d.name.as_str().into(),
-                model: d.model.as_str().into(),
+                model: d.model_name().into(),
                 kind: if d.group {
                     2
                 } else if d.screen {

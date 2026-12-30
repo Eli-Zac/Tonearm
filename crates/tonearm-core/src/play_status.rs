@@ -388,6 +388,17 @@ fn lossless(video_id: &str) -> Option<String> {
     crate::local_library::format_for(video_id)
 }
 
+/// How good what plays is, as `line` tells: "High quality". Empty where it
+/// isn't known, None where the line is about something else.
+pub fn level(line: &str) -> Option<String> {
+    if line.starts_with("Ready to play") {
+        return Some(String::new());
+    }
+    let word = line.split_once("Quality: ")?.1.split(' ').next()?;
+    let known = matches!(word, "Low" | "Normal" | "High" | "Lossless");
+    Some(if known { format!("{word} quality") } else { String::new() })
+}
+
 /// Whether a line is about something under way, and gets the band of light.
 pub fn is_busy(line: &str) -> bool {
     const BUSY: [&str; 7] =
@@ -477,6 +488,15 @@ fn quality_of(video_id: &str, duration_ms: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_tells_how_good_what_plays_is() {
+        assert_eq!(level("Downloaded • Quality: High AAC 256 kbps").as_deref(), Some("High quality"));
+        assert_eq!(level("Quality: Lossless FLAC 16-bit 44.1 kHz").as_deref(), Some("Lossless quality"));
+        assert_eq!(level("Quality: Detecting").as_deref(), Some(""));
+        assert_eq!(level("Ready to play").as_deref(), Some(""));
+        assert_eq!(level("Buffering"), None);
+    }
 
     const LOW: &str = "https://a/videoplayback?itag=140&id=status";
     const HIGH: &str = "https://b/videoplayback?itag=141&id=status";

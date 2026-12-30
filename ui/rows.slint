@@ -577,6 +577,8 @@ export component SongRow inherits SongSource {
         root.people-hot = false;
         root.actions-hot = false;
     }
+    // Its second line, without the album where that has a column.
+    property <string> line: root.columns.album ? item.beside-album : item.subtitle;
     property <length> base: root.dense ? 32px : number > 0 && !show-art ? 48px : CoverRows.song;
     // Keep the gap in step with the row heights the page list reserves.
     height: root.base + (root.mix-label != "" ? 34px * root.mix-level : 0px);
@@ -705,7 +707,7 @@ export component SongRow inherits SongSource {
             // badges follow the title. Placed by hand, so the title can elide
             // before it.
             title-line := Rectangle {
-                property <bool> badge: title-badges.any && (item.subtitle == "" || root.dense);
+                property <bool> badge: title-badges.any && (root.line == "" || root.dense);
                 property <length> badge-room: self.badge ? title-badges.preferred-width + 6px : 0px;
                 height: title.preferred-height;
                 title := SongName {
@@ -729,7 +731,7 @@ export component SongRow inherits SongSource {
                     height: Badge.side;
                 }
             }
-            if item.subtitle != "" && !root.dense: HorizontalLayout {
+            if root.line != "" && !root.dense: HorizontalLayout {
                 height: 18px;
                 spacing: 5px;
                 if title-badges.any: SongBadges {
@@ -738,7 +740,7 @@ export component SongRow inherits SongSource {
                 }
                 RunLine {
                     bones: root.item.bones;
-                    text: root.columns.album ? item.beside-album : item.subtitle;
+                    text: root.line;
                     runs: root.columns.album ? item.beside-album-runs : item.runs;
                     changed hovered => { root.sub-hot = self.hovered; }
                     open(b) => { root.open(b); }

@@ -138,7 +138,7 @@ impl Tonearm {
                     .map(|d| CastDevice {
                         id: d.id.clone(),
                         name: d.name.clone(),
-                        model: d.model.clone(),
+                        model: d.model_name().to_string(),
                         kind: if d.group {
                             CastKind::Group
                         } else if d.screen {

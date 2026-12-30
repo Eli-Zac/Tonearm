@@ -260,6 +260,9 @@ fn show(ui: &crate::AppWindow, shown: Shown) {
     ui.set_play_status_downloaded(shown.marked);
     ui.set_play_status_downloaded_out(false);
     ui.set_play_status_busy(shown.busy);
+    if let Some(level) = tonearm_core::play_status::level(&shown.full) {
+        ui.set_playing_quality(level.into());
+    }
     ui.set_play_status_full(shown.full.into());
     ui.set_play_status_widest(shown.widest.into());
 }

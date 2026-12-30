@@ -997,6 +997,8 @@ export component AppWindow inherits Window {
     in property <bool> play-status-downloaded-out;
     // All of it in words, for where some is left out, and as it is measured.
     in property <string> play-status-full;
+    // How good what plays is: "High quality"; empty until it is known.
+    in property <string> playing-quality;
     in property <string> play-status-widest;
     in property <bool> play-status-busy;
     in property <[StatusPart]> play-status-parts;
@@ -2010,7 +2012,7 @@ export component AppWindow inherits Window {
             + root.row-tally.songs * CoverRows.song + root.row-tally.short-songs * 48px + root.row-tally.dense-songs * 32px
             + root.row-tally.mixed * 34px * mix-level
             + root.row-tally.asides * root.aside-room
-            + root.row-tally.cards * 236px
+            + root.row-tally.cards * 236px + root.row-tally.tiles * 214px
             + root.row-tally.episodes * 206px
             + root.row-tally.heroes * (hero-height + 12px)
             + root.row-tally.abouts * 84px
@@ -2047,7 +2049,8 @@ export component AppWindow inherits Window {
             // The list's own songs are a line each in the Compact view.
             : kind == 1 ? (root.list-dense && (style == 1 || style == 2) ? 32px : style == 1 ? 48px : CoverRows.song)
                 + (style == 2 && mix != "" ? 34px * mix-level : 0px)
-            : kind == 2 ? 236px
+            // Explore's tiles have no line under their name.
+            : kind == 2 ? (style == 2 ? 214px : 236px)
             // More to load: a line of cards' bones under a grid of cards.
             : kind == 3 && style == 1 ? 236px
             : kind == 4 ? hero-height + 12px
@@ -2624,8 +2627,8 @@ export component AppWindow inherits Window {
                     padding-top: 2px;
                     padding-bottom: 12px;
                     spacing: 12px;
-                    padding-left: 24px;
-                    padding-right: 16px;
+                    padding-left: Edge.page;
+                    padding-right: Edge.page;
                     VerticalLayout {
                         alignment: start;
                         horizontal-stretch: 1;
@@ -2646,7 +2649,6 @@ export component AppWindow inherits Window {
                     }
                     if root.nav == 2: VerticalLayout {
                         alignment: center;
-                        padding-right: 14px;
                         Dropdown {
                             options: root.library-orders;
                             selected <=> root.library-order;
@@ -2663,7 +2665,6 @@ export component AppWindow inherits Window {
                     }
                     if root.page-playable: VerticalLayout {
                         alignment: center;
-                        padding-right: 14px;
                         PillButton {
                             text: "Shuffle";
                             clicked => { root.play-page(true); }
@@ -3103,6 +3104,8 @@ export component AppWindow inherits Window {
                                 if row.kind == 2: Carousel {
                                     property <bool> shown: row.style != 8;
                                     init => { self.shown = true; }
+                                    y: 0;
+                                    height: root.row-height(row.kind, row.style, "");
                                     opacity: row.style == 9 || !self.shown ? 0 : 1;
                                     animate opacity { duration: 400ms; easing: ease-out; }
                                     x: Edge.page - Edge.card;
@@ -3596,7 +3599,7 @@ export component AppWindow inherits Window {
                 content-height: settings.preferred-height;
                 settings := VerticalLayout {
                     padding: Edge.page;
-                    padding-top: 26px;
+                    padding-top: Edge.page-top;
                     spacing: 14px;
                     alignment: start;
                     Text {
@@ -3762,7 +3765,7 @@ export component AppWindow inherits Window {
                             }
                             StatTile {
                                 value: root.profile-opened;
-                                label: "Albums, playlists";
+                                label: "Albums, lists";
                             }
                         }
                         if root.profile-songs == 0 && root.profile-opened == 0: Text {
@@ -3904,7 +3907,7 @@ export component AppWindow inherits Window {
                 content-height: appearance-page.preferred-height;
                 appearance-page := VerticalLayout {
                     padding: Edge.page;
-                    padding-top: 26px;
+                    padding-top: Edge.page-top;
                     spacing: 14px;
                     alignment: start;
                     Text {
@@ -4042,7 +4045,7 @@ export component AppWindow inherits Window {
                 content-height: playback-page.preferred-height;
                 playback-page := VerticalLayout {
                     padding: Edge.page;
-                    padding-top: 26px;
+                    padding-top: Edge.page-top;
                     spacing: 14px;
                     alignment: start;
                     Text {
@@ -4184,7 +4187,7 @@ export component AppWindow inherits Window {
                 content-height: tv-page.preferred-height;
                 tv-page := VerticalLayout {
                     padding: Edge.page;
-                    padding-top: 26px;
+                    padding-top: Edge.page-top;
                     spacing: 14px;
                     alignment: start;
                     Text {
@@ -4259,7 +4262,7 @@ export component AppWindow inherits Window {
                 content-height: lyrics-page.preferred-height;
                 lyrics-page := VerticalLayout {
                     padding: Edge.page;
-                    padding-top: 26px;
+                    padding-top: Edge.page-top;
                     spacing: 14px;
                     alignment: start;
                     Text {
@@ -4323,7 +4326,7 @@ export component AppWindow inherits Window {
                 // A drag moves a band.
                 equaliser-page := VerticalLayout {
                     padding: Edge.page;
-                    padding-top: 26px;
+                    padding-top: Edge.page-top;
                     spacing: 14px;
                     alignment: start;
                     Text {
@@ -4393,7 +4396,7 @@ export component AppWindow inherits Window {
                     x: 0;
                     width: listening-flick.width;
                     padding: Edge.page;
-                    padding-top: 26px;
+                    padding-top: Edge.page-top;
                     spacing: 28px;
                     alignment: start;
                     PageTitle {
@@ -4479,7 +4482,7 @@ export component AppWindow inherits Window {
                     x: 0;
                     width: lab-flick.width;
                     padding: Edge.page;
-                    padding-top: 26px;
+                    padding-top: Edge.page-top;
                     spacing: 28px;
                     alignment: start;
                     PageTitle {
@@ -4689,7 +4692,7 @@ export component AppWindow inherits Window {
                 content-height: fix-page.preferred-height;
                 fix-page := VerticalLayout {
                     padding: Edge.page;
-                    padding-top: 26px;
+                    padding-top: Edge.page-top;
                     spacing: 28px;
                     alignment: start;
                     PageTitle {
@@ -4807,7 +4810,7 @@ export component AppWindow inherits Window {
                 content-height: stealth.preferred-height;
                 stealth := VerticalLayout {
                     padding: Edge.page;
-                    padding-top: 26px;
+                    padding-top: Edge.page-top;
                     spacing: 14px;
                     alignment: start;
                     Text {
@@ -4899,7 +4902,7 @@ export component AppWindow inherits Window {
                 content-height: help-page.preferred-height;
                 help-page := VerticalLayout {
                     padding: Edge.page;
-                    padding-top: 26px;
+                    padding-top: Edge.page-top;
                     spacing: 14px;
                     alignment: start;
                     Text {
@@ -5015,7 +5018,7 @@ export component AppWindow inherits Window {
                 content-height: status-line-page.preferred-height;
                 status-line-page := VerticalLayout {
                     padding: Edge.page;
-                    padding-top: 26px;
+                    padding-top: Edge.page-top;
                     spacing: 14px;
                     alignment: start;
                     Text {
@@ -5060,7 +5063,7 @@ export component AppWindow inherits Window {
                 content-height: downloads-page.preferred-height;
                 downloads-page := VerticalLayout {
                     padding: Edge.page;
-                    padding-top: 26px;
+                    padding-top: Edge.page-top;
                     spacing: 14px;
                     alignment: start;
                     Text {
@@ -5231,7 +5234,7 @@ export component AppWindow inherits Window {
                 content-height: privacy-page.preferred-height;
                 privacy-page := VerticalLayout {
                     padding: Edge.page;
-                    padding-top: 26px;
+                    padding-top: Edge.page-top;
                     spacing: 14px;
                     alignment: start;
                     Text {
@@ -5289,7 +5292,7 @@ export component AppWindow inherits Window {
                 // A drag moves a slider.
                 sound-page := VerticalLayout {
                     padding: Edge.page;
-                    padding-top: 26px;
+                    padding-top: Edge.page-top;
                     spacing: 14px;
                     alignment: start;
                     Text {
@@ -5338,7 +5341,7 @@ export component AppWindow inherits Window {
                 content-height: waiting-page.preferred-height;
                 waiting-page := VerticalLayout {
                     padding: Edge.page;
-                    padding-top: 26px;
+                    padding-top: Edge.page-top;
                     spacing: 14px;
                     alignment: start;
                     Text {
@@ -5391,7 +5394,7 @@ export component AppWindow inherits Window {
                 content-height: accounts-page.preferred-height;
                 accounts-page := VerticalLayout {
                     padding: Edge.page;
-                    padding-top: 26px;
+                    padding-top: Edge.page-top;
                     spacing: 14px;
                     alignment: start;
                     Text {
@@ -5461,7 +5464,7 @@ export component AppWindow inherits Window {
                 content-height: tonearm-account.preferred-height;
                 tonearm-account := VerticalLayout {
                     padding: Edge.page;
-                    padding-top: 26px;
+                    padding-top: Edge.page-top;
                     spacing: 14px;
                     alignment: start;
                     Text {
@@ -5704,7 +5707,7 @@ export component AppWindow inherits Window {
                 content-height: account.preferred-height;
                 account := VerticalLayout {
                     padding: Edge.page;
-                    padding-top: 26px;
+                    padding-top: Edge.page-top;
                     spacing: 14px;
                     alignment: start;
                     Text {
@@ -5808,7 +5811,7 @@ export component AppWindow inherits Window {
                 content-height: spotify-page.preferred-height;
                 spotify-page := VerticalLayout {
                     padding: Edge.page;
-                    padding-top: 26px;
+                    padding-top: Edge.page-top;
                     spacing: 14px;
                     alignment: start;
                     Text {
@@ -5920,7 +5923,7 @@ export component AppWindow inherits Window {
                 content-height: lastfm-page.preferred-height;
                 lastfm-page := VerticalLayout {
                     padding: Edge.page;
-                    padding-top: 26px;
+                    padding-top: Edge.page-top;
                     spacing: 14px;
                     alignment: start;
                     Text {
@@ -5992,7 +5995,7 @@ export component AppWindow inherits Window {
                 content-height: assistants-page.preferred-height;
                 assistants-page := VerticalLayout {
                     padding: Edge.page;
-                    padding-top: 26px;
+                    padding-top: Edge.page-top;
                     spacing: 14px;
                     alignment: start;
                     Text {
@@ -6093,7 +6096,7 @@ export component AppWindow inherits Window {
                 content-height: discord-page.preferred-height;
                 discord-page := VerticalLayout {
                     padding: Edge.page;
-                    padding-top: 26px;
+                    padding-top: Edge.page-top;
                     spacing: 14px;
                     alignment: start;
                     Text {
@@ -7950,7 +7953,6 @@ export component AppWindow inherits Window {
             opacity: root.cast-t;
             width: parent.width;
             height: parent.height - 52px;
-            property <string> quality: root.quality-wifi-choice == 0 ? "Low" : root.quality-wifi-choice == 1 ? "Normal" : "High";
             // Devices other than the one playing.
             property <int> others: root.connect-devices.length + (root.casting-now ? 1 : 0)
                 + root.cast-devices.length - (root.cast-active >= 0 ? 1 : 0);
@@ -7975,7 +7977,9 @@ export component AppWindow inherits Window {
                         : "This computer";
                     subtitle: root.remote-now ? "Tonearm Connect"
                         : root.casting-now ? (root.cast-connecting ? "Connecting…" : "Casting from this computer")
-                        : (root.output-headphones && root.output-name != "" ? "This computer • " : "") + quality;
+                        : root.output-headphones && root.output-name != ""
+                            ? "This computer" + (root.playing-quality != "" ? " • " + root.playing-quality : "")
+                        : root.playing-quality;
                 }
                 Text {
                     x: 12px;

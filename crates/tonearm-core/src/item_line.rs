@@ -36,8 +36,10 @@ pub enum Place {
     RowBesideAlbum,
     /// The same on a phone, which has no room for a song's album too.
     ShortRow,
-    /// A phone's row of an artist's own top songs, whose name the page says.
+    /// A row of an artist's own top songs, whose name the page says.
     TopSong,
+    /// The same with its plays in a column of their own.
+    TopSongBesidePlays,
 }
 
 /// How a list is headed, which its rows needn't say again.
@@ -226,6 +228,7 @@ impl Place {
             Place::RowBesidePlays => &[By, Album, Rest],
             Place::RowBesideAlbum | Place::ShortRow => &[By],
             Place::TopSong => &[Album, Plays],
+            Place::TopSongBesidePlays => &[Album],
         }
     }
 }
@@ -245,17 +248,20 @@ pub fn line(item: &Item, place: Place, list: List) -> String {
         (Place::Card, _) => card(item, &parts),
         // A song not matched or not out yet has no kind of its own.
         (_, kind) if matches!(kind, "Song" | "Video") || kind.is_empty() && item.kind == Kind::Song => {
+            let own = matches!(place, Place::TopSong | Place::TopSongBesidePlays);
             // A video says so: only its picture's shape would tell.
-            let says = list == List::Kinds || list == List::Songs && parts.kind == "Video" && place != Place::TopSong;
+            let says = list == List::Kinds || list == List::Songs && parts.kind == "Video" && !own;
             let mut shown = if says { vec![Part::Kind] } else { Vec::new() };
             // A video has no album, so a phone has room for all it says.
             let place = if place == Place::ShortRow && parts.kind == "Video" { Place::Row } else { place };
             shown.extend(place.shows());
-            if place != Place::TopSong && !parts.album_said {
+            // A single's album is only its own name again.
+            let single = parts.album.trim().to_lowercase() == item.title.trim().to_lowercase();
+            if !own && (!parts.album_said || single) {
                 shown.retain(|part| *part != Part::Album);
             }
             match parts.line(&shown) {
-                none if none.is_empty() && place == Place::TopSong => line(item, Place::ShortRow, list),
+                none if none.is_empty() && own => line(item, Place::ShortRow, list),
                 none if none.is_empty() => item.subtitle.clone(),
                 line => line,
             }
@@ -281,8 +287,8 @@ fn card(item: &Item, parts: &Parts) -> String {
     if parts.kind.is_empty() || ours(item) || said(item).next().is_some_and(|p| NAMED.contains(&p)) {
         return item.subtitle.clone();
     }
-    if item.kind == Kind::Artist && parts.kind != "Profile" {
-        return "Artist".into();
+    if item.kind == Kind::Artist {
+        return if parts.kind == "Profile" { "Profile" } else { "Artist" }.into();
     }
     // A download says how many of its songs are here instead of who made it.
     if parts.by.is_empty() && said(item).any(|p| p.ends_with(" songs")) {
@@ -354,6 +360,7 @@ mod tests {
             (Kind::Playlist, "Auto playlist", "Auto playlist"),
             (Kind::Playlist, "", "Playlist"),
             (Kind::Artist, "561K monthly audience", "Artist"),
+            (Kind::Artist, "Profile • @wisp", "Profile"),
             (Kind::Other, "", ""),
             // Downloads.
             (Kind::Playlist, "Playlist • 12 of 42 songs", "Playlist • 12 of 42 songs"),
@@ -389,6 +396,9 @@ mod tests {
             assert_eq!(row(Place::ShortRow, List::Songs), "Eminem");
             assert_eq!(row(Place::ShortRow, List::Kinds), "Song • Eminem");
             assert_eq!(row(Place::TopSong, List::Songs), "Recovery • 2.6B plays");
+            assert_eq!(row(Place::TopSongBesidePlays, List::Songs), "Recovery");
+            let single = Item { title: "recovery".into(), ..song(came) };
+            assert_eq!(line(&single, Place::Row, List::Songs), "Eminem • 2.6B plays");
         }
     }
 

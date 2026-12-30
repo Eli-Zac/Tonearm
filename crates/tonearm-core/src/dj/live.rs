@@ -447,7 +447,7 @@ pub fn card() -> Item {
     Item {
         kind: crate::innertube::model::Kind::Playlist,
         title: NAME.into(),
-        subtitle: "Picks songs you'll like and mixes them as it goes".into(),
+        subtitle: "Picks and mixes".into(),
         thumb: crate::dj_cover::live(),
         browse_id: Some(ID.into()),
         ..Item::default()
