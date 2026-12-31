@@ -15,8 +15,8 @@ import android.os.HandlerThread
 import android.os.Process
 
 /**
- * Keeps the app alive while songs download, so leaving the app or turning
- * the screen off doesn't cut an album off half way. The downloading itself
+ * Keeps the app alive while songs or an update download, so leaving the app
+ * or turning the screen off doesn't cut an album off half way. The downloading itself
  * is the core's; this only holds the process in the foreground, with a
  * notification of how far it has got, and stops once nothing is queued.
  */
@@ -27,7 +27,8 @@ class DownloadService : Service() {
     @Volatile private var gone = false
     private var done = 0
     private var total = 0
-    private var seen = 0uL
+    /** The downloads as last looked at: none yet. */
+    private var seen = ULong.MAX_VALUE
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -48,6 +49,13 @@ class DownloadService : Service() {
      *  the service ends once it is empty. */
     private val tick = object : Runnable {
         override fun run() {
+            if (Updater.state.busy) {
+                // The songs' turn, if any, comes after.
+                seen = ULong.MAX_VALUE
+                if (!gone) getSystemService(NotificationManager::class.java).notify(ID, updating())
+                worker.postDelayed(this, 1000)
+                return
+            }
             val core = tonearmCore
             val version = core.downloadsVersion()
             if (version != seen) {
@@ -75,6 +83,27 @@ class DownloadService : Service() {
     }
 
     private fun notification(left: Int, progress: Float, title: String): Notification {
+        val cancel = PendingIntent.getService(
+            this, 2, Intent(this, DownloadService::class.java).setAction(CANCEL), PendingIntent.FLAG_IMMUTABLE,
+        )
+        // The whole batch's progress, the song on its way counted in part.
+        val whole = if (total > 0) ((done + progress) / total * 1000).toInt() else 0
+        return under(if (left <= 1) "Downloading" else "Downloading $left songs", title)
+            .setProgress(1000, whole, total == 0)
+            .addAction(Notification.Action.Builder(null, "Cancel", cancel).build())
+            .build()
+    }
+
+    /** An update's, as it downloads and is handed to Android. */
+    private fun updating(): Notification {
+        val at = Updater.progress
+        return under(updateStatus(), "")
+            .setProgress(1000, (at * 1000).toInt().coerceAtLeast(0), at < 0f || Updater.state !is Updater.State.Downloading)
+            .build()
+    }
+
+    /** What every notification here is made on. */
+    private fun under(title: String, text: String): Notification.Builder {
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL, "Downloads", NotificationManager.IMPORTANCE_LOW),
@@ -84,21 +113,13 @@ class DownloadService : Service() {
             Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val cancel = PendingIntent.getService(
-            this, 2, Intent(this, DownloadService::class.java).setAction(CANCEL), PendingIntent.FLAG_IMMUTABLE,
-        )
-        // The whole batch's progress, the song on its way counted in part.
-        val whole = if (total > 0) ((done + progress) / total * 1000).toInt() else 0
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(if (left <= 1) "Downloading" else "Downloading $left songs")
-            .setContentText(title)
-            .setProgress(1000, whole, total == 0)
+            .setContentTitle(title)
+            .setContentText(text)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(open)
-            .addAction(Notification.Action.Builder(null, "Cancel", cancel).build())
-            .build()
     }
 
     override fun onDestroy() {

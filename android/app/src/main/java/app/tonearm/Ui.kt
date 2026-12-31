@@ -1314,7 +1314,7 @@ class PinnedHeader {
 /** A page's bar at the top, as Spotify's: clear over the art, the page
  *  fading out under it as the title scrolls up to it (`fadeUnder`); then the title slides up into it, on the
  *  back button's line, and the play button, reaching it, slides up into
- *  its right end over the next 64dp of scrolling (and back out the same way). It takes no touches but the button's. */
+ *  its right end over the next 64dp of scrolling (and back out the same way). It takes touches only once the page is gone under it. */
 @Composable
 fun PinnedBar(pin: PinnedHeader) {
     val density = LocalDensity.current
@@ -1603,10 +1603,13 @@ private fun PinnedBarStrip(pin: PinnedHeader, fade: Float, slide: Float) {
             minOf(((pin.barBottom - pin.titleBottom) / slide).coerceIn(0f, 1f), pin.titleRoom(fade))
         }
     }
+    // The page is gone under it: a tap must not reach a song there.
+    val covers by remember { derivedStateOf { pin.barBottom > 0f && pin.titleBottom <= pin.barBottom } }
     val play = pin.play
     val laid = remember { Laid() }
     Box(
         Modifier.fillMaxWidth()
+            .then(if (covers) Modifier.clickable(interactionSource = null, indication = null) {} else Modifier)
             .graphicsLayer { alpha = if (pin.barBottom > 0f) 1f else 0f }
             .onGloballyPositioned { c ->
                 pin.barBottom = c.positionInRoot().y + c.size.height

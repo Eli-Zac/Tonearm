@@ -334,13 +334,9 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
     // next time the app opens.
     val appContext = LocalContext.current.applicationContext
     LaunchedEffect(Unit) {
-        withContext(Dispatchers.IO) { Updater.check(core, appContext) }
-        if (Updater.announce != null) {
-            Updater.prompt = true
-            Updater.announce = null
-        }
+        withContext(Dispatchers.IO) { Updater.opened(appContext) }
     }
-    UpdateDialog(core)
+    UpdateDialog()
     // The shared settings follow the Tonearm account: now, then every few
     // minutes. After the first sync the pins' covers are brought up to date,
     // one after the other so the two never write Quick access at once.
@@ -729,10 +725,10 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
             scope.launch(Dispatchers.IO) { runCatching { core.rememberOpen(item) } }
         }
         // Says what was queued; the toast when it lands comes from the core.
-        fun downloadCall(call: () -> String) {
+        fun downloadCall(call: () -> String?) {
             scope.launch {
                 try {
-                    toast = withContext(Dispatchers.IO) { call() }
+                    withContext(Dispatchers.IO) { call() }?.let { toast = it }
                 } catch (e: Exception) {
                     toast = e.message ?: "Couldn't download that"
                 }
@@ -740,8 +736,8 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
         }
         override fun collaborate(playlistId: String, title: String) { collabOpen = CollabRequest(playlistId, title) }
         override fun editPlaylist(header: uniffi.tonearm_android.Header) { editOpen = header }
-        override fun download(items: List<Item>) = downloadCall { core.download(items) }
-        override fun downloadCollection(item: Item) = downloadCall { core.downloadCollection(item) }
+        override fun download(items: List<Item>) = downloadCall { NoRoom.start { core.download(items, it) } }
+        override fun downloadCollection(item: Item) = downloadCall { NoRoom.start { core.downloadCollection(item, it) } }
         override fun removeDownloads(videoIds: List<String>) = downloadCall { core.removeDownloads(videoIds) }
         override fun removeDownloadList(pageId: String) = downloadCall { core.removeDownloadList(pageId) }
     } }
@@ -1388,6 +1384,7 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
                 stacks.getValue(tab).add(Route(SettingsPages.signIn, null, "Sign in"))
             }
         }
+        NoRoomDialog(host::run)
         if (needsSignIn) {
             SignInDialog(onDismiss = { needsSignIn = false; answeredFor = failed }) {
                 needsSignIn = false

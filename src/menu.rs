@@ -5,6 +5,7 @@
 //! until one is picked. An item's own lines come from the core's `menu`,
 //! which the phone shares.
 
+use crate::downloading::Download;
 use crate::innertube::model::{Header, Item, Kind};
 use crate::{quick_access, on_ui, shuffled, App, Icons, MenuEntry, MenuList, PlayingFrom};
 use tonearm_core::menu::{self as core_menu, artist_songs, collection_songs, is_collection};
@@ -170,6 +171,8 @@ pub enum Prompt {
     SleepLength,
     /// Yes to forgetting the listening history.
     ClearHistory,
+    /// Yes to downloading what won't fit.
+    DownloadAnyway(Download),
 }
 
 /// Where a right click came from, as the window numbers it.
@@ -1076,6 +1079,13 @@ impl App {
         self.ui.set_prompt_about(about.into());
     }
 
+    /// Asks before downloading what won't fit, `about` saying by how much.
+    pub(crate) fn ask_download_anyway(&self, what: Download, about: &str) {
+        self.ask(Prompt::DownloadAnyway(what), "Not enough space", "Download anyway", "", true);
+        self.ui.set_prompt_danger(false);
+        self.ui.set_prompt_about(about.into());
+    }
+
     fn ask_sleep_length(&self, typed: &str) {
         self.ask(Prompt::SleepLength, "Custom length", "Start", typed, false);
     }
@@ -1089,6 +1099,7 @@ impl App {
         self.ui.set_prompt_action(action.into());
         self.ui.set_prompt_text(text.into());
         self.ui.set_prompt_confirm(confirm);
+        self.ui.set_prompt_danger(confirm);
         self.ui.set_prompt_about("".into());
         self.ui.set_prompt_open(true);
     }
@@ -1099,6 +1110,7 @@ impl App {
         let client = self.client.clone();
         match prompt {
             Prompt::ClearHistory => self.clear_history(),
+            Prompt::DownloadAnyway(what) => self.start_download(what, true),
             Prompt::Delete(playlist, title) => {
                 self.api.run(move || {
                     let result = client.delete_playlist(&playlist);

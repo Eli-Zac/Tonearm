@@ -183,8 +183,8 @@ pub struct Playback {
     pub shuffle: bool,
     /// Smart shuffle: shuffle that also mixes in suggested songs.
     pub smart: bool,
-    /// "In Eli's Party" while this phone is a guest in a Party, "Playing on
-    /// Eli's laptop" while it is a Tonearm Connect remote: the song, queue
+    /// "In Eli's Party" while this phone is a guest in a Party, the
+    /// other device's name while it is a Tonearm Connect remote: the song, queue
     /// and place are the other device's, and the buttons go to it. Empty
     /// otherwise.
     pub party: String,
@@ -889,21 +889,18 @@ impl Tonearm {
             self.spotify_page(&id)?;
             return self.spotify_play(id, None, false);
         }
-        // A Tonearm mix: its songs, kept here, in the order they mix,
-        // played from the mix so they mix. YouTube Music has no such
-        // playlist, and answered 400.
-        let dj = [&item.browse_id, &item.playlist_id].into_iter().flatten().find(|id| tonearm_core::dj::is_dj(id));
-        if dj.is_some_and(|id| id == tonearm_core::dj::live::ID) {
+        let core = pages::core_item(&item);
+        let dj = tonearm_core::menu::mix_id(&core);
+        if dj == Some(tonearm_core::dj::live::ID) {
             return self.dj_begin(tonearm_core::dj::live::last_style(), false);
         }
-        if let Some(id) = dj.cloned() {
-            let page = tonearm_core::dj::page(&id)?;
-            let songs: Vec<Song> = songs_of(&page).iter().filter_map(song).collect();
-            return self.set_queue_from_playlist(songs, 0, Some(id));
+        // In the order they mix, played from the mix so they mix.
+        if dj.is_some() {
+            return self.play_collection(item, false);
         }
         // Its playlist's queue, or the songs listed on its page; an
         // upcoming album plays the songs already out.
-        let items = tonearm_core::menu::card_songs(&self.client, &pages::core_item(&item))?;
+        let items = tonearm_core::menu::card_songs(&self.client, &core)?;
         let songs: Vec<Song> = items.iter().filter_map(song).collect();
         if songs.is_empty() {
             return Err("Nothing to play".to_string().into());
@@ -1272,14 +1269,17 @@ impl Tonearm {
 
     /// An album's or playlist's menu Play or Shuffle: all its songs.
     pub fn play_collection(&self, item: Item, shuffle: bool) -> Result<(), TonearmError> {
-        let items = tonearm_core::menu::collection_songs(&self.client, &pages::core_item(&item))?;
+        let core = pages::core_item(&item);
+        let items = tonearm_core::menu::collection_songs(&self.client, &core)?;
         let songs: Vec<Song> = items.iter().filter_map(song).collect();
         if songs.is_empty() {
             return Err("There are no songs in it".to_string().into());
         }
         let songs = if shuffle { tonearm_core::queue::shuffled(songs) } else { songs };
         tonearm_core::list_order::started(item.browse_id.as_deref(), None);
-        self.set_queue_from_playlist(songs, 0, item.playlist_id.clone())
+        // Played from the mix, a Tonearm mix mixes; its card has no playlist.
+        let from = tonearm_core::menu::mix_id(&core).map(str::to_string).or(item.playlist_id);
+        self.set_queue_from_playlist(songs, 0, from)
     }
 
     /// An artist's shuffle or radio from their menu, as the desktop plays
@@ -2647,8 +2647,6 @@ pub fn ago_text(millis: i64) -> String {
 pub fn is_library_page(id: String) -> bool {
     tonearm_core::menu::is_library_page(&id)
 }
-
-use tonearm_core::menu::songs_of;
 
 /// The language picked in Settings to translate lyrics into; empty for off.
 fn translate_target() -> &'static str {

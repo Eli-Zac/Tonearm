@@ -79,7 +79,7 @@ class CoverPlayer(player: Player, private val context: Context, private val work
     private fun elsewhere(): String? {
         val core = context.tonearmCore
         val playback = core.playback()
-        if (playback.connect && playback.party.startsWith("Playing on ")) return playback.party.removePrefix("Playing on ")
+        if (playback.connect && playback.party.isNotEmpty()) return playback.party
         if (core.casting()) {
             val cast = core.castState()
             return cast.devices.getOrNull(cast.active)?.name

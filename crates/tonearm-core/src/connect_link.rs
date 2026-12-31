@@ -621,9 +621,9 @@ impl Remote {
         crate::play_status::remote_details(&self.state["stream"], loading, crate::settings::dev_status)
     }
 
-    /// "Playing on Pixel", under the song.
+    /// Under the song: the device's name alone, playing or paused.
     pub fn line(&self) -> String {
-        format!("Playing on {}", self.name)
+        self.name.clone()
     }
 }
 

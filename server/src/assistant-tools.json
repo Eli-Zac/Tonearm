@@ -475,7 +475,7 @@
         "destructiveHint": false,
         "readOnlyHint": false
       },
-      "description": "Opens or closes what Tonearm shows on the computer: a music video in full screen, the expanded Now playing with big lyrics, the mini player, the side menu's names, or a side panel. One side panel shows at a time; closing one goes back to Now playing.",
+      "description": "Opens or closes what Tonearm shows on the computer: the song or its music video in full screen, the expanded Now playing with big lyrics, the mini player, the side menu's names, or a side panel. One side panel shows at a time; closing one goes back to Now playing.",
       "inputSchema": {
         "properties": {
           "open": {

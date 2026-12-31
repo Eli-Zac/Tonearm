@@ -497,7 +497,7 @@ impl App {
     }
 
     /// The active device in the player: its songs in place of this
-    /// computer's, "Playing on <device>", its shuffle, repeat and volume.
+    /// computer's, the device's name, its shuffle, repeat and volume.
     fn connect_show_remote(self: &Rc<Self>) {
         let Some(remote) = self.connect.borrow().as_ref().and_then(|l| l.link.remote().cloned()) else { return };
         let ui = &self.ui;

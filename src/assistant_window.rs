@@ -39,23 +39,26 @@ impl App {
         if on && song && !ui.get_has_track() {
             return Err("Nothing is playing to show.".into());
         }
-        if on && view == "full_screen" && !ui.get_track_video() {
-            return Err("Full screen is for music videos, and none is showing. The expanded view fills the window with the song.".into());
-        }
         if on && panel == Some(7) && self.party.borrow().is_none() {
             return Err("There is no Party on.".into());
         }
         if on && view != "mini_player" && (self.hidden.get() || ui.window().is_minimized()) {
             self.show_window();
         }
-        // The rest of the window is behind a video in full screen.
-        if on && !matches!(view, "full_screen" | "mini_player") && ui.get_video_full() {
+        // The rest of the window is behind what is in full screen.
+        if on && !matches!(view, "full_screen" | "mini_player") {
             self.set_video_full(false);
+            self.set_song_full(false);
         }
         match (view, panel) {
             (_, Some(panel)) if on => ui.invoke_open_panel(panel),
             (_, Some(panel)) => ui.invoke_close_panel(panel),
-            ("full_screen", _) => self.set_video_full(on),
+            ("full_screen", _) if on && ui.get_track_video() => self.set_video_full(true),
+            ("full_screen", _) if on => self.set_song_full(true),
+            ("full_screen", _) => {
+                self.set_video_full(false);
+                self.set_song_full(false);
+            }
             ("expanded", _) if on => {
                 ui.invoke_open_big_lyrics();
                 self.load_lyrics();

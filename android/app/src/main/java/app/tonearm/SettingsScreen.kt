@@ -451,10 +451,24 @@ private fun HelpPage(core: Core, onOpen: (String) -> Unit, onToast: (String) -> 
     Card {
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Title("Tonearm $version", size = 16.sp)
-            if (BuildConfig.SELF_UPDATES) Updates(core, context)
+            if (BuildConfig.SELF_UPDATES) Updates(context)
             else Dim("Updates come from Google Play.", 14.sp)
             PillButton("Report a problem", modifier = Modifier.padding(top = 4.dp)) {
                 runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(uniffi.tonearm_android.reportLink(version)))) }
+            }
+        }
+    }
+    if (BuildConfig.SELF_UPDATES) {
+        var byThemselves by remember { mutableStateOf(core.autoUpdates()) }
+        Card {
+            SwitchSetting(
+                "Download updates by themselves",
+                byThemselves,
+                Modifier.padding(20.dp),
+                subtitle = "New versions download on Wi-Fi, even with Tonearm closed. They install only when you say so.",
+            ) {
+                byThemselves = it
+                core.setAutoUpdates(it)
             }
         }
     }
@@ -491,7 +505,7 @@ private fun HelpPage(core: Core, onOpen: (String) -> Unit, onToast: (String) -> 
 
 /** The version card's updates: how the last check went, and what to do next. */
 @Composable
-private fun Updates(core: Core, context: android.content.Context) {
+private fun Updates(context: android.content.Context) {
     val state = Updater.state
     val found = Updater.available
     val busy = state.busy
@@ -508,8 +522,15 @@ private fun Updates(core: Core, context: android.content.Context) {
                 },
             ) {}
             found != null -> {
-                PillButton(if (state is Updater.State.Failed) "Try again" else "Update to $found", primary = true) {
-                    Updater.start(core, context)
+                PillButton(
+                    when (state) {
+                        is Updater.State.Failed -> "Try again"
+                        is Updater.State.Ready -> "Install now"
+                        else -> "Download update"
+                    },
+                    primary = true,
+                ) {
+                    Updater.start(context)
                 }
                 if (Updater.notes.isNotBlank()) {
                     Spacer(Modifier.width(10.dp))
@@ -517,7 +538,7 @@ private fun Updates(core: Core, context: android.content.Context) {
                 }
             }
             else -> PillButton("Check for updates") {
-                Prefs.scope.launch { Updater.check(core, context, quiet = false) }
+                Prefs.scope.launch { Updater.check(context, quiet = false) }
             }
         }
     }

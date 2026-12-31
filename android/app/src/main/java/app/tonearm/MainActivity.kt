@@ -64,6 +64,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Before anything that may be what closes it.
+        if (StartGuard.closing(this)) {
+            startActivity(android.content.Intent(this, RescueActivity::class.java))
+            finish()
+            return
+        }
         val core = tonearmCore
         // Only a screen the user opened picks up what played elsewhere.
         if (savedInstanceState == null) core.checkPlayedElsewhere()
@@ -140,7 +146,12 @@ class MainActivity : ComponentActivity() {
         intent.getStringExtra("greet_name")?.let { greetForTesting(it) }
         if (intent.getBooleanExtra("preview_update", false)) {
             intent.removeExtra("preview_update")
-            Updater.preview(tonearmCore, applicationContext)
+            Updater.preview(applicationContext)
+            return
+        }
+        if (intent.getBooleanExtra(Updater.SHOW, false)) {
+            intent.removeExtra(Updater.SHOW)
+            Updater.prompt = true
             return
         }
         // For testing the shared analyses on the server: forgets this
@@ -205,6 +216,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         AppVisible.on = true
+        Updater.showQuestion(this)
         Season.refresh(tonearmCore)
         LocalNetwork.refresh(this)
         findDevices()
@@ -216,6 +228,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         AppVisible.on = false
+        StartGuard.opened(this)
         WidgetUpdater.screenOn(this)
         finder?.stop()
         controller = null
@@ -252,7 +265,7 @@ class NowPlaying(
     /** "In Eli's Party" while a guest in a Party: the player is a remote
      *  for the host. Empty otherwise. */
     val party: String = "",
-    /** A Tonearm Connect remote: `party` says "Playing on <device>", and
+    /** A Tonearm Connect remote: `party` is that device's name, and
      *  shuffle and repeat reach that device too. */
     val connect: Boolean = false,
     /** The player's queue length and repeat mode, read where the screens

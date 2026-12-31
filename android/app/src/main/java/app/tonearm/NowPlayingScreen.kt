@@ -433,7 +433,7 @@ fun NowPlayingScreen(
             Row(Modifier.fillMaxWidth().height(lineHeight(22)), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                     if (now.party.isNotEmpty()) {
-                        // A remote's "Playing on …", with the count after it.
+                        // The device a remote controls, with the count after it.
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Title(now.party, size = 13.sp, color = Tonearm.accent, modifier = Modifier.weight(1f, fill = false))
                             if (plays > 0) Dim(" • " + if (plays == 1L) "1 scrobble" else "$plays scrobbles", 13.sp)

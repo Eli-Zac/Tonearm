@@ -144,6 +144,21 @@
             android:name=".InstallResult"
             android:exported="false" />
 
+        <!-- Opens in place of the app once it has closed by itself twice as
+             it opened (Rescue.kt). In a process of its own, so what closes
+             the app can't close this. -->
+        <activity
+            android:name=".RescueActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|fontScale|uiMode|keyboard|keyboardHidden"
+            android:exported="false"
+            android:label="Tonearm"
+            android:process=":rescue"
+            android:theme="@android:style/Theme.Material.NoActionBar" />
+        <receiver
+            android:name=".RescueInstallResult"
+            android:exported="false"
+            android:process=":rescue" />
+
         <service
             android:name=".PlaybackService"
             android:exported="true"

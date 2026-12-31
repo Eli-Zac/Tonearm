@@ -22,7 +22,7 @@ const LOOK: Duration = Duration::from_secs(5);
 /// Seconds before YouTube is tried again once it could not be reached.
 const OFFLINE: u64 = 15;
 /// Bytes left free on the drive, and by what nobody asked for just now.
-const ROOM: u64 = 200 << 20;
+pub(super) const ROOM: u64 = 200 << 20;
 const UPKEEP_ROOM: u64 = 500 << 20;
 
 /// Why a song is downloaded.
@@ -313,6 +313,11 @@ pub fn queued() -> Vec<String> {
     let running = line.running.as_ref().map(|(id, _)| id.as_str());
     songs.sort_by_key(|song| (Some(song.id()) != running, song.why == Why::Upkeep));
     songs.into_iter().map(|song| song.id().to_string()).collect()
+}
+
+/// The songs still to come.
+pub(super) fn items() -> Vec<Item> {
+    line().songs.iter().map(|song| song.item.clone()).collect()
 }
 
 /// The title of a song still to come.

@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import uniffi.tonearm_android.DownloadStart
 import uniffi.tonearm_android.DownloadStep
 import uniffi.tonearm_android.Item
 import uniffi.tonearm_android.PageDownload
@@ -114,6 +115,37 @@ fun rememberDownloads(core: Core, onNote: (String) -> Unit): DownloadState {
         }
     }
     return state
+}
+
+/** Downloads asked for that won't fit on the phone: asked about first. */
+object NoRoom {
+    internal class Ask(val why: String, val download: (anyway: Boolean) -> DownloadStart)
+
+    internal var ask by mutableStateOf<Ask?>(null)
+
+    /** Starts a download, or asks. Gives what to tell the user. */
+    fun start(download: (anyway: Boolean) -> DownloadStart): String? {
+        val start = download(false)
+        val why = start.noRoom ?: return start.told
+        ask = Ask(why, download)
+        return null
+    }
+}
+
+/** Asks before downloading what won't fit. `run` does the download. */
+@Composable
+fun NoRoomDialog(run: (() -> String?) -> Unit) {
+    val ask = NoRoom.ask ?: return
+    ConfirmDialog(
+        title = "Not enough space",
+        text = ask.why,
+        confirm = "Download anyway",
+        onDismiss = { NoRoom.ask = null },
+        onConfirm = {
+            NoRoom.ask = null
+            run { ask.download(true).told }
+        },
+    )
 }
 
 /**

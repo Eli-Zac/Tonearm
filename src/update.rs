@@ -1,7 +1,8 @@
 //! In-app updates from the GitHub releases page.
 //!
 //! We ask GitHub for the latest release, download its installer, check its
-//! SHA-256 against the digest GitHub reports, and save it. Once the app has
+//! SHA-256 against the digest GitHub reports, and save it, where it waits
+//! until the update is asked for, over restarts too. Once the app has then
 //! closed and saved its session, `main` runs the installer silently. It waits
 //! for the exe to free up, puts the new one in place, and starts it again.
 //!
@@ -11,7 +12,7 @@
 //! which opens as the app closes, for the new one to be dragged over the old.
 
 pub use crate::releases::Release;
-use crate::releases::{download_with_progress, latest_matching, newer, REPO};
+use crate::releases::{download, latest_matching, newer, REPO};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -31,7 +32,7 @@ fn is_installer(name: &str) -> bool {
     (name.starts_with("tonearm-") && name.ends_with("-setup.exe")) || name == "tonearm-setup.exe"
 }
 
-/// Set once the installer is saved. `main` runs it on the way out.
+/// Set by `restart`. `main` runs the installer on the way out.
 static RESTART: AtomicBool = AtomicBool::new(false);
 
 /// The latest release when it is newer than this build.
@@ -111,22 +112,27 @@ fn paths() -> Result<(PathBuf, PathBuf, PathBuf), String> {
     Ok((exe.with_extension("new"), exe.with_extension("old"), exe))
 }
 
-/// Downloads and verifies the installer. It runs after `restart`.
+/// Whether the release's installer is here already.
+pub fn is_here(release: &Release) -> bool {
+    crate::releases::is_saved(release, &installer_path())
+}
+
+/// Downloads and verifies the installer, unless it is here already, going on
+/// with one cut off before. It runs after `restart`.
 /// `progress` hears the bytes so far and the whole size (0 when not known).
-pub fn install(
+pub fn fetch(
     http: &ureq::Agent,
     release: &Release,
     progress: impl FnMut(u64, u64),
 ) -> Result<(), String> {
-    let bytes = download_with_progress(http, release, progress)?;
+    let bytes = download(http, release, &installer_path(), progress)?;
     std::fs::write(installer_path(), &bytes)
-        .map_err(|e| format!("Cannot save the installer: {e}"))?;
-    RESTART.store(true, Ordering::SeqCst);
-    Ok(())
+        .map_err(|e| format!("Cannot save the installer: {e}"))
 }
 
 /// Closes the window. `main` then runs the installer.
 pub fn restart() {
+    RESTART.store(true, Ordering::SeqCst);
     let _ = slint::quit_event_loop();
 }
 
@@ -144,10 +150,13 @@ pub fn relaunch_if_updated() {
         .spawn();
 }
 
-/// Deletes what an earlier update left behind: the exe moved aside by the
-/// old updater, and the installer once it has finished.
-pub fn clean_up() {
+/// Deletes the installer, once a check finds nothing newer than this build.
+pub fn forget() {
     let _ = std::fs::remove_file(installer_path());
+}
+
+/// Deletes the exe moved aside by the old updater.
+pub fn clean_up() {
     if let Ok((new, old, _)) = paths() {
         let _ = std::fs::remove_file(old);
         let _ = std::fs::remove_file(new);

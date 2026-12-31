@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 use tonearm_core::innertube;
-use tonearm_core::offline::{self, lists, page, smart, Event, Held, Why};
+use tonearm_core::offline::{self, lists, page, smart, Event, Held};
 
 /// Bumped by every download event, so the app knows to look again.
 static VERSION: AtomicU64 = AtomicU64::new(1);
@@ -94,6 +94,25 @@ fn changed() {
     VERSION.fetch_add(1, Ordering::SeqCst);
 }
 
+/// What asking for a download came to.
+#[derive(uniffi::Record)]
+pub struct DownloadStart {
+    /// What to tell the user; empty when there is something to ask.
+    pub told: String,
+    /// It won't fit, and why: asked before starting it anyway.
+    pub no_room: Option<String>,
+}
+
+fn started(start: offline::Start) -> DownloadStart {
+    match start {
+        offline::Start::Coming(fresh) => {
+            changed();
+            DownloadStart { told: offline::on_their_way(&fresh), no_room: None }
+        }
+        offline::Start::NoRoom(ask) => DownloadStart { told: String::new(), no_room: Some(ask) },
+    }
+}
+
 #[uniffi::export]
 impl Tonearm {
     /// Moves whenever a download starts, gets further, finishes or is
@@ -139,21 +158,16 @@ impl Tonearm {
     }
 
     /// Downloads songs in the background, skipping any saved or on their
-    /// way. Gives what to tell the user.
-    pub fn download(&self, items: Vec<Item>) -> String {
-        let items: Vec<_> = items.iter().map(pages::core_item).collect();
-        let fresh = offline::queue(items, Why::Song);
-        changed();
-        offline::on_their_way(&fresh)
+    /// way. Asks first when they won't fit, unless told to `anyway`.
+    pub fn download(&self, items: Vec<Item>, anyway: bool) -> DownloadStart {
+        started(offline::start(items.iter().map(pages::core_item).collect(), anyway))
     }
 
     /// Downloads an album or playlist whole, kept up to date from then on.
-    /// Blocks on the network.
-    pub fn download_collection(&self, item: Item) -> Result<String, TonearmError> {
+    /// Asks first as `download` does. Blocks on the network.
+    pub fn download_collection(&self, item: Item, anyway: bool) -> Result<DownloadStart, TonearmError> {
         let http = innertube::agent(Duration::from_secs(20));
-        let fresh = lists::download(&self.client, &http, &pages::core_item(&item))?;
-        changed();
-        Ok(offline::on_their_way(&fresh))
+        Ok(started(lists::download(&self.client, &http, &pages::core_item(&item), anyway)?))
     }
 
     /// Lets go of the downloaded album or playlist with this page id, and

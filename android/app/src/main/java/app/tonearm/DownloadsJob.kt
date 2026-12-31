@@ -14,8 +14,8 @@ import kotlinx.coroutines.launch
 import java.util.concurrent.TimeUnit
 
 /**
- * Brings downloaded playlists and smart downloads up to date with the app
- * closed: a few times a day Android runs it, on Wi-Fi and with battery to
+ * Brings downloaded playlists and smart downloads up to date, and downloads
+ * a new version of Tonearm, with the app closed: a few times a day Android runs it, on Wi-Fi and with battery to
  * spare. The core looks at each list once a day; what a run has no time to
  * finish, the next one goes on with.
  */
@@ -26,6 +26,7 @@ class DownloadsJob : JobService() {
         Connection.start(applicationContext)
         work = CoroutineScope(Dispatchers.IO).launch {
             val core = tonearmCore
+            Updater.fetchClosed(applicationContext)
             core.updateDownloads()
             while (core.downloadMarks().let { (it.busy.isNotEmpty() || it.finding > 0u) && it.waiting.isEmpty() }) delay(2000)
             jobFinished(params, false)

@@ -585,6 +585,9 @@ pub fn songs_of(page: &Page) -> Vec<Item> {
 /// YouTube Music won't queue until the album is out (it answers 400), but
 /// its page lists the songs already out, so those play instead.
 pub fn card_songs(client: &Client, item: &Item) -> Result<Vec<Item>, String> {
+    if let Some(id) = mix_id(item) {
+        return crate::dj::page(id).map(|page| songs_of(&page));
+    }
     // Through `upcoming`, which knows the pages of releases not out yet:
     // YouTube Music answers 400 to their ids.
     let page_songs = |browse: &str| {
@@ -709,10 +712,18 @@ mod card_tests {
     }
 }
 
+/// The id of the Tonearm mix `item` is, if it is one: its songs are kept
+/// here, and YouTube Music answers 400 to it.
+pub fn mix_id(item: &Item) -> Option<&str> {
+    [&item.browse_id, &item.playlist_id].into_iter().flatten().map(String::as_str).find(|id| crate::dj::is_dj(id))
+}
+
 /// The songs of an album or playlist, every page of them, for Play and
 /// Shuffle. Blocks.
 pub fn collection_songs(client: &Client, item: &Item) -> Result<Vec<Item>, String> {
-    if let Some(id) = &item.browse_id {
+    if let Some(id) = mix_id(item) {
+        crate::dj::page(id).map(|page| songs_of(&page))
+    } else if let Some(id) = &item.browse_id {
         every_song(client, &offline::lists::browse(client, id, item.params.as_deref())?)
     } else if let Some(list) = &item.playlist_id {
         Ok(client.queue(None, Some(list))?.0)
@@ -754,6 +765,19 @@ mod tests {
     use super::*;
 
     const ID: &str = "dQw4w9WgXcQ";
+
+    #[test]
+    fn a_tonearm_mix_is_never_asked_of_youtube_music() {
+        // One that isn't here says so in the mixes' own words.
+        let id = format!("{}none", crate::dj::PREFIX);
+        let missing = crate::dj::page(&id).err();
+        let card = Item { browse_id: Some(id.clone()), ..Item::default() };
+        let named = Item { playlist_id: Some(id), ..Item::default() };
+        for item in [card, named] {
+            assert_eq!(collection_songs(&Client::new(), &item).err(), missing);
+            assert_eq!(card_songs(&Client::new(), &item).err(), missing);
+        }
+    }
 
     fn labels(lines: &[Line]) -> Vec<&str> {
         lines.iter().map(|l| l.label.as_str()).collect()

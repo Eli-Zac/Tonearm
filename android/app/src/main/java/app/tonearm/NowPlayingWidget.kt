@@ -148,7 +148,7 @@ object WidgetUpdater {
     private fun device(context: Context): String = runCatching {
         val core = context.tonearmCore
         val playback = core.playback()
-        if (playback.connect && playback.party.startsWith("Playing on ")) return playback.party.removePrefix("Playing on ")
+        if (playback.connect && playback.party.isNotEmpty()) return playback.party
         if (core.casting()) {
             val cast = core.castState()
             cast.devices.getOrNull(cast.active)?.name?.let { return it }
@@ -265,7 +265,7 @@ object WidgetUpdater {
         } else {
             views.setViewVisibility(R.id.widget_art, View.INVISIBLE)
         }
-        views.setTextViewText(R.id.widget_device, "Playing on ${shown?.device ?: "This phone"}")
+        views.setTextViewText(R.id.widget_device, shown?.device ?: "This phone")
         views.setTextViewText(R.id.widget_title, shown?.title?.ifEmpty { null } ?: "Tonearm")
         views.setTextViewText(R.id.widget_artist, if (shown == null) "Nothing playing" else shown.artist)
         for ((text, size) in listOf(R.id.widget_title to 15f, R.id.widget_artist to 13f, R.id.widget_device to 12f)) {

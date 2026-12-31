@@ -76,7 +76,7 @@ class WidgetSettingsActivity : ComponentActivity() {
                                 }
                                 SettingsDivider()
                                 SwitchSetting(
-                                    "Playing on", parts.device, Modifier.padding(20.dp),
+                                    "Device", parts.device, Modifier.padding(20.dp),
                                     subtitle = "The device the music plays on: this phone, or a Tonearm Connect or Cast device.",
                                 ) { change(parts.copy(device = it)) }
                                 SettingsDivider()

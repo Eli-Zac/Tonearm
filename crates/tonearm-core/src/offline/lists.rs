@@ -3,6 +3,7 @@
 //! to it download, and those taken off it go, unless they were downloaded
 //! by themselves or another list has them.
 
+use super::space::{too_big, Start};
 use super::waiting::{self, Why};
 use super::{cover_file, downloads_dir, now, smart, state, undo, write_atomic, Event, EVENTS};
 use crate::innertube::model::{Header, Item, Kind, Page, PageKind, Shelf};
@@ -184,13 +185,19 @@ impl Drop for Asked {
 }
 
 /// Downloads a playlist or album whole and remembers it. Gives the songs
-/// that weren't here yet. Blocks on the network for what is in it, but not
-/// for finding a Spotify list's songs, which goes on by itself.
-pub fn download(client: &Client, http: &ureq::Agent, item: &Item) -> Result<Vec<Item>, String> {
+/// that weren't here yet, or asks first when they won't fit, unless told to
+/// `anyway`. Blocks on the network for what is in it, but not for finding a
+/// Spotify list's songs, which goes on by itself.
+pub fn download(client: &Client, http: &ureq::Agent, item: &Item, anyway: bool) -> Result<Start, String> {
+    let too_big = |songs: &[Item]| if anyway { None } else { too_big(songs) };
     let _asked = match id_of(item).map(|id| Asked::new(id, false)) {
         Some(asked) if spotify::has_songs(&asked.id) => {
             let tracks = spotify_songs(http, &asked.id)?;
-            return download_spotify(client, http, item, asked, tracks);
+            let songs: Vec<Item> = tracks.iter().map(|track| spotify::song_item(track, spotify::known(track).flatten().as_ref())).collect();
+            if let Some(ask) = too_big(&songs) {
+                return Ok(Start::NoRoom(ask));
+            }
+            return download_spotify(client, http, item, asked, tracks).map(Start::Coming);
         }
         asked => asked,
     };
@@ -198,7 +205,10 @@ pub fn download(client: &Client, http: &ureq::Agent, item: &Item) -> Result<Vec<
     if songs.is_empty() {
         return Err("There are no songs in it".into());
     }
-    Ok(keep(http, item, songs, 0).0)
+    if let Some(ask) = too_big(&songs) {
+        return Ok(Start::NoRoom(ask));
+    }
+    Ok(Start::Coming(keep(http, item, songs, 0).0))
 }
 
 /// Remembers the list and queues its songs, `to_come` more of them still to

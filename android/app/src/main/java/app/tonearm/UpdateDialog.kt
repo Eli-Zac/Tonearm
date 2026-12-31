@@ -52,6 +52,7 @@ internal fun updateStatus(): String {
             if (at >= 0f) "Downloading Tonearm $found… ${(at * 100).toInt()}%" else "Downloading Tonearm $found…"
         }
         state is Updater.State.Installing -> "Installing Tonearm $found…"
+        state is Updater.State.Ready -> "Tonearm $found is ready to install."
         found != null -> "Tonearm $found is available."
         Updater.upToDate -> "You have the latest version."
         else -> "Updates come from the GitHub releases page."
@@ -101,11 +102,12 @@ private fun released(date: String): String =
  * names it, with this version and when it came out under it;
  * then what's new, from its release notes; then Download now or Remind me
  * later. Once the download starts, its progress shows in place of the
- * buttons; hiding the dialog leaves it going, and Settings shows it.
+ * buttons, and it installs when it is in; hiding the dialog leaves it going,
+ * to wait until asked, as one does that downloaded by itself.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun UpdateDialog(core: Core) {
+fun UpdateDialog() {
     val version = Updater.available
     if (!Updater.prompt || version == null) return
     val context = LocalContext.current
@@ -161,10 +163,14 @@ fun UpdateDialog(core: Core) {
                 } else {
                     val size = if (Updater.size > 0) " • ${megabytes(Updater.size)}" else ""
                     PillButton(
-                        if (state is Updater.State.Failed) "Try again" else "Download now$size",
+                        when (state) {
+                            is Updater.State.Failed -> "Try again"
+                            is Updater.State.Ready -> "Install now"
+                            else -> "Download now$size"
+                        },
                         primary = true,
                         modifier = Modifier.fillMaxWidth(),
-                    ) { Updater.start(core, context) }
+                    ) { Updater.start(context) }
                     Spacer(Modifier.height(8.dp))
                     PillButton("Remind me later", modifier = Modifier.fillMaxWidth(), onClick = close)
                 }

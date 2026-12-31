@@ -128,6 +128,7 @@ export component EditProfile inherits Overlay {
 // Asks for a name, or with `confirm` only whether to go on.
 export component NamePrompt inherits Overlay {
     in property <bool> confirm;
+    in property <bool> danger;
     in property <string> hint;
     in-out property <string> text;
     in property <string> action-label;
@@ -137,7 +138,7 @@ export component NamePrompt inherits Overlay {
     secondary-text: "Cancel";
     secondary => { root.closed(); }
     primary-text: root.action-label;
-    primary-danger: root.confirm;
+    primary-danger: root.danger;
     primary => {
         if root.confirm || root.text != "" {
             root.closed();
@@ -944,13 +945,15 @@ export component CollabInvite inherits Overlay {
 // when it came out under it; then what's new, from its release notes;
 // then Download now or Remind me later. Once the download starts its
 // progress shows in place of the buttons, and Tonearm restarts on the
-// new version when it is in.
+// new version when it is in; hidden before then, it waits until asked, as
+// one does that downloaded by itself (`ready`).
 export component UpdateDialog inherits Overlay {
     in property <string> version;
     in property <string> app-version;
     in property <string> date;
     in property <[NoteLine]> notes;
     in property <string> error;
+    in property <bool> ready;
     in property <bool> downloading;
     in property <float> progress;
     in property <string> downloaded;
@@ -1125,6 +1128,7 @@ export component UpdateDialog inherits Overlay {
             spacing: 8px;
             WideButton {
                 text: root.error != "" ? "Try again"
+                    : root.ready ? "Update and restart"
                     : root.size != "" ? "Download now • " + root.size : "Download now";
                 primary: true;
                 clicked => { root.install(); }

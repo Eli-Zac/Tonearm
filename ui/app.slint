@@ -467,6 +467,8 @@ export component AppWindow inherits Window {
     in property <string> prompt-action: "Save";
     // A question with no name to type, such as deleting a playlist.
     in property <bool> prompt-confirm;
+    // Its yes takes something away: a red button.
+    in property <bool> prompt-danger;
     // What saying yes does, under the question.
     in property <string> prompt-about;
     in-out property <string> prompt-text;
@@ -817,6 +819,57 @@ export component AppWindow inherits Window {
     // videos and all, a second time underneath.
     in property <bool> video-full;
     callback video-full-asked(bool);
+    // The expanded Now playing over the whole screen, the window fullscreen
+    // with it: the cover and the lyrics alone, the player bar rising over
+    // their foot while the mouse moves. Set and asked for as `video-full`.
+    in property <bool> song-full;
+    callback song-full-asked(bool);
+    property <bool> full-controls: true;
+    property <float> controls-t: !root.song-full || root.full-controls ? 1 : 0;
+    animate controls-t { duration: 200ms; }
+    changed full-controls => { root.video-cursor-hidden(!root.full-controls); }
+    changed song-full => { root.full-controls = true; }
+    property <length> pointer-moves: Pointer.x + Pointer.y * 3;
+    changed pointer-moves => {
+        if root.song-full {
+            root.full-controls = true;
+            controls-hide.restart();
+        }
+    }
+    controls-hide := Timer {
+        interval: 3s;
+        // Not while the mouse rests on the player bar or a menu is open.
+        running: root.song-full && root.full-controls && !root.overlay-open && !root.on-player;
+        triggered => { root.full-controls = false; }
+    }
+    property <bool> on-player: Pointer.over(0px, root.height - root.player-height - root.strip-space - root.gap * 2, root.width, root.height);
+    // Its panels open beside the expanded view, not over a whole screen of it.
+    changed panel => {
+        if root.song-full && root.panel != 3 {
+            root.song-full-asked(false);
+        }
+    }
+    changed np-shown => {
+        if root.song-full && !root.np-shown {
+            root.song-full-asked(false);
+        }
+    }
+    // Now playing expanded, with no panel beside it.
+    public function open-big-song() {
+        // Shown again, it would close.
+        if root.panel != 3 {
+            root.show-panel(3);
+        }
+        root.np-expanded = true;
+    }
+    // The panel from before the whole screen, unless another was picked
+    // since. Not a mix's: it closed for good.
+    public function put-back-panel(which: int) {
+        if root.panel == 3 && which != 3 && which != 4 {
+            root.restore-panel(which);
+            root.panel-changed(which);
+        }
+    }
     // The sung line along the bottom of a fullscreen video
     // (Settings > Lyrics, and the lyrics button there).
     in-out property <bool> video-lyrics: true;
@@ -1371,6 +1424,11 @@ export component AppWindow inherits Window {
     in property <string> update-note;
     in property <bool> update-available;
     in property <bool> update-busy;
+    // Downloaded: a click installs it and restarts.
+    in property <bool> update-ready;
+    // New versions download by themselves.
+    in property <bool> auto-updates;
+    callback auto-updates-changed(bool);
     callback check-update();
     callback report-problem();
     callback install-update();
@@ -1734,7 +1792,7 @@ export component AppWindow inherits Window {
     // computer among them while another plays.
     in property <[ConnectDevice]> connect-devices;
     callback connect-picked(int);
-    // "Playing on <device>" under the song in the player bar.
+    // The other device's name, under the song in the player bar.
     in property <string> connect-line;
     callback open-tonearm-account();
     public function show-tonearm-account() {
@@ -2191,15 +2249,18 @@ export component AppWindow inherits Window {
     // first as it closes, so they never lie over the page's own.
     property <float> expand-words: max(0, expand-t * 2 - 1);
     // Another panel open beside it, which the view makes room for.
-    property <bool> np-beside: np-shown && panel != 3;
+    property <bool> np-beside: np-shown && panel != 3 && !root.song-full;
     property <float> beside-t: np-beside ? 1 : 0;
     animate beside-t { duration: 280ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
     // Where the expanded view sits once open: the page and the panel
     // together, or the page alone with a panel beside it.
-    property <length> wide-x: side + gap * 2;
-    property <length> wide-width: root.width - side - gap * 3 - (panel-width + gap) * beside-t;
+    // Over the whole screen, all of it but the player bar's room.
+    property <length> wide-x: root.song-full ? 0px : side + gap * 2;
+    property <length> wide-y: root.song-full ? 0px : top-bar;
+    property <length> wide-height: root.song-full ? root.height - player-height - strip-space - gap * 2 : body-height;
+    property <length> wide-width: root.song-full ? root.width : root.width - side - gap * 3 - (panel-width + gap) * beside-t;
     // The same once the panel has moved in or out, for the lyrics' lines.
-    property <length> wide-width-settled: root.width - side - gap * 3 - (np-beside ? panel-width + gap : 0px);
+    property <length> wide-width-settled: root.song-full ? root.width : root.width - side - gap * 3 - (np-beside ? panel-width + gap : 0px);
     // Where the panel sits, for the expanded view to grow from.
     property <length> panel-x: root.width - gap - shown-width;
     // How far the transition editor has grown over the whole window (below
@@ -2224,9 +2285,9 @@ export component AppWindow inherits Window {
     // The expanded cover: its size and place in the window.
     // Whole pixels, like its place: a size with a fraction left the last
     // column only part covered, a dark line down the cover's right side.
-    property <length> wide-art: round(max(120px, min(root.wide-width * root.art-share - 96px, body-height - 64px - 200px)) / 1px) * 1px;
+    property <length> wide-art: round(max(120px, min(root.wide-width * root.art-share - 96px, wide-height - 64px - 200px)) / 1px) * 1px;
     property <length> wide-art-x: root.wide-x + round((root.wide-width * root.art-share - root.wide-art) / 2 / 1px) * 1px;
-    property <length> wide-art-y: top-bar + 64px + round((body-height - 64px - root.wide-art - 84px) / 2 / 1px) * 1px;
+    property <length> wide-art-y: wide-y + 64px + round((wide-height - 64px - root.wide-art - 84px) / 2 / 1px) * 1px;
     // The panel's cover in the window.
     property <length> np-art-y: top-bar + root.np-scroll;
     // On a whole pixel: a video's 16:9 often isn't, and the fade then left
@@ -4925,7 +4986,7 @@ export component AppWindow inherits Window {
                             if !root.update-busy: VerticalLayout {
                                 alignment: center;
                                 PillButton {
-                                    text: root.update-available ? "Update and restart" : "Check for updates";
+                                    text: root.update-ready ? "Update and restart" : root.update-available ? "Download update" : "Check for updates";
                                     primary: root.update-available;
                                     clicked => {
                                         if root.update-available {
@@ -4934,6 +4995,19 @@ export component AppWindow inherits Window {
                                             root.check-update();
                                         }
                                     }
+                                }
+                            }
+                        }
+                    }
+                    SettingCard {
+                        SettingRow {
+                            title: "Download updates by themselves";
+                            subtitle: "New versions download while you listen, except on a metered connection. They install only when you say so.";
+                            VerticalLayout {
+                                alignment: center;
+                                Switch {
+                                    on: root.auto-updates;
+                                    toggled(on) => { root.auto-updates-changed(on); }
                                 }
                             }
                         }
@@ -8977,12 +9051,12 @@ export component AppWindow inherits Window {
     if root.expand-t > 0: Rectangle {
         // It stays put and fades. The cover is what moves, on its own layer.
         x: root.wide-x;
-        y: top-bar;
+        y: root.wide-y;
         width: root.wide-width;
         opacity: root.expand-t;
         visible: !root.video-full;
-        height: body-height;
-        border-radius: Theme.radius;
+        height: root.song-full ? root.height : body-height;
+        border-radius: root.song-full ? 0px : Theme.radius;
         // None under the wash, which covers it: another layer clipped at
         // the corners showed as a pale rim there.
         background: root.performance-choice == 0 && root.track-backdrop.width > 0 ? transparent : root.panel-color;
@@ -9004,7 +9078,11 @@ export component AppWindow inherits Window {
             init => { self.focus(); }
             key-pressed(event) => {
                 if event.text == Key.Escape {
-                    root.np-expanded = false;
+                    if root.song-full {
+                        root.song-full-asked(false);
+                    } else {
+                        root.np-expanded = false;
+                    }
                     return accept;
                 }
                 reject
@@ -9017,6 +9095,8 @@ export component AppWindow inherits Window {
             icon: Icons.back;
             tone: IconTone.strong;
             tip: "Back";
+            // Over the whole screen, the button to come back is at the right.
+            visible: !root.song-full;
             clicked => { root.np-expanded = false; }
         }
     }
@@ -9201,7 +9281,7 @@ export component AppWindow inherits Window {
         // click goes to one; the one playing is lit. Only where they fit,
         // as under a video's 16:9 frame.
         property <length> chapters-y: self.wide-title-y + 82px;
-        property <length> chapters-h: top-bar + body-height - 24px - self.chapters-y;
+        property <length> chapters-h: root.wide-y + root.wide-height - 24px - self.chapters-y;
         if root.track-chapters.length > 0 && self.chapters-h >= 120px: Rectangle {
             x: root.wide-art-x;
             y: parent.chapters-y;
@@ -9277,10 +9357,11 @@ export component AppWindow inherits Window {
     if root.expand-t > 0 || (root.sheet-t < 1 && (root.panel-t > 0 || root.peek-t > 0)): Rectangle {
         property <length> right: root.expand-t > 0 ? root.wide-x + root.wide-width : root.panel-x + panel-width;
         x: self.right - 88px;
-        y: top-bar + 12px;
+        y: (root.expand-t > 0 ? root.wide-y : top-bar) + 12px;
         width: 76px;
         height: 36px;
-        opacity: root.np-expanded || root.panel-hovered ? 1 : 0;
+        visible: self.opacity > 0;
+        opacity: root.song-full ? (root.full-controls ? 1 : 0) : root.np-expanded || root.panel-hovered ? 1 : 0;
         animate opacity { duration: Fade.hover; }
         // The playing song's menu, as a right click on the player bar gives.
         IconButton {
@@ -9297,11 +9378,23 @@ export component AppWindow inherits Window {
         IconButton {
             x: 40px;
             y: 0;
+            visible: !root.song-full;
             icon: root.np-expanded ? Icons.collapse : Icons.expand;
             tone: IconTone.soft;
             tip: root.np-expanded ? "Collapse" : "Expand";
             follow-pointer: true;
             clicked => { root.np-expanded = !root.np-expanded; }
+        }
+        // The whole screen, and back from the same corner. A music video has
+        // its own button on the picture.
+        if root.song-full || (root.np-expanded && !root.track-video): IconButton {
+            x: root.song-full ? 40px : -40px; // own edge: beside the two
+            y: 0;
+            line: root.song-full ? "M9 4 V9 H4 M15 4 V9 H20 M20 15 H15 V20 M4 15 H9 V20" : "M4 9 V4 H9 M15 4 H20 V9 M20 15 V20 H15 M9 20 H4 V15";
+            tone: IconTone.soft;
+            tip: root.song-full ? "Exit full screen" : "Full screen";
+            follow-pointer: true;
+            clicked => { root.song-full-asked(!root.song-full); }
         }
     }
 
@@ -9311,10 +9404,10 @@ export component AppWindow inherits Window {
     // back button. A name still too long is cut to leave room for who is
     // next, though never to less than a third.
     if root.expand-t > 0 && root.party-room-rest != "": Rectangle {
-        property <length> right: root.wide-x + root.wide-width - 96px;
+        property <length> right: root.wide-x + root.wide-width - 136px;
         property <length> wanted: (root.party-room-name == "" ? 0px : room-name.preferred-width) + room-rest.preferred-width + 2px;
         x: max(root.wide-x + 60px, min(lyrics-view.x + 20px, self.right - self.wanted));
-        y: top-bar + 12px;
+        y: root.wide-y + 12px;
         width: max(0px, self.right - self.x);
         height: 36px;
         visible: !root.video-full;
@@ -9373,9 +9466,9 @@ export component AppWindow inherits Window {
         // edge does not clip it.
         opacity: wide ? root.expand-words : root.lyrics-t * root.panel-t;
         x: wide ? root.wide-x + root.wide-width * root.art-share : root.panel-x;
-        y: wide ? top-bar + 72px : top-bar + 56px + root.panel-rise(root.lyrics-t);
+        y: wide ? root.wide-y + 72px : top-bar + 56px + root.panel-rise(root.lyrics-t);
         width: wide ? root.wide-width * (1 - root.art-share) - 32px : panel-width; // own edge: no thumb, words centred
-        height: wide ? body-height - 104px : body-height - 64px;
+        height: wide ? root.wide-height - 104px : body-height - 64px;
         content-height: max(self.height, lines.preferred-height);
         // It moves with the wheel at once. Sync glides back.
         property <bool> gliding;
@@ -9843,7 +9936,7 @@ export component AppWindow inherits Window {
         }
         IconButton {
             property <bool> was-open;
-            opacity: lyrics-view.opacity;
+            opacity: lyrics-view.opacity * root.controls-t;
             icon: Icons.lyrics;
             tone: root.singing < 1 ? IconTone.on : IconTone.idle;
             tip: root.singing-open ? "" : "Vocals";
@@ -9883,7 +9976,8 @@ export component AppWindow inherits Window {
         y: root.height - player-height - strip-space - gap;
         width: root.width - gap * 2;
         height: player-height;
-        visible: !root.video-full;
+        visible: !root.video-full && self.opacity > 0;
+        opacity: root.controls-t;
         border-radius: Theme.radius;
         background: root.performance-choice == 0 && root.track-backdrop.width > 0 ? transparent : root.panel-color;
         clip: true;
@@ -9987,7 +10081,7 @@ export component AppWindow inherits Window {
         // The song lines and heart, faded while the buttons stand in for them.
         property <float> lines-shown: rate-beside ? 1 : 1 - rating;
         property <length> info-room: max(60px, side - 78px - 88px - (rate-beside ? rating * (rate-strip.preferred-width + 8px) : 0px));
-        // The Party's line, or Tonearm Connect's "Playing on <device>": a
+        // The Party's line, or the device Tonearm Connect plays on: a
         // third line under the artist, as Spotify has it. Without one, the
         // title and artist sit centred beside the cover.
         property <string> bar-line: root.party-line != "" ? root.party-line : root.connect-line;
@@ -10423,9 +10517,9 @@ export component AppWindow inherits Window {
             tone: root.cast-name != "" || root.connect-remote != "" || root.panel == 5 ? IconTone.on : IconTone.idle;
             dot: root.panel == 5;
             tip: root.panel == 5 ? "Hide devices"
-                : root.connect-remote != "" ? "Playing on " + root.connect-remote
+                : root.connect-remote != "" ? root.connect-remote
                 : root.cast-name == "" ? "Devices"
-                : (root.cast-connecting ? "Connecting to " : "Playing on ") + root.cast-name;
+                : (root.cast-connecting ? "Connecting to " : "") + root.cast-name;
             clicked => { root.show-panel(5); }
         }
     }
@@ -10539,8 +10633,8 @@ export component AppWindow inherits Window {
     }
 
     // The strip under the player bar while the music moves or plays on
-    // another device: "Connecting to …" with a spinner, then "Playing on …"
-    // in the accent. A click opens the Devices panel.
+    // another device: "Connecting to …" with a spinner, then its name
+    // on the accent. A click opens the Devices panel.
     if root.strip-space > 0: Rectangle {
         x: gap;
         y: root.height - gap - 28px + (34px - root.strip-space);
@@ -10549,7 +10643,7 @@ export component AppWindow inherits Window {
         border-radius: self.height / 4;
         background: root.strip-connecting ? Theme.raised : Theme.accent;
         animate background { duration: 250ms; }
-        opacity: root.strip-space / 34px;
+        opacity: root.strip-space / 34px * root.controls-t;
         HorizontalLayout {
             padding-left: 12px;
             padding-right: 12px;
@@ -10575,7 +10669,7 @@ export component AppWindow inherits Window {
                 text: root.moving
                     ? (root.moving-to == "This computer" ? "Moving playback here…" : "Connecting to " + root.moving-to + "…")
                     : root.cast-connecting ? "Connecting to " + root.cast-name + "…"
-                    : "Playing on " + (root.remote-now ? root.connect-remote : root.cast-name);
+                    : root.remote-now ? root.connect-remote : root.cast-name;
                 color: root.strip-ink;
                 font-size: 13px;
                 font-weight: 600;
@@ -10703,6 +10797,7 @@ export component AppWindow inherits Window {
     nav-menu-button := IconButton {
         x: gap + 6px;
         y: (top-bar - self.height) / 2;
+        visible: !root.song-full;
         width: 40px;
         height: 40px;
 
@@ -10715,6 +10810,7 @@ export component AppWindow inherits Window {
     IconButton {
         x: gap + 6px + 44px;
         y: (top-bar - self.height) / 2;
+        visible: !root.song-full;
         width: 40px;
         height: 40px;
         icon: Icons.back;
@@ -10725,6 +10821,7 @@ export component AppWindow inherits Window {
     IconButton {
         x: gap + 6px + 88px;
         y: (top-bar - self.height) / 2;
+        visible: !root.song-full;
         width: 40px;
         height: 40px;
         icon: Icons.back;
@@ -10736,6 +10833,7 @@ export component AppWindow inherits Window {
     Rectangle {
         x: search.x - self.width - 8px;
         y: (top-bar - self.height) / 2;
+        visible: !root.song-full;
         width: 48px;
         height: 48px;
         border-radius: self.height / 4;
@@ -10767,6 +10865,7 @@ export component AppWindow inherits Window {
     Rectangle {
         x: root.width - gap - 6px - Frame.room - self.width;
         y: (top-bar - self.height) / 2;
+        visible: !root.song-full;
         width: 48px;
         height: 48px;
         border-radius: self.height / 4;
@@ -10805,6 +10904,7 @@ export component AppWindow inherits Window {
     Rectangle {
         x: root.width - gap - 6px - Frame.room - 48px - 8px - self.width;
         y: (top-bar - self.height) / 2;
+        visible: !root.song-full;
         width: 40px;
         height: 40px;
         border-radius: self.height / 4;
@@ -10838,6 +10938,7 @@ export component AppWindow inherits Window {
     Rectangle {
         x: root.width - gap - 6px - Frame.room - 48px - 8px - 40px - 4px - self.width;
         y: (top-bar - self.height) / 2;
+        visible: !root.song-full;
         width: 40px;
         height: 40px;
         border-radius: self.height / 4;
@@ -10875,6 +10976,7 @@ export component AppWindow inherits Window {
         // In the middle, or left of there where the buttons need the room.
         x: min((root.width - root.search-width) / 2 + 26px, root.width - gap - 162px - Frame.room - root.search-width);
         y: (top-bar - 48px) / 2;
+        visible: !root.song-full;
         // It stays over expanded Now playing too. A search puts that back.
         width: root.search-width;
         text <=> root.search-text;
@@ -10941,6 +11043,7 @@ export component AppWindow inherits Window {
         title: root.prompt-title;
         about: root.prompt-about;
         confirm: root.prompt-confirm;
+        danger: root.prompt-danger;
         hint: root.prompt-hint;
         text <=> root.prompt-text;
         done(text) => { root.prompt-done(text); }
@@ -11572,6 +11675,7 @@ export component AppWindow inherits Window {
         date: root.update-date;
         notes: root.update-notes;
         error: root.update-error;
+        ready: root.update-ready;
         downloading: root.update-downloading;
         progress: root.update-progress;
         downloaded: root.update-downloaded;
@@ -12386,7 +12490,7 @@ export component AppWindow inherits Window {
 
     // Over everything, dialogs too, as a title bar's are. A fullscreen video
     // has none.
-    if Frame.own && !root.video-full: FrameButtons {
+    if Frame.own && !root.video-full && !root.song-full: FrameButtons {
         x: root.width - self.width;
         y: 0;
     }

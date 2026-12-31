@@ -3,8 +3,15 @@
 //! `offline`.
 
 use crate::innertube::model::Item;
-use crate::offline::{self, lists, smart, Event, Why};
+use crate::offline::{self, lists, smart, Event, Start};
 use std::rc::Rc;
+
+/// What a download was asked for.
+pub enum Download {
+    Songs(Vec<Item>),
+    /// An album or playlist whole.
+    List(Item),
+}
 
 impl crate::App {
     /// Sends download events to the window.
@@ -40,20 +47,39 @@ impl crate::App {
     /// Downloads songs in the background. Songs already saved or on their
     /// way are skipped.
     pub fn download_items(self: &Rc<Self>, items: Vec<Item>) {
-        let fresh = offline::queue(items, Why::Song);
-        self.on_their_way(&fresh);
+        self.start_download(Download::Songs(items), false);
     }
 
     /// Downloads an album or playlist whole, kept up to date from then on.
     pub fn download_list(self: &Rc<Self>, item: Item) {
+        self.start_download(Download::List(item), false);
+    }
+
+    /// Starts a download, asking first when it won't fit on the computer,
+    /// unless it is to go ahead `anyway`.
+    pub(crate) fn start_download(self: &Rc<Self>, what: Download, anyway: bool) {
+        let item = match &what {
+            Download::Songs(songs) => {
+                let start = offline::start(songs.clone(), anyway);
+                return self.download_started(what, start);
+            }
+            Download::List(item) => item.clone(),
+        };
         let (client, http) = (self.client.clone(), self.http.clone());
         self.api.run(move || {
-            let result = lists::download(&client, &http, &item);
+            let result = lists::download(&client, &http, &item, anyway);
             crate::on_ui(move |app| match result {
-                Ok(fresh) => app.on_their_way(&fresh),
+                Ok(start) => app.download_started(what, start),
                 Err(message) => app.toast_problem(message),
             });
         });
+    }
+
+    fn download_started(self: &Rc<Self>, what: Download, start: Start) {
+        match start {
+            Start::Coming(fresh) => self.on_their_way(&fresh),
+            Start::NoRoom(ask) => self.ask_download_anyway(what, &ask),
+        }
     }
 
     /// Lets go of a downloaded album or playlist, and of its songs nothing

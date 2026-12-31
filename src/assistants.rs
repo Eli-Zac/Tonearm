@@ -164,7 +164,7 @@ fn tools() -> Value {
         tool("play_on", "Play on another device", "Moves what's playing to another device, picking up at the same point with the same queue. Name it as list_devices does, or by kind, such as \"phone\" or \"TV\". To bring it back, name the computer.", false, json!({
             "device": { "type": "string", "description": "The device's name, or its kind." },
         }), &["device"]),
-        tool("control_window", "Control Tonearm's window", "Opens or closes what Tonearm shows on the computer: a music video in full screen, the expanded Now playing with big lyrics, the mini player, the side menu's names, or a side panel. One side panel shows at a time; closing one goes back to Now playing.", false, json!({
+        tool("control_window", "Control Tonearm's window", "Opens or closes what Tonearm shows on the computer: the song or its music video in full screen, the expanded Now playing with big lyrics, the mini player, the side menu's names, or a side panel. One side panel shows at a time; closing one goes back to Now playing.", false, json!({
             "view": { "type": "string", "enum": crate::assistant_window::names() },
             "open": { "type": "boolean", "description": "False closes it. Default true." },
         }), &["view"]),

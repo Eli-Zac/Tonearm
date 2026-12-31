@@ -120,6 +120,17 @@ pub fn set_connect_on(on: bool) {
     store::save_switch("connect", on);
 }
 
+/// Whether a new version downloads by itself, on a connection that isn't
+/// metered. On until turned off. This device's alone.
+pub fn auto_updates() -> bool {
+    store::load_switch("auto-updates", true)
+}
+
+/// Saves whether a new version downloads by itself.
+pub fn set_auto_updates(on: bool) {
+    store::save_switch("auto-updates", on);
+}
+
 /// The account's AI assistants switch, which syncs (docs/assistants-cloud.md).
 pub const ASSISTANTS: &str = "assistants";
 /// A computer's own switch, kept for the local MCP server signed out.

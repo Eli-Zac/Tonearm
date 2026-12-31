@@ -923,6 +923,8 @@ const SYNC_FIRST: Duration = Duration::from_secs(60);
 const SYNC_EVERY: Duration = Duration::from_secs(15 * 60);
 /// How often to look for a new day's Tonearm Mixes.
 const DJ_CHECK: Duration = Duration::from_secs(15 * 60);
+/// How often a Tonearm left open looks for a new version.
+const UPDATE_CHECK: Duration = Duration::from_secs(6 * 60 * 60);
 /// How often synced playlists are checked for changes, which then sync.
 const SYNC_CHECK: Duration = Duration::from_secs(60);
 /// How long after a change made in Tonearm its pair syncs.
@@ -1060,6 +1062,7 @@ struct App {
     /// Syncs every pair now and then, while Tonearm is open.
     sync_timer: Timer,
     dj_timer: Timer,
+    update_timer: Timer,
     /// Watches the mixes being made while Home shows them (`mixes`).
     mixes_timer: Timer,
     /// Brings the shared settings and pins in step with the Tonearm account.
@@ -1090,6 +1093,9 @@ struct App {
     fancy: RefCell<Option<(u64, lyrics::Lyrics)>>,
     /// When Ctrl+6 was pressed, for Ctrl+7 to follow.
     fancy_key: Cell<Option<Instant>>,
+    /// Whether Now playing was expanded, and the side panel, before it went
+    /// over the whole screen.
+    before_full: Cell<(bool, i32)>,
     /// The clip in expanded Now playing, when it is not the panel's.
     wide: RefCell<Option<Motion>>,
     /// The music video playing in the cover's place, and its song's
@@ -1304,6 +1310,11 @@ struct App {
 
 thread_local! {
     static APP: RefCell<Option<Rc<App>>> = const { RefCell::new(None) };
+}
+
+/// Whether a new version downloads by itself now.
+fn fetches_updates() -> bool {
+    tonearm_core::settings::auto_updates() && !music_video::metered()
 }
 
 /// A size in bytes as "44.3 MB".
@@ -6535,6 +6546,8 @@ impl App {
                     self.set_video_full(false);
                 } else if self.ui.get_prompt_open() {
                     self.ui.set_prompt_open(false);
+                } else if self.ui.get_song_full() {
+                    self.set_song_full(false);
                 } else if self.ui.get_np_expanded() {
                     self.ui.set_np_expanded(false);
                 } else if !self.ui.invoke_mix_escape() {
@@ -6560,16 +6573,21 @@ impl App {
                     self.ui.invoke_open_big_lyrics();
                 }
             }
-            // A music video over the whole screen, or back.
+            // The music video, or else the song, over the whole screen, or back.
             (true, false, false) if text.eq_ignore_ascii_case("f") => {
                 if self.ui.get_video_full() {
                     self.set_video_full(false);
+                } else if self.ui.get_song_full() {
+                    self.set_song_full(false);
                 } else if self.ui.get_track_video() {
                     self.set_video_full(true);
+                } else {
+                    self.set_song_full(true);
                 }
             }
             (true, false, false) if text.eq_ignore_ascii_case("r") => self.refresh_page(),
             (true, false, false) if text.eq_ignore_ascii_case("l") || text.eq_ignore_ascii_case("k") => {
+                self.set_song_full(false);
                 self.ui.invoke_focus_search();
             }
             (true, true, false) if text.eq_ignore_ascii_case("m") => self.toggle_mini(),
@@ -7848,6 +7866,46 @@ impl App {
         replay_pointer_of(self.ui.as_weak(), after);
     }
 
+    /// Puts the window over the whole screen while the video or the song
+    /// is, or back where it was.
+    fn fill_screen(&self) {
+        let full = self.ui.get_video_full() || self.ui.get_song_full();
+        #[cfg(windows)]
+        {
+            fullscreen::set(self.ui.window(), full);
+            // Once the window has settled under the pointer.
+            if !full {
+                self.replay_pointer(Duration::from_millis(200));
+            }
+        }
+        #[cfg(not(windows))]
+        self.ui.window().set_fullscreen(full);
+    }
+
+    /// Puts the expanded Now playing over the whole screen, or back as it
+    /// was before.
+    fn set_song_full(self: &Rc<Self>, full: bool) {
+        if full == self.ui.get_song_full() || full && !self.ui.get_has_track() {
+            return;
+        }
+        if full {
+            self.before_full.set((self.ui.get_np_expanded(), self.ui.get_panel()));
+            self.ui.invoke_open_big_song();
+        }
+        self.ui.set_song_full(full);
+        if full {
+            self.load_lyrics();
+        } else {
+            self.hide_pointer(false);
+            let (expanded, panel) = self.before_full.get();
+            if !expanded {
+                self.ui.set_np_expanded(false);
+            }
+            self.ui.invoke_put_back_panel(panel);
+        }
+        self.fill_screen();
+    }
+
     /// Puts the music video over the whole screen, or back in the cover's
     /// place: the window goes fullscreen with it, and the video starts
     /// again at the size it is now shown, where it was.
@@ -7863,16 +7921,7 @@ impl App {
                 self.prefetch_next();
             }
         }
-        #[cfg(windows)]
-        {
-            fullscreen::set(self.ui.window(), full);
-            // Once the window has settled under the pointer.
-            if !full {
-                self.replay_pointer(Duration::from_millis(200));
-            }
-        }
-        #[cfg(not(windows))]
-        self.ui.window().set_fullscreen(full);
+        self.fill_screen();
         // The sung line along the bottom comes from the video's captions.
         if full {
             self.load_lyrics();
@@ -9736,12 +9785,21 @@ impl App {
         let http = self.http.clone();
         self.api.run(move || {
             let result = if preview { update::check_as(&http, "0.0.0") } else { update::check(&http) };
+            let ready = match &result {
+                Ok(Some(release)) => update::is_here(release),
+                Ok(None) => {
+                    update::forget();
+                    false
+                }
+                Err(_) => false,
+            };
             on_ui(move |app| {
                 app.ui.set_update_busy(false);
                 match result {
                     Ok(Some(release)) => {
-                        let note = format!("Tonearm {} is ready to install.", release.version);
-                        app.ui.set_update_note(note.as_str().into());
+                        let how = if ready { "is ready to install" } else { "is available" };
+                        app.ui.set_update_note(format!("Tonearm {} {how}.", release.version).into());
+                        app.ui.set_update_ready(ready);
                         app.ui.set_update_available(true);
                         app.ui.set_update_version(release.version.trim_start_matches('v').into());
                         let size = release.size();
@@ -9762,9 +9820,10 @@ impl App {
                         // on the phone, once each time the app starts.
                         let new = app.release.borrow().as_ref().map(|r| r.version != release.version).unwrap_or(true);
                         *app.release.borrow_mut() = Some(release);
-                        if quiet && new {
-                            app.ui.set_update_error("".into());
-                            app.ui.set_update_dialog_open(true);
+                        if quiet && !ready && fetches_updates() {
+                            app.install_update(false);
+                        } else if quiet && new {
+                            app.show_update();
                         }
                     }
                     Ok(None) => {
@@ -9784,13 +9843,18 @@ impl App {
         });
     }
 
-    fn install_update(self: &Rc<Self>) {
+    /// Downloads the update found, or installs it once it is here. `asked`
+    /// is false for one that downloads by itself. Tonearm restarts on it only
+    /// for a click on one that was ready, or with the dialog still open:
+    /// otherwise it waits, so the music isn't cut off.
+    fn install_update(self: &Rc<Self>, asked: bool) {
         let Some(release) = self.release.borrow().clone() else {
             return;
         };
         if self.ui.get_update_busy() {
             return;
         }
+        let ready = self.ui.get_update_ready();
         self.ui.set_update_busy(true);
         self.ui.set_update_downloading(true);
         self.ui.set_update_error("".into());
@@ -9801,7 +9865,7 @@ impl App {
         self.api.run(move || {
             // Told on screen each whole percent, not every chunk.
             let mut shown = -1i64;
-            let result = update::install(&http, &release, |done, size| {
+            let result = update::fetch(&http, &release, |done, size| {
                 if size == 0 {
                     return;
                 }
@@ -9814,19 +9878,60 @@ impl App {
                     });
                 }
             });
-            on_ui(move |app| match result {
-                Ok(()) => {
+            on_ui(move |app| {
+                if result.is_ok() && asked && (ready || app.ui.get_update_dialog_open()) {
                     app.ui.set_update_note("Restarting".into());
                     app.audio.stop();
                     update::restart();
+                    return;
                 }
-                Err(message) => {
-                    app.ui.set_update_busy(false);
-                    app.ui.set_update_downloading(false);
-                    app.ui.set_update_error(plain(&message).into());
-                    app.ui.set_update_note(plain(&message).into());
+                app.ui.set_update_busy(false);
+                app.ui.set_update_downloading(false);
+                app.ui.set_update_ready(result.is_ok());
+                match result {
+                    Ok(()) => {
+                        let note = format!("Tonearm {} is ready to install.", release.version);
+                        app.ui.set_update_note(note.as_str().into());
+                        app.tell_of_update(note);
+                    }
+                    Err(message) if asked => {
+                        app.ui.set_update_error(plain(&message).into());
+                        app.ui.set_update_note(plain(&message).into());
+                    }
+                    Err(message) => {
+                        eprintln!("update: {message}");
+                        let note = format!("Tonearm {} is available.", release.version);
+                        app.ui.set_update_note(note.as_str().into());
+                        app.tell_of_update(note);
+                    }
                 }
             });
+        });
+    }
+
+    /// Says how a download in the background went, without a dialog over
+    /// what is being done. In the tray, the dialog waits for the window.
+    fn tell_of_update(self: &Rc<Self>, note: String) {
+        if self.ui.window().is_visible() {
+            self.toast_with(note, "What's new", |app| app.show_update());
+        } else {
+            self.show_update();
+        }
+    }
+
+    fn show_update(&self) {
+        self.ui.set_update_error("".into());
+        self.ui.set_update_dialog_open(true);
+    }
+
+    /// Looks for a new version now and then, for a Tonearm left open for
+    /// days, when it may download by itself.
+    fn schedule_update_checks(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        self.update_timer.start(TimerMode::Repeated, UPDATE_CHECK, move || {
+            if let Some(app) = weak.upgrade().filter(|_| fetches_updates()) {
+                app.check_update(true, false);
+            }
         });
     }
 
@@ -11517,6 +11622,7 @@ fn main() -> Result<(), slint::PlatformError> {
         syncing: Cell::new(false),
         sync_timer: Timer::default(),
         dj_timer: Timer::default(),
+        update_timer: Timer::default(),
         mixes_timer: Timer::default(),
         settings_timer: Timer::default(),
         check_timer: Timer::default(),
@@ -11532,6 +11638,7 @@ fn main() -> Result<(), slint::PlatformError> {
         handover: RefCell::new(None),
         fancy: RefCell::new(None),
         fancy_key: Cell::new(None),
+        before_full: Cell::new((false, 0)),
         wide: RefCell::new(None),
         video: RefCell::new(None),
         clips: Cell::new(0),
@@ -11758,6 +11865,7 @@ translate: Cell::new(load_translate()),
     on!(on_equaliser_let_go, |app| app.disk.run(tonearm_core::equaliser::save));
     on!(on_videos_choice_changed, |app, choice| app.set_videos_choice(choice));
     on!(on_video_full_asked, |app, full| app.set_video_full(full));
+    on!(on_song_full_asked, |app, full| app.set_song_full(full));
     on!(on_video_cursor_hidden, |app, hidden| app.hide_pointer(hidden));
     on!(on_switch_version, |app| app.switch_version());
     on!(on_performance_choice_changed, |app, choice| app.set_performance_choice(choice));
@@ -11957,11 +12065,12 @@ translate: Cell::new(load_translate()),
     on!(on_friends_lastfm, |app, id| app.friends_lastfm(id.to_string()));
     on!(on_lastfm_show_friends_changed, |app, on| app.lastfm_set_show_friends(on));
     on!(on_check_update, |app| app.check_update(false, false));
-    on!(on_show_update, |app| {
-        app.ui.set_update_error("".into());
-        app.ui.set_update_dialog_open(true);
+    on!(on_show_update, |app| app.show_update());
+    on!(on_install_update, |app| app.install_update(true));
+    on!(on_auto_updates_changed, |app, on| {
+        tonearm_core::settings::set_auto_updates(on);
+        app.ui.set_auto_updates(on);
     });
-    on!(on_install_update, |app| app.install_update());
     on!(on_toast_clicked, |app| app.toast_clicked());
     on!(on_queue_put_back, |app| app.put_queue_back());
     on!(on_cache_choice_changed, |app, choice| app.set_cache_choice(choice));
@@ -12178,7 +12287,9 @@ translate: Cell::new(load_translate()),
         let id = id.to_string();
         on_ui(move |app| app.refresh_marks(Some(&id)));
     });
+    app.ui.set_auto_updates(tonearm_core::settings::auto_updates());
     app.check_update(true, args.iter().any(|a| a == "--preview-update"));
+    app.schedule_update_checks();
     app.test_mix_editor();
     app.schedule_syncs();
     app.schedule_dj();

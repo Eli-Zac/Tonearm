@@ -466,14 +466,14 @@ private fun menuPicker(
             is MenuAction.Play -> host.play(playingFromItem(item)) { core.playCollection(item, false) }
             is MenuAction.Shuffle -> host.play(playingFromItem(item)) { core.playCollection(item, true) }
             is MenuAction.AddToPlaylist -> SaveTo.open = item
-            is MenuAction.Download -> host.run { core.download(listOf(item)) }
+            is MenuAction.Download -> host.run { NoRoom.start { core.download(listOf(item), it) } }
             is MenuAction.RemoveDownload -> host.run {
                 val told = core.removeDownload(item.videoId ?: return@run null)
                 host.offer(told, "Undo") { host.run { core.undoRemoveDownload() } }
                 null
             }
             // Its songs are fetched first, which takes a moment.
-            is MenuAction.DownloadAll -> host.run { core.downloadCollection(item) }
+            is MenuAction.DownloadAll -> host.run { NoRoom.start { core.downloadCollection(item, it) } }
             is MenuAction.RemoveDownloads -> host.run {
                 val told = core.removeDownloadList(action.id)
                 if (!action.undo) return@run told

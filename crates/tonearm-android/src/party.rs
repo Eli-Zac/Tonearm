@@ -279,7 +279,7 @@ pub(crate) fn tv_toggles() -> Option<tonearm_core::cast::TvToggles> {
 pub(crate) struct Remote {
     pub songs: Vec<Song>,
     pub clock: Clock,
-    /// "In Eli's Party", "Playing on Eli's laptop".
+    /// "In Eli's Party", or the device's name.
     pub line: String,
     /// Listening on this phone, which something has silenced.
     pub muted: bool,

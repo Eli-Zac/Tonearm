@@ -29,6 +29,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+pub use space::Start;
 pub use waiting::{begin, cancel, connection_changed, held, on_their_way, queue, queued, queued_title, set_wifi_only, wifi_only, Held, Why};
 
 /// What the download queue tells the app. Sent from worker threads.
@@ -551,6 +552,35 @@ pub fn usage() -> (u64, u64) {
         cached().iter().map(|f| f.1).sum(),
         sum(downloads_dir(), AUDIO) + sum(downloads_dir(), COVER) + sum(downloads_dir(), LYRICS),
     )
+}
+
+/// Downloads songs asked for by themselves, or asks first when they won't
+/// fit, unless told to `anyway`.
+pub fn start(songs: Vec<Item>, anyway: bool) -> Start {
+    match space::too_big(&songs).filter(|_| !anyway) {
+        Some(ask) => Start::NoRoom(ask),
+        None => Start::Coming(queue(songs, Why::Song)),
+    }
+}
+
+/// About how many bytes a second of a song takes: as the last ones
+/// downloaded did, or before there are any as YouTube's usual sound does.
+fn bytes_a_second() -> f64 {
+    const ENOUGH: usize = 5;
+    let mut songs: Vec<(u64, String, f64)> = state()
+        .downloads
+        .iter()
+        .map(|(id, saved)| (saved.at, id.clone(), saved.item.duration_secs() as f64))
+        .filter(|(.., seconds)| *seconds > 0.0)
+        .collect();
+    songs.sort_by_key(|(at, ..)| std::cmp::Reverse(*at));
+    let sizes = songs.iter().take(20).filter_map(|(_, id, seconds)| Some((std::fs::metadata(download_file(id)?).ok()?.len() as f64, seconds)));
+    let sizes: Vec<_> = sizes.collect();
+    if sizes.len() >= ENOUGH {
+        return sizes.iter().map(|s| s.0).sum::<f64>() / sizes.iter().map(|s| s.1).sum::<f64>();
+    }
+    let kbps = if crate::settings::download_quality() == crate::settings::QUALITY_LOW { 48.0 } else { 130.0 };
+    kbps * 1000.0 / 8.0
 }
 
 pub fn size_text(bytes: u64) -> String {
