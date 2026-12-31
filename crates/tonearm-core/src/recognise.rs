@@ -297,7 +297,7 @@ impl Generator {
 }
 
 /// The usual CRC-32 (IEEE), as zip has it.
-fn crc32(data: &[u8]) -> u32 {
+pub fn crc32(data: &[u8]) -> u32 {
     let mut crc = !0u32;
     for &b in data {
         crc ^= b as u32;

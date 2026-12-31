@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<!-- What a Play this key plays, chosen in the Stream Deck app. The plugin
+     (stream_deck_plugin.rs) sends the lists. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<style>
+  body { margin: 0; padding: 12px 16px; font: 13px "Segoe UI", sans-serif; color: #d8d8d8; }
+  label { display: block; margin-bottom: 6px; }
+  select { width: 100%; height: 32px; padding: 0 8px; font: inherit; color: #fff; background: #3d3d3d; border: 0; border-radius: 4px; }
+  select:focus { outline: 1px solid #fff; }
+  p { margin: 10px 0 0; color: #a5a5a5; line-height: 1.45; }
+</style>
+</head>
+<body>
+<label for="list">Plays</label>
+<select id="list" disabled></select>
+<p id="note">Press to play it, hold to shuffle it.</p>
+<script>
+  const list = document.getElementById("list");
+  const note = document.getElementById("note");
+  const hint = note.textContent;
+  let socket, uuid, action, chosen = {}, known = new Map();
+
+  function option(one) {
+    const made = new Option(one.title, one.id);
+    known.set(one.id, one);
+    return made;
+  }
+
+  function show(groups) {
+    known = new Map();
+    list.replaceChildren();
+    if (!chosen.id) list.append(new Option("Choose a playlist or mix", ""));
+    for (const group of groups) {
+      if (!group.lists.length) continue;
+      const made = document.createElement("optgroup");
+      made.label = group.name;
+      made.append(...group.lists.map(option));
+      list.append(made);
+    }
+    // One no longer among them, as a mix from another day.
+    if (chosen.id && !known.has(chosen.id)) list.prepend(option(chosen));
+    list.value = chosen.id || "";
+    list.disabled = !known.size;
+  }
+
+  function ask() {
+    socket.send(JSON.stringify({ event: "sendToPlugin", action, context: uuid, payload: { lists: true } }));
+  }
+
+  list.onchange = () => {
+    if (!known.has(list.value)) return;
+    chosen = known.get(list.value);
+    socket.send(JSON.stringify({ event: "setSettings", action, context: uuid, payload: chosen }));
+  };
+
+  // Called by the Stream Deck app.
+  window.connectElgatoStreamDeckSocket = (port, id, register, info, about) => {
+    const key = JSON.parse(about);
+    uuid = id;
+    action = key.action;
+    chosen = key.payload.settings || {};
+    show([]);
+    if (!chosen.id) list.options[0].text = "Loading…";
+    socket = new WebSocket("ws://127.0.0.1:" + port);
+    socket.onopen = () => {
+      socket.send(JSON.stringify({ event: register, uuid }));
+      ask();
+    };
+    socket.onmessage = (message) => {
+      const told = JSON.parse(message.data);
+      if (told.event !== "sendToPropertyInspector") return;
+      if (told.payload.closed) {
+        note.textContent = "Open Tonearm to choose what this plays, with Stream Deck turned on in its Settings, Connections.";
+        if (!chosen.id) list.options[0].text = "Tonearm isn't open";
+        setTimeout(ask, 2000);
+      } else {
+        note.textContent = hint;
+        show(told.payload.groups);
+      }
+    };
+  };
+</script>
+</body>
+</html>

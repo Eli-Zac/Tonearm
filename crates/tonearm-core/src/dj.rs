@@ -1615,7 +1615,7 @@ pub fn is_new_day() -> bool {
 }
 
 /// The mixes `mixes` gave last, without asking anyone.
-fn current() -> Vec<Mix> {
+pub fn current() -> Vec<Mix> {
     if let Some((_, mixes)) = MIXES.lock().unwrap_or_else(|e| e.into_inner()).clone() {
         if !mixes.is_empty() {
             return mixes;

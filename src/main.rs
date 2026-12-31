@@ -36,6 +36,7 @@ mod listening_page;
 mod lyric_rows;
 mod lyrics_clock;
 mod local_files;
+mod local_link;
 #[cfg(windows)]
 mod media_keys;
 mod menu;
@@ -54,6 +55,9 @@ mod mixes;
 #[cfg(windows)]
 mod shell;
 mod stealth;
+mod stream_deck;
+mod stream_deck_keys;
+mod stream_deck_plugin;
 mod steps;
 mod studio;
 #[cfg(any(windows, target_os = "macos"))]
@@ -1244,7 +1248,9 @@ struct App {
     /// Whether closing the window sends Tonearm to the tray.
     close_to_tray: Cell<bool>,
     /// Open while AI assistants may control Tonearm.
-    assistants: RefCell<Option<assistants::Link>>,
+    assistants: RefCell<Option<local_link::LocalLink>>,
+    /// Open while a Stream Deck may control Tonearm.
+    stream_deck: RefCell<Option<local_link::LocalLink>>,
     /// Whether the window is closed to the tray.
     hidden: Cell<bool>,
     /// Whether the taskbar buttons and tray are hooked up.
@@ -11382,6 +11388,11 @@ fn main() -> Result<(), slint::PlatformError> {
         assistants::serve_stdio();
         return Ok(());
     }
+    // Started by the Stream Deck app, as its plugin: no window either.
+    if let Some(launch) = stream_deck_plugin::Launch::asked() {
+        stream_deck_plugin::run(launch);
+        return Ok(());
+    }
     // First, so a crash while starting is written down.
     app_log::install();
     #[cfg(windows)]
@@ -11702,6 +11713,7 @@ translate: Cell::new(load_translate()),
         chapter_starts: RefCell::new(Vec::new()),
         close_to_tray: Cell::new(load_close_to_tray()),
         assistants: RefCell::default(),
+        stream_deck: RefCell::default(),
         hidden: Cell::new(false),
         #[cfg(windows)]
         attached: Cell::new(false),
@@ -11881,6 +11893,9 @@ translate: Cell::new(load_translate()),
     on!(on_close_choice_changed, |app, choice| app.set_close_to_tray(choice == 0));
     on!(on_assistants_changed, |app, on| app.set_assistants(on));
     on!(on_assistants_set_up, |app, which| app.assistants_set_up(which));
+    on!(on_stream_deck_changed, |app, on| app.set_stream_deck(on));
+    on!(on_stream_deck_add, |app| app.stream_deck_add());
+    on!(on_stream_deck_page_open, |app| app.stream_deck_look());
     on!(on_assistants_page_open, |app| app.assistants_list());
     on!(on_assistants_disconnect, |app, i| app.assistants_disconnect(i as usize));
     on!(on_save_open_playing, |app| {
@@ -12280,6 +12295,7 @@ translate: Cell::new(load_translate()),
     app.friends_begin();
     app.stealth_begin();
     app.assistants_begin();
+    app.stream_deck_begin();
     app.repair_downloads();
     app.begin_downloads();
     tonearm_core::lyrics_saved::begin(&app.client, music_video::metered);
@@ -12359,6 +12375,7 @@ translate: Cell::new(load_translate()),
     placement::save(app.ui.window());
     let _ = app.ui.hide();
     app.assistants.borrow_mut().take();
+    app.stream_deck.borrow_mut().take();
     app.finish_cast();
     // A status shown through the Tonearm account stays on Discord until
     // cleared (a Discord app here clears its own as Tonearm closes).

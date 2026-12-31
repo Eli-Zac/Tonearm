@@ -1150,7 +1150,7 @@ impl App {
     }
 
     /// Fetches an album or playlist, then plays or shuffles it.
-    fn collection(self: &Rc<Self>, item: Item, then: Then) {
+    pub(crate) fn collection(self: &Rc<Self>, item: Item, then: Then) {
         let from = PlayingFrom::item(&item);
         let client = self.client.clone();
         self.api.run(move || {

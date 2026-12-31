@@ -190,6 +190,8 @@ Section "Uninstall"
   ; The copy AI assistants run.
   Delete "$LOCALAPPDATA\tonearm\assistants\tonearm-mcp.*"
   RMDir "$LOCALAPPDATA\tonearm\assistants"
+  ; The Stream Deck keys.
+  RMDir /r "$APPDATA\Elgato\StreamDeck\Plugins\app.tonearm.deck.sdPlugin"
   Delete "$SMPROGRAMS\Tonearm.lnk"
   Delete "$DESKTOP\Tonearm.lnk"
   DeleteRegKey HKCU "${UNINSTALL_KEY}"

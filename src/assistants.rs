@@ -4,29 +4,27 @@
 //! The assistant starts `tonearm-mcp.exe --mcp`, a copy of Tonearm with no
 //! window, and speaks MCP to it over stdin and stdout (`serve_stdio`). That
 //! copy answers what it can itself and hands each tool call to the open
-//! Tonearm over a local connection (`Link`), which carries it out.
+//! Tonearm over a local connection (`LocalLink`), which carries it out.
 //!
 //! It is a copy because the assistant keeps it running: an exe in use can't
 //! be replaced, so running tonearm.exe itself would block every update.
 //!
-//! The connection only exists while the setting is on. It listens on this
-//! computer alone, and every call carries a random key kept with the other
-//! secrets, encrypted for this Windows account. No tool deletes songs or
-//! playlists, and a transition the user made is only replaced if asked for.
+//! The connection only exists while the setting is on. No tool deletes songs
+//! or playlists, and a transition the user made is only replaced if asked for.
 
 use crate::innertube::model::{Item, Kind};
 use crate::innertube::Client;
 use crate::transition::{self, Preset, Settings};
 use crate::assistant_devices as devices;
 use crate::assistant_playback as playback;
+use crate::local_link::{copy_app_to, LocalLink};
 use crate::{analysis, library, on_ui, store, App, PlayingFrom, ToastIcon};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 use tonearm_core::mix_editor;
@@ -305,14 +303,11 @@ fn call_app(name: &str, arguments: &Value) -> Result<Reply, String> {
         return Err("AI assistants are turned off in Tonearm. The user can turn them on in Settings, Connections, AI assistants.".into());
     }
     let closed = || "Tonearm isn't open. Ask the user to open it, then try again.".to_string();
-    let link: Value = store::load(LINK).and_then(|text| serde_json::from_str(&text).ok()).ok_or_else(closed)?;
-    let port = link["port"].as_u64().and_then(|p| u16::try_from(p).ok()).ok_or_else(closed)?;
-    let address = (Ipv4Addr::LOCALHOST, port).into();
-    let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(2)).map_err(|_| closed())?;
+    let (mut stream, key) = LocalLink::connect(LINK).ok_or_else(closed)?;
     // A long playlist takes a while to read.
     let _ = stream.set_read_timeout(Some(Duration::from_secs(120)));
     let lost = |_| "Tonearm didn't answer.".to_string();
-    writeln!(stream, "{}", json!({ "key": link["key"], "tool": name, "arguments": arguments })).map_err(lost)?;
+    writeln!(stream, "{}", json!({ "key": key, "tool": name, "arguments": arguments })).map_err(lost)?;
     let mut reply = String::new();
     BufReader::new(stream).read_line(&mut reply).map_err(lost)?;
     let mut reply: Value = serde_json::from_str(&reply).map_err(|_| closed())?;
@@ -324,40 +319,6 @@ fn call_app(name: &str, arguments: &Value) -> Result<Reply, String> {
 }
 
 // --------------------------------------------------------- the open Tonearm
-
-/// The open Tonearm's end of the connection. Dropping it closes it.
-pub struct Link {
-    port: u16,
-    stop: Arc<AtomicBool>,
-}
-
-impl Link {
-    fn open(client: Arc<Client>) -> Result<Link, String> {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|e| e.to_string())?;
-        let port = listener.local_addr().map_err(|e| e.to_string())?.port();
-        let key = random_key();
-        store::save(LINK, &json!({ "port": port, "key": key }).to_string())?;
-        let stop = Arc::new(AtomicBool::new(false));
-        let stopped = stop.clone();
-        let tools = shared_tools(&client);
-        std::thread::Builder::new()
-            .name("assistants".into())
-            .spawn(move || {
-                for stream in listener.incoming() {
-                    if stopped.load(Ordering::SeqCst) {
-                        return;
-                    }
-                    let Ok(stream) = stream else { continue };
-                    let (tools, key) = (tools.clone(), key.clone());
-                    let _ = std::thread::Builder::new()
-                        .name("assistant-call".into())
-                        .spawn(move || take_call(stream, &key, |tool, arguments| run_call(&tools, tool, arguments, false)));
-                }
-            })
-            .map_err(|e| e.to_string())?;
-        Ok(Link { port, stop })
-    }
-}
 
 /// The one set of tools for the local server and calls through the cloud,
 /// so both know what was listed to the assistant.
@@ -430,15 +391,6 @@ impl App {
     }
 }
 
-impl Drop for Link {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
-        store::clear(LINK);
-        // Wakes the listener, which then sees it is over.
-        let _ = TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, self.port).into(), Duration::from_millis(200));
-    }
-}
-
 /// Reads one call, carries it out if it has the key, and answers.
 fn take_call(stream: TcpStream, key: &str, run: impl Fn(&str, &Value) -> Result<Reply, String>) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
@@ -458,18 +410,6 @@ fn take_call(stream: TcpStream, key: &str, run: impl Fn(&str, &Value) -> Result<
         Err(text) => json!({ "error": text }),
     };
     let _ = writeln!(out, "{reply}");
-}
-
-/// 256 random bits, from the keys Rust has the system make for its hashers.
-fn random_key() -> String {
-    use std::hash::{BuildHasher, Hasher};
-    (0..4)
-        .map(|_| {
-            // A thread of its own each time, as one thread's keys only count up.
-            let part = std::thread::spawn(|| std::collections::hash_map::RandomState::new().build_hasher().finish());
-            format!("{:016x}", part.join().unwrap_or_default())
-        })
-        .collect()
 }
 
 /// Runs `f` on the UI thread and gives back what it returns.
@@ -1346,29 +1286,16 @@ fn copy_path() -> Option<PathBuf> {
     Some(store::data_dir()?.join("assistants").join("tonearm-mcp.exe"))
 }
 
-/// Makes the copy, or brings it up to date with this Tonearm. One still
-/// running is moved aside, and deleted the next time round.
+/// Makes the copy, or brings it up to date with this Tonearm.
 fn refresh_copy() -> Result<PathBuf, String> {
     let path = copy_path().ok_or("No data folder")?;
     let mine = std::env::current_exe().map_err(|e| e.to_string())?;
-    let aside = path.with_extension("old");
-    let _ = std::fs::remove_file(&aside);
     let stamp = |p: &Path| std::fs::metadata(p).ok().and_then(|m| Some((m.len(), m.modified().ok()?)));
     // Copying keeps a file's date.
-    if stamp(&path).is_some() && stamp(&path) == stamp(&mine) {
-        return Ok(path);
+    if stamp(&path).is_none() || stamp(&path) != stamp(&mine) {
+        // When it can't be replaced, the old one serves on.
+        copy_app_to(&path).or_else(|e| if path.exists() { Ok(()) } else { Err(e) })?;
     }
-    std::fs::create_dir_all(path.parent().ok_or("No data folder")?).map_err(|e| e.to_string())?;
-    let new = path.with_extension("new");
-    std::fs::copy(&mine, &new).map_err(|e| e.to_string())?;
-    if path.exists() && std::fs::remove_file(&path).is_err() {
-        // Two copies running, one already aside: the old one serves on.
-        if std::fs::rename(&path, &aside).is_err() {
-            let _ = std::fs::remove_file(&new);
-            return Ok(path);
-        }
-    }
-    std::fs::rename(&new, &path).map_err(|e| e.to_string())?;
     Ok(path)
 }
 
@@ -1421,7 +1348,9 @@ impl App {
     }
 
     fn assistants_open(self: &Rc<Self>) {
-        match Link::open(self.client.clone()) {
+        let tools = shared_tools(&self.client);
+        let link = LocalLink::open(LINK, move |stream, key, _| take_call(stream, key, |tool, arguments| run_call(&tools, tool, arguments, false)));
+        match link {
             Ok(link) => *self.assistants.borrow_mut() = Some(link),
             Err(message) => self.toast_problem(format!("AI assistants can't connect: {message}")),
         }
@@ -1534,6 +1463,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::{Ipv4Addr, TcpListener};
 
     fn told(line: &str) -> Option<Value> {
         answer(line, |name, arguments| match name {
@@ -1593,8 +1523,6 @@ mod tests {
         };
         assert_eq!(try_with("right").trim(), r#"{"ok":"seek"}"#);
         assert_eq!(try_with("wrong"), "");
-        assert_ne!(random_key(), random_key());
-        assert_eq!(random_key().len(), 64);
     }
 
     #[test]
