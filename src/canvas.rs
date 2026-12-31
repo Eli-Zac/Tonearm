@@ -14,7 +14,7 @@
 use crate::images::Pixels;
 use serde_json::Value;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -311,6 +311,8 @@ pub struct Clip {
     stop: Arc<AtomicBool>,
     /// While set, the thread holds its frame and decodes nothing.
     pub paused: Arc<AtomicBool>,
+    /// How far into the clip the frame on show is, in milliseconds.
+    place: Arc<AtomicU64>,
 }
 
 impl Drop for Clip {
@@ -327,7 +329,12 @@ impl Clip {
         let paused = Arc::new(AtomicBool::new(false));
         let (s, p) = (stop.clone(), paused.clone());
         std::thread::Builder::new().name(name.into()).spawn(move || run(&s, &p)).ok();
-        Clip { stop, paused }
+        Clip { stop, paused, place: Arc::default() }
+    }
+
+    /// Where it is, for `play_at` to carry on from.
+    pub fn place(&self) -> Duration {
+        Duration::from_millis(self.place.load(Ordering::Relaxed))
     }
 
     /// Starts looping the clip at `path`, handing each frame to `show`
@@ -336,27 +343,29 @@ impl Clip {
     /// cleanly never jumps behind the expanded view. It decodes at `width`,
     /// or the clip's own width when that is smaller (Canvas at `WIDTH`;
     /// Apple's moving covers larger), cut to its middle square as a cover
-    /// is, or `whole` for a banner. `failed` runs once if the clip cannot be
-    /// decoded at all.
+    /// is, or `whole` for a banner. It starts `from` into the clip. `failed`
+    /// runs once if the clip cannot be decoded at all.
     pub fn play_at(
         path: PathBuf,
         width: u32,
         whole: bool,
+        from: Duration,
         show: impl Fn(Pixels, Pixels) + Send + 'static,
         failed: impl FnOnce(String) + Send + 'static,
     ) -> Clip {
         let stop = Arc::new(AtomicBool::new(false));
         let paused = Arc::new(AtomicBool::new(false));
-        let (s, p) = (stop.clone(), paused.clone());
+        let place = Arc::new(AtomicU64::new(from.as_millis() as u64));
+        let (s, p, at) = (stop.clone(), paused.clone(), place.clone());
         std::thread::Builder::new()
             .name("canvas".into())
             .spawn(move || {
-                if let Err(message) = video::run(&path, width, whole, &s, &p, &show) {
+                if let Err(message) = video::run(&path, width, whole, &s, &p, &at, &show) {
                     failed(message);
                 }
             })
             .ok();
-        Clip { stop, paused }
+        Clip { stop, paused, place }
     }
 }
 
@@ -364,7 +373,7 @@ impl Clip {
 mod video {
     use super::Pixels;
     use std::path::Path;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::time::{Duration, Instant};
     use windows::core::{Interface, HSTRING, PROPVARIANT};
     use windows::Win32::Media::MediaFoundation::*;
@@ -383,12 +392,13 @@ mod video {
         whole: bool,
         stop: &AtomicBool,
         paused: &AtomicBool,
+        place: &AtomicU64,
         show: &dyn Fn(Pixels, Pixels),
     ) -> Result<(), String> {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             let started = MFStartup(MF_VERSION, MFSTARTUP_FULL).map_err(|e| e.to_string());
-            let result = started.and_then(|_| decode(path, width, whole, stop, paused, show));
+            let result = started.and_then(|_| decode(path, width, whole, stop, paused, place, show));
             let _ = MFShutdown();
             CoUninitialize();
             result
@@ -432,8 +442,11 @@ mod video {
         whole: bool,
         stop: &AtomicBool,
         paused: &AtomicBool,
+        place: &AtomicU64,
         show: &dyn Fn(Pixels, Pixels),
     ) -> Result<(), String> {
+        let asked = Instant::now();
+        let from = Duration::from_millis(place.load(Ordering::Relaxed));
         let err = |e: windows::core::Error| e.to_string();
         let mut attributes: Option<IMFAttributes> = None;
         MFCreateAttributes(&mut attributes, 1).map_err(err)?;
@@ -496,10 +509,12 @@ mod video {
             .map(|s| s as i32)
             .unwrap_or(width as i32 * 4);
 
-        let mut loop_start = Instant::now();
+        // Carrying on from another place, the time spent opening it counts too.
+        let mut catching_up = !from.is_zero();
+        let mut loop_start = if catching_up { asked.checked_sub(from).unwrap_or(asked) } else { Instant::now() };
         let mut shown_any = false;
         // How far into the clip the last frame was, to resume from there.
-        let mut last = Duration::ZERO;
+        let mut last = from;
         let mut was_paused = false;
         // The first frame's time in this pass. Apple's clips count from ten
         // seconds in, not from zero.
@@ -528,24 +543,38 @@ mod video {
                 .ReadSample(stream, 0, None, Some(&mut flags), Some(&mut time), Some(&mut sample))
                 .map_err(err)?;
             if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
-                if !shown_any {
+                if !shown_any && !catching_up {
                     return Err("The clip has no frames".into());
                 }
+                catching_up = false;
                 reader
                     .SetCurrentPosition(&windows::core::GUID::zeroed(), &PROPVARIANT::from(0i64))
                     .map_err(err)?;
                 loop_start = Instant::now();
                 base = None;
-                pass += 1;
+                // One that ended before a frame showed has no blurs to play back.
+                pass += usize::from(shown_any);
                 step = 0;
                 continue;
             }
             let Some(sample) = sample else { continue };
             // Times are in 100 ns units from the start of the clip.
+            let opened = base.is_none();
             let first = *base.get_or_insert(time);
             last = Duration::from_nanos((time - first).max(0) as u64 * 100);
-            let due = loop_start + last;
             let now = Instant::now();
+            let due = loop_start + last;
+            if catching_up && due + Duration::from_millis(20) < now {
+                // To the place, then through the few frames since.
+                if opened {
+                    let to = first + from.as_nanos() as i64 / 100;
+                    reader
+                        .SetCurrentPosition(&windows::core::GUID::zeroed(), &PROPVARIANT::from(to))
+                        .map_err(err)?;
+                }
+                continue;
+            }
+            catching_up = false;
             if due > now {
                 std::thread::sleep(due - now);
             }
@@ -564,6 +593,7 @@ mod video {
                 blurs[if pass % 2 == 1 { last - at } else { at }].clone()
             };
             step += 1;
+            place.store(last.as_millis() as u64, Ordering::Relaxed);
             show(pixels, blur);
             shown_any = true;
         }
@@ -632,9 +662,9 @@ mod video {
 mod video {
     use super::Pixels;
     use std::path::Path;
-    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::{AtomicBool, AtomicU64};
 
-    pub fn run(_: &Path, _: u32, _: bool, _: &AtomicBool, _: &AtomicBool, _: &dyn Fn(Pixels, Pixels)) -> Result<(), String> {
+    pub fn run(_: &Path, _: u32, _: bool, _: &AtomicBool, _: &AtomicBool, _: &AtomicU64, _: &dyn Fn(Pixels, Pixels)) -> Result<(), String> {
         Err("Canvas plays on Windows only".into())
     }
 }

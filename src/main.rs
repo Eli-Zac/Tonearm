@@ -14,6 +14,7 @@ mod canvas;
 mod fancy;
 mod flow;
 mod casting;
+mod clips;
 mod collab;
 mod detail;
 mod downloading;
@@ -948,6 +949,9 @@ struct Motion {
     /// Unique to this clip, so frames from one stopped since are dropped.
     id: u64,
     clip: canvas::Clip,
+    /// What it plays, empty for a music video, and how wide it is decoded.
+    path: std::path::PathBuf,
+    width: u32,
     /// Shows in the Now playing panel.
     panel: bool,
     /// Shows in expanded Now playing.
@@ -959,6 +963,8 @@ struct Motion {
 struct Outgoing {
     cover: Option<Cover>,
     canvas: Option<Motion>,
+    /// The song coming in has the same clip, which plays on for both.
+    shared: bool,
     /// The song going out, for the pulse on its row's transition line.
     video_id: String,
     started: Instant,
@@ -1130,6 +1136,7 @@ struct App {
     /// The cover choices in Settings: the panel's and the expanded view's.
     cover_choices: Cell<(i32, i32)>,
     outgoing: RefCell<Option<Outgoing>>,
+    known_clips: RefCell<Vec<clips::Known>>,
     clock: Cell<(u64, Instant)>,
     /// Where a seek sent the song, shown until the audio's report catches
     /// up, so the timeline doesn't jump back.
@@ -3372,6 +3379,7 @@ impl App {
                     width,
                     // A cover is square already; a banner is wide.
                     true,
+                    Duration::ZERO,
                     move |pixels, _blur| {
                         on_ui(move |app| {
                             if app.page.borrow().generation == generation && app.page_motion.borrow().is_some() {
@@ -6064,8 +6072,8 @@ impl App {
         self.warm_next_cover();
         self.load_cover(&item.title, &artist, generation);
         ui.set_video_held(ui.get_track_video() || (ui.get_video_held() && ui.get_video_coming()));
-        self.stop_canvas();
-        self.load_canvas(&item.title, &artist, generation);
+        self.stop_clips(self.clip_plan(&item).as_ref());
+        self.load_canvas(generation);
         self.load_artist_about(&item, generation);
         self.load_credits(&item, generation);
         self.show_tempo_key();
@@ -7282,21 +7290,29 @@ impl App {
         ui.set_fade_motion(if ui.get_video_full() { ui.get_wide_motion() } else { ui.get_track_motion() });
         let motion_on = ui.get_track_motion_on();
         let cover = self.cover.borrow_mut().take();
-        let canvas = self.canvas.borrow_mut().take();
-        // The expanded view's own clip ends with its song.
-        self.wide.borrow_mut().take();
-        ui.set_wide_motion_on(false);
+        let next = self.player.borrow().queue.items().iter().find(|i| i.video_id.as_deref() == Some(songs[1].as_str())).cloned();
+        let [canvas_stays, wide_stays] = self.clips_kept(next.and_then(|next| self.clip_plan(&next)).as_ref());
+        let canvas = if canvas_stays { None } else { self.canvas.borrow_mut().take() };
+        // The expanded view's own clip ends with its song, unless the next
+        // has it too.
+        if !wide_stays {
+            self.wide.borrow_mut().take();
+            ui.set_wide_motion_on(canvas_stays && ui.get_wide_motion_on());
+        }
         let found = tonearm_core::library::summaries(&songs);
         let [video_id, next_id] = songs;
         let songs = (found.get(&video_id).copied(), found.get(&next_id).copied());
         change();
         // The new song's moving cover starts blank, so the old one's last
         // frame never shows on the cover coming in while it fades.
-        ui.set_track_motion(Image::default());
+        if !canvas_stays {
+            ui.set_track_motion(Image::default());
+        }
         // After the move, which ends any crossfade still going.
         *self.outgoing.borrow_mut() = Some(Outgoing {
             cover,
             canvas,
+            shared: canvas_stays || wide_stays,
             video_id,
             started: Instant::now(),
             until: Instant::now() + Duration::from_secs_f32(seconds),
@@ -7427,6 +7443,9 @@ impl App {
     /// count, artist and credits are there as it starts.
     fn warm_panel(&self, song: Item) {
         self.services.send(services::Event::Next(service_track(&song, 0.0, 0.0)));
+        if self.clip_plan(&song).is_none() && !(innertube::wide_art(&song) && tonearm_core::settings::videos() != tonearm_core::settings::VIDEOS_OFF) {
+            self.find_clips(&song, |_, _| {});
+        }
         // Not a video's lyrics: lining those up fetches the video and its
         // song whole.
         if !innertube::wide_art(&song) {
@@ -7476,7 +7495,7 @@ impl App {
     /// track's Spotify Canvas, or the album's moving cover from Apple Music,
     /// or the still cover. Each view falls back to the still cover when its
     /// clip cannot be had. A clip both views show plays once for both.
-    fn load_canvas(self: &Rc<Self>, title: &str, artist: &str, generation: u64) {
+    fn load_canvas(self: &Rc<Self>, generation: u64) {
         self.find_other_version(generation);
         self.ui.set_video_coming(false);
         // A music video, as Settings > Music videos allow on this
@@ -7517,73 +7536,37 @@ impl App {
                 return;
             }
         }
-        let (panel, wide) = self.cover_choices.get();
-        let keys = canvas_keys(&self.settings.borrow());
-        // Set by show_track just before.
-        let album = self.ui.get_track_album().to_string();
-        let want_canvas = panel == PANEL_CANVAS && !keys.cookie.is_empty() && !title.is_empty();
-        let want_apple =
-            (panel == PANEL_ANIMATED || wide == WIDE_ANIMATED) && !(album.is_empty() && title.is_empty());
-        if !want_canvas && !want_apple {
+        let Some(item) = self.player.borrow().queue.current().cloned() else { return };
+        if let Some(plan) = self.clip_plan(&item) {
+            self.show_plan(plan);
             return;
         }
-        let (http, title, artist) = (self.http.clone(), title.to_string(), artist.to_string());
-        self.for_song(move || {
-            let apple = if want_apple {
-                animated_art::fetch(&http, &album, &title, &artist).unwrap_or_else(|message| {
-                    eprintln!("animated cover: {message}");
-                    None
-                })
-            } else {
-                None
-            };
-            let spotify = if want_canvas {
-                canvas::fetch(&http, &keys, &title, &artist).unwrap_or_else(|message| {
-                    eprintln!("canvas: {message}");
-                    None
-                })
-            } else {
-                None
-            };
-            on_ui(move |app| {
-                if app.player.borrow().generation != generation {
-                    return;
-                }
-                // The choices as they are now, which may have changed meanwhile.
-                let (panel, wide) = app.cover_choices.get();
-                let apple_in_panel = panel == PANEL_ANIMATED && apple.is_some();
-                let apple_in_wide = wide == WIDE_ANIMATED && apple.is_some();
-                if let Some(path) = apple.filter(|_| apple_in_panel || apple_in_wide) {
-                    let width = app.cover_width(animated_art::WIDTH, animated_art::MAX_SIDE);
-                    let motion = app.start_clip(path, width, apple_in_panel, apple_in_wide);
-                    if apple_in_panel {
-                        *app.canvas.borrow_mut() = Some(motion);
-                    } else {
-                        *app.wide.borrow_mut() = Some(motion);
-                    }
-                }
-                if let Some(path) = spotify.filter(|_| panel == PANEL_CANVAS) {
-                    let width = app.cover_width(canvas::WIDTH, 720);
-                    let motion = app.start_clip(path, width, true, false);
-                    *app.canvas.borrow_mut() = Some(motion);
-                }
-            });
+        self.find_clips(&item, move |app, clips| {
+            if app.player.borrow().generation == generation {
+                app.show_clips(clips);
+            }
         });
     }
 
-    /// Plays the clip at `path`, `width` pixels wide, in the views asked for.
-    fn start_clip(self: &Rc<Self>, path: std::path::PathBuf, width: u32, panel: bool, wide: bool) -> Motion {
+    /// Plays the clip at `path`, `width` pixels wide, in the views asked for,
+    /// starting `from` into it.
+    fn start_clip(self: &Rc<Self>, path: std::path::PathBuf, width: u32, panel: bool, wide: bool, from: Duration) -> Motion {
         let id = self.clips.get() + 1;
         self.clips.set(id);
         let clip = canvas::Clip::play_at(
-            path,
+            path.clone(),
             width,
             false,
+            from,
             move |pixels, _blur| {
                 on_ui(move |app| {
                     let live = |slot: &RefCell<Option<Motion>>| slot.borrow().as_ref().is_some_and(|m| m.id == id);
                     if live(&app.canvas) || live(&app.wide) {
                         let image = Image::from_rgba8(pixels);
+                        let shared = app.outgoing.borrow().as_ref().is_some_and(|o| o.shared);
+                        if shared && if app.ui.get_video_full() { wide } else { panel } {
+                            app.ui.set_fade_motion(image.clone());
+                        }
                         if panel {
                             app.ui.set_track_motion(image.clone());
                             app.ui.set_track_motion_on(true);
@@ -7623,7 +7606,7 @@ impl App {
                 });
             },
         );
-        Motion { id, clip, panel, wide }
+        Motion { id, clip, path, width, panel, wide }
     }
 
     /// Changes what a view shows for the cover, and starts the playing
@@ -7645,12 +7628,8 @@ impl App {
     /// again, as Settings now say.
     fn restart_canvas(self: &Rc<Self>) {
         self.stop_canvas();
-        let (title, artist, generation) = {
-            let player = self.player.borrow();
-            let Some(item) = player.queue.current() else { return };
-            (item.title.clone(), credits(item).0, player.generation)
-        };
-        self.load_canvas(&title, &artist, generation);
+        let generation = self.player.borrow().generation;
+        self.load_canvas(generation);
     }
 
     /// Settings > Music videos: off, Wi-Fi only or always.
@@ -7784,7 +7763,7 @@ impl App {
             },
         );
         self.wide.borrow_mut().take();
-        let before = self.canvas.borrow_mut().replace(Motion { id, clip, panel: true, wide: true });
+        let before = self.canvas.borrow_mut().replace(Motion { id, clip, path: Default::default(), width: 0, panel: true, wide: true });
         *self.handover.borrow_mut() = before;
     }
 
@@ -7954,13 +7933,25 @@ impl App {
 
     /// Stops the Canvas and fades back to the still cover underneath.
     fn stop_canvas(&self) {
+        self.stop_clips(None);
+    }
+
+    /// Stops what plays in the cover's place, but for the clips the song
+    /// coming in has too, as `next` says.
+    fn stop_clips(&self, next: Option<&clips::Plan>) {
+        let [canvas_stays, wide_stays] = self.clips_kept(next);
         // Dropping the clips stops their threads.
         self.video.borrow_mut().take();
-        self.canvas.borrow_mut().take();
         self.handover.borrow_mut().take();
-        self.wide.borrow_mut().take();
-        self.ui.set_track_motion_on(false);
-        self.ui.set_wide_motion_on(false);
+        if !canvas_stays {
+            self.canvas.borrow_mut().take();
+            self.ui.set_track_motion_on(false);
+        }
+        if !wide_stays {
+            self.wide.borrow_mut().take();
+            let both = self.canvas.borrow().as_ref().is_some_and(|m| m.wide);
+            self.ui.set_wide_motion_on(both && self.ui.get_wide_motion_on());
+        }
         self.ui.set_track_video(false);
         self.ui.set_video_square(false);
         // With no cover yet, the last song's colours stay: cleared, the
@@ -10630,6 +10621,7 @@ fn probe(args: &[String]) {
                     source,
                     640,
                     false,
+                    Duration::ZERO,
                     move |pixels, _| {
                         let _ = tx.send(Ok((pixels.width(), pixels.height())));
                     },
@@ -11159,6 +11151,7 @@ fn probe(args: &[String]) {
                 std::path::PathBuf::from(arg(1)),
                 animated_art::WIDTH,
                 false,
+                Duration::from_secs(std::env::var("CLIP_FROM").ok().and_then(|v| v.parse().ok()).unwrap_or(0)),
                 move |p, _blur| {
                     let mut seen = seen.lock().unwrap();
                     if seen.is_empty() && !arg_owned.is_empty() {
@@ -11664,6 +11657,7 @@ fn main() -> Result<(), slint::PlatformError> {
         page_motion: RefCell::new(None),
         cover_choices: Cell::new(load_cover_choices()),
         outgoing: RefCell::new(None),
+        known_clips: RefCell::default(),
         clock: Cell::new((0, Instant::now())),
         seek_hold: audio::SeekHold::default(),
         play_status: RefCell::default(),
