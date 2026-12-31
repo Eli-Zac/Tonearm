@@ -186,12 +186,18 @@ export component StatusText inherits Text {
     font-weight: 500;
     overflow: elide;
     vertical-alignment: center;
+    // Where the light starts, peaks and ends, kept to these words. Each stop
+    // has the light's own colour there, so words it hasn't reached stay dim.
+    property <length> wide: max(1px, self.width);
+    property <length> from: clamp(root.light - root.reach, 0px, root.wide);
+    property <length> peak: clamp(root.light, 0px, root.wide);
+    property <length> to: clamp(root.light + root.reach, 0px, root.wide);
     color: root.glow == 0 ? Theme.dim : @linear-gradient(90deg,
-        Theme.dim 0%,
-        Theme.dim clamp((root.light - root.reach) / max(1px, self.width), 0, 1) * 100%,
-        Theme.dim.mix(#ffffff, 1 - root.glow) clamp(root.light / max(1px, self.width), 0, 1) * 100%,
-        Theme.dim clamp((root.light + root.reach) / max(1px, self.width), 0, 1) * 100%,
-        Theme.dim 100%);
+        StatusLight.at(-root.light, root.reach, root.glow) 0%,
+        StatusLight.at(root.from - root.light, root.reach, root.glow) root.from / root.wide * 100%,
+        StatusLight.at(root.peak - root.light, root.reach, root.glow) root.peak / root.wide * 100%,
+        StatusLight.at(root.to - root.light, root.reach, root.glow) root.to / root.wide * 100%,
+        StatusLight.at(root.wide - root.light, root.reach, root.glow) 100%);
 }
 
 // The tempo and key heard as a mix moves them: the tempo in tenths and its

@@ -188,12 +188,19 @@ export struct SongColumns {
     actions: bool,
 }
 
-// How wide a song list's columns are, for its titles and its rows. The first
-// two are shares of its width.
+// How wide a song list's columns are, for its titles and its rows.
 export global ListColumns {
-    // The artist's, in the Compact view.
-    out property <float> artist: 0.2;
+    // A share of the list's width.
     out property <float> album: 0.24;
+    // What a list `width` wide has over a narrow one, to share out when it
+    // has no album column: else it would all be a gap after the title.
+    pure function spare(width: length, columns: SongColumns) -> length {
+        return columns.album ? 0px : max(0px, width - 700px);
+    }
+    // The artist's, in the Compact view.
+    public pure function artist(width: length, columns: SongColumns) -> length {
+        return 0.2 * width + 0.18 * self.spare(width, columns);
+    }
     out property <length> gap: 12px;
     out property <length> tempo: 52px;
     out property <length> key: 44px;
@@ -204,8 +211,11 @@ export global ListColumns {
     }
     out property <length> votes: 82px;
     out property <length> added-by: 96px;
-    // Plays, on an album and an artist's Popular songs.
+    // Plays, on an album and an artist's Popular songs: at least `plays`.
     out property <length> plays: 96px;
+    public pure function plays-wide(width: length, columns: SongColumns, dense: bool) -> length {
+        return self.plays + (dense ? 0.2 : 0.4) * self.spare(width, columns);
+    }
     // `RowActions`' two buttons, after the length.
     out property <length> actions: 68px;
 }

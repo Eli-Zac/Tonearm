@@ -88,7 +88,7 @@ export component TrackColumns inherits Rectangle {
     property <length> num-w: root.wide-number ? 46px : 28px;
     // The same the rows under it have.
     in property <SongColumns> columns;
-    property <length> plays-w: root.columns.plays ? ListColumns.plays + 12px : 0px;
+    property <length> plays-w: root.columns.plays ? ListColumns.plays-wide(root.width, root.columns, root.dense) + 12px : 0px;
     // The Compact view: the artist in a column of its own, as SongRow has.
     in property <bool> dense;
     property <length> added-w: root.columns.added-by ? ListColumns.added-by + 12px : 0px;
@@ -109,7 +109,7 @@ export component TrackColumns inherits Rectangle {
     in property <int> sort-column;
     in property <bool> sort-descending;
     callback sort(int);
-    property <length> artist-x: root.artist-end - ListColumns.artist * root.width;
+    property <length> artist-x: root.artist-end - ListColumns.artist(root.width, root.columns);
     property <length> bpm-x: root.key-x - 12px - ListColumns.tempo;
     property <length> votes-x: root.key-x + ListColumns.key + 12px;
     // padding, length and the gap between them.

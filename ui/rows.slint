@@ -770,7 +770,7 @@ export component SongRow inherits SongSource {
             }
         }
         if root.dense: VerticalLayout {
-            width: ListColumns.artist * root.width;
+            width: ListColumns.artist(root.width, root.columns);
             alignment: center;
             RunLine {
                 bones: root.item.bones;
@@ -901,7 +901,7 @@ export component SongRow inherits SongSource {
         }
         if root.columns.plays: Words {
             bones: root.item.bones;
-            width: ListColumns.plays;
+            width: ListColumns.plays-wide(root.width, root.columns, root.dense);
             text: item.plays;
             tone: Theme.dim;
             font-size: 14px;
