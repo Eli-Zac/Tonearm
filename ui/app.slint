@@ -28,7 +28,7 @@ import {
     AccountDevice, ArtistAbout, ArtistAside, CannotLoad, CastDevice, ChapterRow, CollabMember,
     ConnectDevice, ConnectedAssistant, CreditData, DeviceIcons, EqualiserView, FixMix, FriendPopup,
     FriendRow, FriendUser, ItemData, LabSong, LastfmView, ListeningView, LocalMiss, LyricRow, MenuEntry,
-    MenuList, MiniLyric, MixArtistRow, MixChipLine, MixMark, MixPick, MixSong, NoteLine, PageHeader,
+    CoverSlot, MenuList, MiniLyric, MixArtistRow, MixChipLine, MixMark, MixPick, MixSong, NoteLine, PageHeader,
     PartyAdder, PartyMember, PinRow, ReportReason, RowData, RowTally, Run, SaveChoice, SaveRow,
     SharedMix, SongPerson, SoundOutput, SuggestData, SyllableData, SyncRowData, WaitingView,
 } from "data.slint";
@@ -78,7 +78,7 @@ import { MixChoice, MixLine, MixNudge, MixPath, MixSongLine, MixToggle, MixVocal
 import { ChoiceRow, Overlay, Pop } from "overlays.slint";
 import { SearchBox, SearchList, TopResult } from "search.slint";
 import {
-    AccountRow, CastLine, ChoiceSetting, CollabSwitchRow, DiscordPreview, EqualiserBands,
+    AccountRow, CastLine, ChoiceSetting, CollabSwitchRow, CoverOrder, DiscordPreview, EqualiserBands,
     FriendUserLine, PageTitle, PartyChoiceRow, PartyViewLabel, SettingCard, SettingRow,
     SettingsDivider, SettingsHeading, SettingsPageRow, SetupChoice, SetupWave, SubpageRow,
     SwitchedSlider, WaitingSection,
@@ -94,7 +94,7 @@ export {
     PageHeader, CastDevice, ConnectDevice, ConnectedAssistant, AccountDevice, PartyMember, PartyAdder,
     FriendRow, LastfmRow, LocalMiss, LastfmView, LabStage, LabSong, StatText, StatBar, EqualiserBand,
     EqualiserView, SoundOutput, WaitingPlay, WaitingView, ListeningView, SaveRow, FriendUser,
-    FriendPopup, SyncRowData, MenuEntry, MenuList, SuggestData, SyllableData, LyricRow, MiniLyric,
+    FriendPopup, SyncRowData, MenuEntry, MenuList, SuggestData, SyllableData, LyricRow, MiniLyric, CoverSlot,
 } from "data.slint";
 export { Fade, Arriving, Theme, CoverRows, Scroll, Pointer } from "look.slint";
 export { BarsData, Now } from "loading.slint";
@@ -1131,6 +1131,7 @@ export component AppWindow inherits Window {
     public function ro-cancel() {
         ro-drag.cancel();
         member-drag.cancel();
+        cover-drag.cancel();
     }
 
     // lyrics: state 0 none, 1 loading, 2 ready, 3 not found, 4 offline, 5 failed
@@ -1493,12 +1494,10 @@ export component AppWindow inherits Window {
     in-out property <int> cast-titles: 1;
     in-out property <int> cast-queue: 1;
     callback cast-part-changed(int, int);
-    // What each view shows for the cover. Panel: Spotify Canvas, Animated
-    // cover or Static cover. Expanded: Animated cover or Static cover.
-    in-out property <int> panel-cover: 1;
-    in-out property <int> wide-cover: 0;
-    callback panel-cover-changed(int);
-    callback wide-cover-changed(int);
+    // What shows for the cover, as `CoverOrder` lists it, and a row of it
+    // dragged from one place to another.
+    in property <[CoverSlot]> cover-slots;
+    callback cover-moved(int, int);
     // Index into the languages lyrics are translated into; 0 is off.
     in-out property <int> translate-choice: 0;
     callback translate-choice-changed(int);
@@ -3971,6 +3970,14 @@ export component AppWindow inherits Window {
                 max-width: 100000px;
                 horizontal-stretch: 1;
                 content-height: appearance-page.preferred-height;
+                content-y <=> cover-drag.scroll;
+                init => {
+                    cover-drag.scroll = 0px;
+                    cover-drag.view = self.height;
+                    cover-drag.content = self.content-height;
+                }
+                changed height => { cover-drag.view = self.height; }
+                changed content-height => { cover-drag.content = self.content-height; }
                 appearance-page := VerticalLayout {
                     padding: Edge.page;
                     padding-top: Edge.page-top;
@@ -3991,20 +3998,17 @@ export component AppWindow inherits Window {
                         border-radius: Theme.radius;
                         background: #ffffff0a;
                         VerticalLayout {
-                            ChoiceSetting {
-                                title: "Now playing cover";
-                                about: "What the Now playing panel shows for the cover. Spotify Canvas needs Spotify linked in Connections. Without a clip, the still cover shows.";
-                                options: ["Spotify Canvas", "Animated cover", "Static cover"];
-                                selected <=> root.panel-cover;
-                                changed(i) => { root.panel-cover-changed(i); }
-                            }
-                            SettingsDivider { }
-                            ChoiceSetting {
-                                title: "Full screen cover";
-                                about: "What expanded Now playing shows for the cover. Animated cover is the album's moving cover from Apple Music, when it has one.";
-                                options: ["Animated cover", "Static cover"];
-                                selected <=> root.wide-cover;
-                                changed(i) => { root.wide-cover-changed(i); }
+                            CoverOrder {
+                                slots: root.cover-slots;
+                                linked: root.canvas-linked;
+                                held: cover-drag.from;
+                                gap: cover-drag.gap;
+                                begin => { cover-drag.begin(); }
+                                drag(i, y, offset, pressed-at) => {
+                                    cover-drag.grab(i, y - appearance-flick.absolute-position.y - appearance-flick.content-y, offset, pressed-at);
+                                }
+                                drop => { cover-drag.drop(); }
+                                loose => { cover-drag.let-go(); }
                             }
                             SettingsDivider { }
                             HorizontalLayout {
@@ -12114,6 +12118,13 @@ export component AppWindow inherits Window {
         label: self.from >= 0 && self.from < root.party-members.length ? root.party-members[self.from].name : "";
         count: root.party-members.length;
         reordered(from, to) => { root.party-member-moved(root.party-held, to); }
+    }
+    // What shows for the cover, in Settings.
+    cover-drag := DragList {
+        step: 56px;
+        label: self.from >= 0 && self.from < root.cover-slots.length ? root.cover-slots[self.from].title : "";
+        count: root.cover-slots.length;
+        reordered(from, to) => { root.cover-moved(from, to); }
     }
 
     if SongDrag.on: DragLabel {

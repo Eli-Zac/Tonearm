@@ -1,8 +1,9 @@
 // Settings' rows and pages, and the first setup's.
 
 import { IconRole, IconTone, Icons } from "icons.slint";
-import { DeviceIcons, EqualiserBand, FriendUser, WaitingPlay } from "data.slint";
-import { Edge, Fade, Icon, Scroll, Theme } from "look.slint";
+import { CoverSlot, DeviceIcons, EqualiserBand, FriendUser, WaitingPlay } from "data.slint";
+import { Edge, Fade, Icon, Lift, Scroll, Theme } from "look.slint";
+import { DragHandle, DragNow, DragTouch, DropLine } from "dragging.slint";
 import { HeadingText, LogoTile, PillButton, Section, StepSlider, Switch } from "controls.slint";
 import { CoverLine } from "art.slint";
 import { Words } from "loading.slint";
@@ -646,6 +647,130 @@ export component SettingRow inherits HorizontalLayout {
     VerticalLayout {
         alignment: center;
         @children
+    }
+}
+
+// Over the used and the unused rows of `CoverOrder`.
+component CoverCaption inherits Rectangle {
+    in property <string> text;
+    height: 28px;
+    Text {
+        x: 20px;
+        y: 0;
+        height: 100%;
+        text: root.text;
+        color: Theme.dim;
+        font-size: 12px;
+        font-weight: 600;
+        vertical-alignment: center;
+    }
+}
+
+// What shows for the cover, in order: those above the static cover are used,
+// the first a song has showing, and those under the heading are not. A row
+// is dragged between them by the window's `DragList`, whose `step` is 56px.
+export component CoverOrder inherits Rectangle {
+    in property <[CoverSlot]> slots;
+    // Whether Spotify is linked, for its Canvas.
+    in property <bool> linked;
+    // The row held and the gap it would drop into, as the `DragList` has them.
+    in property <int> held: -1;
+    in property <int> gap: -1;
+    callback begin();
+    // A row, where it is in the window, how far it has moved and where the
+    // press was.
+    callback drag(int, length, length, length);
+    callback drop();
+    callback loose();
+    VerticalLayout {
+        padding-top: 20px;
+        padding-bottom: 8px;
+        VerticalLayout {
+            padding-left: 20px;
+            padding-right: 20px;
+            padding-bottom: 4px;
+            SettingRow {
+                title: "Now playing cover";
+                subtitle: "Shows the first of these a song has.";
+            }
+        }
+        CoverCaption { text: "Used"; }
+        list := VerticalLayout {
+            for slot[index] in root.slots: place := Rectangle {
+                property <bool> moves: slot.kind < 2;
+                height: 56px;
+                if slot.kind == 3: CoverCaption {
+                    y: 28px;
+                    text: slot.title;
+                }
+                if slot.kind != 3: Rectangle {
+                    x: 4px;
+                    width: parent.width - 8px;
+                    height: 100%;
+                    border-radius: 8px;
+                    background: root.held == index ? Lift.held : place.moves && touch.has-hover && !Scroll.active ? #ffffff0a : transparent;
+                    animate background { duration: Fade.hover; }
+                    VerticalLayout {
+                        x: 16px;
+                        width: parent.width - 32px;
+                        alignment: center;
+                        Text {
+                            text: slot.title;
+                            color: Theme.text;
+                            font-size: 14px;
+                            font-weight: 600;
+                        }
+                        if place.moves: Text {
+                            text: slot.kind == 1 ? "From Apple Music" : root.linked ? "Side panel only, from Spotify" : "Link Spotify in Connections";
+                            color: Theme.dim;
+                            font-size: 12px;
+                        }
+                    }
+                }
+                if place.moves: DragHandle {
+                    // Its lines end 3px in from its side.
+                    x: parent.width - 20px - self.width + 3px;
+                    y: (parent.height - self.height) / 2;
+                    lit: touch.has-hover;
+                }
+                if slot.kind == 2: Text {
+                    x: parent.width - 20px - self.width;
+                    y: 0;
+                    height: 100%;
+                    text: "Always last";
+                    color: Theme.dim;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+                touch := DragTouch {
+                    enabled: place.moves;
+                    mouse-cursor: self.dragging ? DragNow.cursor : Scroll.active || !place.moves ? default : grab;
+                    begin => { root.begin(); }
+                    drag(offset, pressed-at) => { root.drag(index, place.absolute-position.y, offset, pressed-at); }
+                    drop => { root.drop(); }
+                    loose => { root.loose(); }
+                }
+            }
+            if root.slots.length == 0 || root.slots[root.slots.length - 1].kind == 3: Rectangle {
+                height: 56px;
+                Text {
+                    x: 20px;
+                    y: 0;
+                    height: 100%;
+                    text: "Drag one here to turn it off";
+                    color: Theme.dim;
+                    font-size: 14px;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+    if root.gap >= 0: DropLine {
+        // Over the heading is as good as under it, where it would land.
+        property <int> at: root.gap > 0 && root.slots[root.gap - 1].kind == 2 ? root.gap + 1 : root.gap;
+        x: 20px;
+        y: list.y + self.at * 56px - self.height / 2;
+        width: parent.width - 40px;
     }
 }
 

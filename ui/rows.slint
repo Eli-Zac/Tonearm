@@ -9,7 +9,7 @@ import { AnalysisPill, Coming, DownloadRing, IconBeside, Now, PlayFace, Words } 
 import { LinkText, RunLine, SongName } from "words.slint";
 import { HeadingText, IconButton, PillButton, SaveButton, Tag, Tick, TipSource } from "controls.slint";
 import { Art, ArtShade, CoverLine, Face, WaveIcon } from "art.slint";
-import { DragNow, DragTouch, SongDrop, SongSource } from "dragging.slint";
+import { DragHandle, DragNow, DragTouch, SongDrop, SongSource } from "dragging.slint";
 import { ButtonMenu } from "menus.slint";
 
 // The side of a song's small badges, the same for each.
@@ -1023,18 +1023,10 @@ export component SongRow inherits SongSource {
         }
         if root.editing: Rectangle {
             width: 22px;
-            Path {
-                x: (parent.width - 18px) / 2;
-                y: (parent.height - 18px) / 2;
-                width: 18px;
-                height: 18px;
-                viewbox-width: 18;
-                viewbox-height: 18;
-                commands: "M 3 6.5 L 15 6.5 M 3 11.5 L 15 11.5";
-                stroke: root.raised || edit-touch.has-hover ? Theme.text : Theme.dim;
-                animate stroke { duration: Fade.hover; }
-                stroke-width: 1.8px;
-                stroke-line-cap: round;
+            DragHandle {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                lit: root.raised || edit-touch.has-hover;
             }
         }
     }

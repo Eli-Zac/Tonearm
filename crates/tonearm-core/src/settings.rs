@@ -252,25 +252,79 @@ pub fn set_translate(choice: i32) -> usize {
     index
 }
 
-/// What the Now playing panel shows for the cover, as chosen in Settings.
-pub const PANEL_CANVAS: i32 = 0;
-pub const PANEL_ANIMATED: i32 = 1;
-/// What expanded Now playing (all of Now Playing, on a phone) shows.
-pub const WIDE_ANIMATED: i32 = 0;
-pub const WIDE_NAMES: [&str; 2] = ["Animated cover", "Static cover"];
-
-/// The cover choices, for the panel and the expanded view. The moving
-/// album cover in both when none are saved.
-pub fn cover_choices() -> (i32, i32) {
-    let text = store::load("cover-choices").unwrap_or_default();
-    let mut parts = text.trim().split(',').map(|p| p.parse::<i32>().ok());
-    let panel = parts.next().flatten().filter(|c| (0..3).contains(c)).unwrap_or(PANEL_ANIMATED);
-    let wide = parts.next().flatten().filter(|c| (0..2).contains(c)).unwrap_or(WIDE_ANIMATED);
-    (panel, wide)
+/// What can move in the cover's place.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CoverKind {
+    /// The song's Spotify Canvas, only in the computer's side panel.
+    Canvas,
+    /// The album's moving cover from Apple Music.
+    Animated,
 }
 
-pub fn save_cover_choices(choices: (i32, i32)) {
-    store::save_soon("cover-choices", &format!("{},{}", choices.0, choices.1));
+/// What a phone's Now Playing shows, where the moving cover is all there is.
+pub const COVER_NAMES: [&str; 2] = ["Animated cover", "Static cover"];
+
+/// The kinds in use, the first a song has showing. With none it has, the
+/// still cover does. The moving album cover alone when nothing is saved.
+pub fn cover_order() -> Vec<CoverKind> {
+    read_cover_order(&store::load("cover-choices").unwrap_or_default())
+}
+
+pub fn save_cover_order(order: &[CoverKind]) {
+    store::save_soon("cover-choices", &write_cover_order(order));
+}
+
+/// Puts the moving cover last of those in use, or takes it out.
+pub fn set_animated_cover(on: bool) {
+    let mut order = cover_order();
+    if on == order.contains(&CoverKind::Animated) {
+        return;
+    }
+    if on {
+        order.push(CoverKind::Animated);
+    } else {
+        order.retain(|kind| *kind != CoverKind::Animated);
+    }
+    save_cover_order(&order);
+}
+
+/// "0,1,ca": the order as letters, after the two numbers that versions
+/// before 0.37 read, which chose for the side panel (Canvas, animated or
+/// still) and for the expanded view (animated or still).
+fn write_cover_order(order: &[CoverKind]) -> String {
+    let panel = match order.first() {
+        Some(CoverKind::Canvas) => 0,
+        Some(CoverKind::Animated) => 1,
+        None => 2,
+    };
+    let wide = i32::from(!order.contains(&CoverKind::Animated));
+    let letters: String = order.iter().map(|kind| if *kind == CoverKind::Canvas { 'c' } else { 'a' }).collect();
+    format!("{panel},{wide},{letters}")
+}
+
+fn read_cover_order(text: &str) -> Vec<CoverKind> {
+    let mut parts = text.trim().split(',');
+    let panel = parts.next().and_then(|p| p.parse().ok()).unwrap_or(1);
+    let wide = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0);
+    let mut order = Vec::new();
+    // Saved by an older version: animated in either view keeps it in use.
+    let letters = parts.next().unwrap_or(match (panel, wide) {
+        (0, 0) => "ca",
+        (0, _) => "c",
+        (1, _) | (_, 0) => "a",
+        _ => "",
+    });
+    for letter in letters.chars() {
+        let kind = match letter {
+            'c' => CoverKind::Canvas,
+            'a' => CoverKind::Animated,
+            _ => continue,
+        };
+        if !order.contains(&kind) {
+            order.push(kind);
+        }
+    }
+    order
 }
 
 /// Music videos in the cover's place, in Settings: off, only on Wi-Fi (on
@@ -457,6 +511,20 @@ fn quality_for(choice: i32, slow: bool) -> i32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cover_order_reads_back_and_older_choices_carry_over() {
+        use CoverKind::{Animated, Canvas};
+        for order in [vec![Canvas, Animated], vec![Animated, Canvas], vec![Canvas], vec![Animated], vec![]] {
+            assert_eq!(read_cover_order(&write_cover_order(&order)), order);
+        }
+        assert_eq!(read_cover_order(""), [Animated]);
+        assert_eq!(read_cover_order("0,0"), [Canvas, Animated]);
+        assert_eq!(read_cover_order("2,0"), [Animated]);
+        assert_eq!(read_cover_order("1,1"), [Animated]);
+        assert_eq!(read_cover_order("2,1"), []);
+        assert_eq!(write_cover_order(&[Canvas]), "0,1,c");
+    }
+
     #[test]
     fn high_gives_way_on_a_slow_connection() {
         use super::*;

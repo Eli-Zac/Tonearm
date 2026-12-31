@@ -1,11 +1,12 @@
 //! Which clips play in place of the cover: found ahead for the song up next,
 //! and left running into a song that has the same ones.
 
-use crate::{animated_art, canvas, canvas_keys, credits_with_album, on_ui, App, Motion, PANEL_ANIMATED, PANEL_CANVAS, WIDE_ANIMATED};
+use crate::{animated_art, canvas, canvas_keys, credits_with_album, on_ui, App, Motion};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 use tonearm_core::innertube::{self, model::Item};
+use tonearm_core::settings::CoverKind;
 
 /// How many songs' clips are remembered.
 const MOST: usize = 30;
@@ -22,6 +23,8 @@ pub struct Clips {
 struct Wants {
     apple: bool,
     canvas: bool,
+    /// The Canvas is only for a song with no moving cover.
+    apple_first: bool,
 }
 
 /// What was found for a song.
@@ -50,14 +53,15 @@ impl Shown {
 /// The clips for `App::canvas` and `App::wide`.
 pub type Plan = [Option<Shown>; 2];
 
-fn plan(clips: Clips, (panel, wide): (i32, i32)) -> Plan {
-    let in_panel = match panel {
-        PANEL_ANIMATED => clips.apple.clone(),
-        PANEL_CANVAS => clips.spotify,
-        _ => None,
+fn plan(clips: Clips, order: &[CoverKind]) -> Plan {
+    let has = |kind: &CoverKind| match kind {
+        CoverKind::Animated => clips.apple.clone(),
+        CoverKind::Canvas => clips.spotify.clone(),
     };
-    let in_wide = clips.apple.filter(|_| wide == WIDE_ANIMATED);
-    let canvas = panel == PANEL_CANVAS;
+    let first = order.iter().find_map(|kind| Some((has(kind)?, *kind == CoverKind::Canvas)));
+    let (in_panel, canvas) = first.map_or((None, false), |(path, canvas)| (Some(path), canvas));
+    // A Canvas is too tall for the expanded view.
+    let in_wide = order.contains(&CoverKind::Animated).then(|| has(&CoverKind::Animated)).flatten();
     // One that both views show plays once for both.
     let both = in_panel.is_some() && in_panel == in_wide;
     [
@@ -68,11 +72,12 @@ fn plan(clips: Clips, (panel, wide): (i32, i32)) -> Plan {
 
 impl App {
     fn wants(&self, item: &Item) -> Wants {
-        let (panel, wide) = self.cover_choices.get();
+        let order = self.cover_order.borrow();
         let (_, album, _) = credits_with_album(item);
         Wants {
-            apple: (panel == PANEL_ANIMATED || wide == WIDE_ANIMATED) && !(album.is_empty() && item.title.is_empty()),
-            canvas: panel == PANEL_CANVAS && !self.settings.borrow().spotify_cookie.is_empty() && !item.title.is_empty(),
+            apple: order.contains(&CoverKind::Animated) && !(album.is_empty() && item.title.is_empty()),
+            canvas: order.contains(&CoverKind::Canvas) && !self.settings.borrow().spotify_cookie.is_empty() && !item.title.is_empty(),
+            apple_first: order.first() == Some(&CoverKind::Animated),
         }
     }
 
@@ -87,11 +92,12 @@ impl App {
         let album = item.album.as_ref().map(|(_, id)| id);
         // A moving cover is its album's, so any song from there will do.
         let found = known.iter().rev().find(|k| {
-            k.wants == wants && (item.video_id.as_ref() == Some(&k.video_id) || !wants.canvas && album.is_some() && k.album.as_ref() == album)
+            let any_song = !wants.canvas || wants.apple_first && k.clips.apple.is_some();
+            k.wants == wants && (item.video_id.as_ref() == Some(&k.video_id) || any_song && album.is_some() && k.album.as_ref() == album)
         })?;
         let clips = found.clips.clone();
         let kept = [&clips.apple, &clips.spotify].into_iter().flatten().all(|path| path.is_file());
-        kept.then(|| plan(clips, self.cover_choices.get()))
+        kept.then(|| plan(clips, &self.cover_order.borrow()))
     }
 
     /// Finds `item`'s clips on a worker, unless Settings ask for none, then
@@ -115,10 +121,10 @@ impl App {
                     None
                 })
             };
-            let clips = Clips {
-                apple: found("animated cover", wants.apple, &|| animated_art::fetch(&http, &album, &title, &artist)),
-                spotify: found("canvas", wants.canvas, &|| canvas::fetch(&http, &keys, &title, &artist)),
-            };
+            let apple = found("animated cover", wants.apple, &|| animated_art::fetch(&http, &album, &title, &artist));
+            let canvas = wants.canvas && !(wants.apple_first && apple.is_some());
+            let spotify = found("canvas", canvas, &|| canvas::fetch(&http, &keys, &title, &artist));
+            let clips = Clips { apple, spotify };
             on_ui(move |app| {
                 if sure {
                     let mut known = app.known_clips.borrow_mut();
@@ -135,7 +141,8 @@ impl App {
 
     /// Plays `clips` as Settings say now. One already playing plays on.
     pub(crate) fn show_clips(self: &Rc<Self>, clips: Clips) {
-        self.show_plan(plan(clips, self.cover_choices.get()));
+        let plan = plan(clips, &self.cover_order.borrow());
+        self.show_plan(plan);
     }
 
     pub(crate) fn show_plan(self: &Rc<Self>, plan: Plan) {
@@ -170,12 +177,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_clip_both_views_show_plays_once() {
-        let clips = Clips { apple: Some("a.mp4".into()), spotify: Some("s.mp4".into()) };
-        let views = |plan: Plan| plan.map(|shown| shown.map(|s| (s.path.to_string_lossy().into_owned(), s.panel, s.wide)));
-        assert_eq!(views(plan(clips.clone(), (PANEL_ANIMATED, WIDE_ANIMATED))), [Some(("a.mp4".into(), true, true)), None]);
-        assert_eq!(views(plan(clips.clone(), (PANEL_CANVAS, WIDE_ANIMATED))), [Some(("s.mp4".into(), true, false)), Some(("a.mp4".into(), false, true))]);
-        assert_eq!(views(plan(clips, (PANEL_CANVAS, WIDE_ANIMATED + 1))), [Some(("s.mp4".into(), true, false)), None]);
-        assert!(plan(Clips::default(), (PANEL_ANIMATED, WIDE_ANIMATED)).iter().all(Option::is_none));
+    fn the_first_kind_a_song_has_shows() {
+        use CoverKind::{Animated, Canvas};
+        let (apple, spotify) = (Some(PathBuf::from("a.mp4")), Some(PathBuf::from("s.mp4")));
+        let both = Clips { apple: apple.clone(), spotify: spotify.clone() };
+        // Each clip as its name, then whether the panel and the expanded view show it.
+        let views = |clips: &Clips, order: &[CoverKind]| plan(clips.clone(), order).map(|shown| shown.map(|s| (s.path.to_string_lossy().into_owned(), s.panel, s.wide)));
+        let (a, s) = (|panel, wide| Some(("a.mp4".to_string(), panel, wide)), Some(("s.mp4".to_string(), true, false)));
+        assert_eq!(views(&both, &[Canvas, Animated]), [s.clone(), a(false, true)]);
+        // One both views show plays once for both.
+        assert_eq!(views(&both, &[Animated, Canvas]), [a(true, true), None]);
+        assert_eq!(views(&both, &[Canvas]), [s.clone(), None]);
+        assert_eq!(views(&Clips { apple, spotify: None }, &[Canvas, Animated]), [a(true, true), None]);
+        assert_eq!(views(&Clips { apple: None, spotify }, &[Animated, Canvas]), [s, None]);
+        assert_eq!(views(&both, &[]), [None, None]);
     }
 }

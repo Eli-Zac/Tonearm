@@ -883,6 +883,13 @@ export struct LyricRow {
     soft-height: length,
 }
 
+// A place in Settings' list of what shows for the cover: 0 Spotify Canvas,
+// 1 the animated cover, 2 the static cover, 3 the heading over those not used.
+export struct CoverSlot {
+    kind: int,
+    title: string,
+}
+
 // Up to two rows of a lyric line, as the mini player shows them.
 export struct MiniLyric {
     rows: [LyricRow],

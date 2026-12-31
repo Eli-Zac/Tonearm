@@ -313,20 +313,19 @@ impl Tonearm {
         tonearm_core::store::save_switch("backdrop-style", mesh);
     }
 
-    /// What Now Playing shows for the cover: the desktop's choice for
-    /// expanded Now playing, which a phone's Now Playing is.
+    /// What Now Playing shows for the cover: whether the moving one is among
+    /// those in use, which the account's computers share.
     pub fn cover_choices(&self) -> Choices {
-        choices(&core::WIDE_NAMES, core::cover_choices().1 as usize)
+        choices(&core::COVER_NAMES, usize::from(!self.animated_covers()))
     }
 
     pub fn set_cover(&self, choice: u32) {
-        let (panel, _) = core::cover_choices();
-        core::save_cover_choices((panel, (choice as i32).clamp(0, 1)));
+        core::set_animated_cover(choice == 0);
     }
 
     /// Whether Now Playing shows the album's moving cover when it has one.
     pub fn animated_covers(&self) -> bool {
-        core::cover_choices().1 == core::WIDE_ANIMATED
+        core::cover_order().contains(&core::CoverKind::Animated)
     }
 
     pub fn translate_choices(&self) -> Choices {

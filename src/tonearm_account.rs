@@ -324,11 +324,9 @@ impl App {
                     self.restart_canvas();
                 }
                 "cover-choices" => {
-                    let choices = settings::cover_choices();
-                    if choices != self.cover_choices.get() {
-                        self.cover_choices.set(choices);
-                        self.ui.set_panel_cover(choices.0);
-                        self.ui.set_wide_cover(choices.1);
+                    let order = settings::cover_order();
+                    if order != *self.cover_order.borrow() {
+                        self.set_cover_order(order);
                     }
                 }
                 _ => {}

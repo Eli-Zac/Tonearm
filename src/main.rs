@@ -103,9 +103,8 @@ use tonearm_core::playing_bars;
 pub(crate) use tonearm_core::plain::plain;
 use tonearm_core::sleep;
 use tonearm_core::settings::{
-    cover_choices as load_cover_choices, crossfade as load_crossfade, levelling as load_levelling,
-    translate as load_translate, CROSSFADE_CHOICES, PANEL_ANIMATED, PANEL_CANVAS, TRANSLATE_CHOICES,
-    WIDE_ANIMATED,
+    crossfade as load_crossfade, levelling as load_levelling,
+    translate as load_translate, CoverKind, CROSSFADE_CHOICES, TRANSLATE_CHOICES,
 };
 use tonearm_core::{
     analysis, animated_art, audio, cast, decode, history, home, innertube, library, lyrics, mix, next_song,
@@ -1133,8 +1132,8 @@ struct App {
     remote_time: Arc<Mutex<Option<RemoteTime>>>,
     /// An album page's moving cover, playing over its hero art.
     page_motion: RefCell<Option<canvas::Clip>>,
-    /// The cover choices in Settings: the panel's and the expanded view's.
-    cover_choices: Cell<(i32, i32)>,
+    /// What may move in the cover's place, first to last, as in Settings.
+    cover_order: RefCell<Vec<CoverKind>>,
     outgoing: RefCell<Option<Outgoing>>,
     known_clips: RefCell<Vec<clips::Known>>,
     clock: Cell<(u64, Instant)>,
@@ -7609,18 +7608,58 @@ impl App {
         Motion { id, clip, path, width, panel, wide }
     }
 
-    /// Changes what a view shows for the cover, and starts the playing
-    /// song's clips again to match.
-    fn set_cover_choice(self: &Rc<Self>, panel: i32, wide: i32) {
-        let choices = (panel.clamp(0, 2), wide.clamp(0, 1));
-        if choices == self.cover_choices.get() {
+    /// Settings' list of what shows for the cover: those in use, the still
+    /// cover, the heading over those not used, and those.
+    fn cover_slots(&self) -> Vec<Option<CoverKind>> {
+        let order = self.cover_order.borrow();
+        let unused = [CoverKind::Canvas, CoverKind::Animated].into_iter().filter(|kind| !order.contains(kind));
+        order.iter().copied().map(Some).chain([None, None]).chain(unused.map(Some)).collect()
+    }
+
+    fn show_cover_order(&self) {
+        let slots = self.cover_slots();
+        let still = slots.iter().position(Option::is_none);
+        let rows: Vec<CoverSlot> = slots
+            .iter()
+            .enumerate()
+            .map(|(at, slot)| {
+                let (kind, title) = match slot {
+                    Some(CoverKind::Canvas) => (0, "Spotify Canvas"),
+                    Some(CoverKind::Animated) => (1, "Animated cover"),
+                    None if Some(at) == still => (2, "Static cover"),
+                    None => (3, "Not used"),
+                };
+                CoverSlot { kind, title: title.into() }
+            })
+            .collect();
+        self.ui.set_cover_slots(ModelRc::new(VecModel::from(rows)));
+    }
+
+    /// Settings' list had row `from` dragged to `to`. What is under the
+    /// still cover is not used.
+    fn move_cover(self: &Rc<Self>, from: usize, to: usize) {
+        let mut slots = self.cover_slots();
+        if from >= slots.len() || slots[from].is_none() {
             return;
         }
-        self.cover_choices.set(choices);
-        self.disk.run(move || {
-            tonearm_core::settings::save_cover_choices(choices);
+        let held = slots.remove(from);
+        slots.insert(to.min(slots.len()), held);
+        let order: Vec<CoverKind> = slots.into_iter().map_while(|slot| slot).collect();
+        if order == *self.cover_order.borrow() {
+            return;
+        }
+        self.disk.run({
+            let order = order.clone();
+            move || tonearm_core::settings::save_cover_order(&order)
         });
+        self.set_cover_order(order);
         self.sync_settings_soon();
+    }
+
+    /// Shows the order, and starts the playing song's clips again to match.
+    fn set_cover_order(self: &Rc<Self>, order: Vec<CoverKind>) {
+        *self.cover_order.borrow_mut() = order;
+        self.show_cover_order();
         self.restart_canvas();
     }
 
@@ -8982,12 +9021,12 @@ impl App {
                 if Instant::now() >= cover.due {
                     let frame = &cover.frames[cover.index];
                     // A moving cover, so it shows where Settings ask for one.
-                    let (panel, wide) = self.cover_choices.get();
-                    if panel == PANEL_ANIMATED {
+                    let order = self.cover_order.borrow();
+                    if order.first() == Some(&CoverKind::Animated) {
                         ui.set_track_motion(Image::from_rgba8(frame.pixels.clone()));
                         ui.set_track_motion_on(true);
                     }
-                    if wide == WIDE_ANIMATED {
+                    if order.contains(&CoverKind::Animated) {
                         ui.set_wide_motion(Image::from_rgba8(frame.pixels.clone()));
                         ui.set_wide_motion_on(true);
                     }
@@ -11655,7 +11694,7 @@ fn main() -> Result<(), slint::PlatformError> {
         video_swaps: RefCell::default(),
         remote_time: Arc::new(Mutex::new(None)),
         page_motion: RefCell::new(None),
-        cover_choices: Cell::new(load_cover_choices()),
+        cover_order: RefCell::new(tonearm_core::settings::cover_order()),
         outgoing: RefCell::new(None),
         known_clips: RefCell::default(),
         clock: Cell::new((0, Instant::now())),
@@ -12103,14 +12142,7 @@ translate: Cell::new(load_translate()),
     on!(on_crossfade_manual_choice_changed, |app, choice| app.set_crossfade_manual_choice(choice));
     on!(on_crossfade_type_choice_changed, |app, choice| app.set_crossfade_type_choice(choice));
     on!(on_cast_part_changed, |app, part, choice| app.set_cast_part(part, choice));
-    on!(on_panel_cover_changed, |app, choice| {
-        let wide = app.cover_choices.get().1;
-        app.set_cover_choice(choice, wide);
-    });
-    on!(on_wide_cover_changed, |app, choice| {
-        let panel = app.cover_choices.get().0;
-        app.set_cover_choice(panel, choice);
-    });
+    on!(on_cover_moved, |app, from, to| app.move_cover(from as usize, to as usize));
     on!(on_toggle_mix, |app| app.toggle_mix());
     on!(on_download_page, |app| app.download_page());
     on!(on_edit_mix, |app, id| app.edit_mix(id as usize));
@@ -12227,9 +12259,7 @@ translate: Cell::new(load_translate()),
     app.ui.set_quality_wifi_choice(tonearm_core::settings::quality(false));
     app.ui.set_quality_metered_choice(tonearm_core::settings::quality(true));
     app.ui.set_quality_download_choice(tonearm_core::settings::download_quality());
-    let (panel_cover, wide_cover) = app.cover_choices.get();
-    app.ui.set_panel_cover(panel_cover);
-    app.ui.set_wide_cover(wide_cover);
+    app.show_cover_order();
     app.ui.set_close_choice(if app.close_to_tray.get() { 0 } else { 1 });
     // The side menu as it was left: folded to its icons, or open.
     app.ui.set_menu_collapsed(store::load_switch("menu-collapsed", false));

@@ -46,6 +46,8 @@ ConfirmBox: Asks whether to go on: `yes` does it, `no` or a click off it doesn't
 ContextMenu: The right click and more menu, opened by show-menu, over everything.
 Countdown: Counting down to a release not out yet, as Apple Music's pre-release pages do: the day in small capitals over four tiles, whose digits each keep a fixed width so nothing shifts as they tick.
 CoverHover: Over the cover in Now playing, while the pointer is over it, as YouTube Music's player: the Song/Video switch when the song has its other version, and the fullscreen button over a music video, side by side in the bottom right.
+CoverCaption: Used and Not used, over the rows of `CoverOrder`.
+CoverOrder: Settings' list of what shows for the cover, dragged into order or down to Not used.
 CoverLine: The thin line every cover and face has just inside its edge, so a dark one still ends somewhere on a dark page.
 CreditRow: A person on Now playing's Credits card: their picture (their first letter until it arrives), name and roles, a chevron at the end.
 DetailHeader: The top of an artist, album or playlist page.
@@ -55,6 +57,7 @@ DjRow: Tonearm DJ in the queue, where its picks would be: what it plays, and "Sw
 DjShelf: Home's day of Tonearm Mixes: Tonearm DJ's card, the mixes as rows beside it, or under it on a narrower page.
 Dot: One round dot, lit by `level`.
 DownloadRing: A ring that fills clockwise as a song downloads.
+DragHandle: Two lines at a row's end, saying it can be dragged into another place.
 DragLabel: What is held, riding just right of and under the pointer, inside the window.
 DragList: One list's drag: which row is held, and where it would land.
 DragScroll: Lies over a list, which scrolls while a song is dragged near its top or bottom, or on past it, as over the player bar.

@@ -1,6 +1,6 @@
 // Dragging rows and songs, and the page following the mouse.
 
-import { Lift, Pointer, Scroll, Theme } from "look.slint";
+import { Fade, Lift, Pointer, Scroll, Theme } from "look.slint";
 
 // The drag going on now, of whichever list: where the pointer is in the
 // window, for the label riding beside it, and whether the held row would
@@ -68,6 +68,20 @@ export component DragTouch inherits TouchArea {
         }
         root.dropped = false;
     }
+}
+
+// Two lines at a row's end: it can be dragged into another place.
+export component DragHandle inherits Path {
+    in property <bool> lit;
+    width: 18px;
+    height: 18px;
+    viewbox-width: 18;
+    viewbox-height: 18;
+    commands: "M 3 6.5 L 15 6.5 M 3 11.5 L 15 11.5";
+    stroke: root.lit ? Theme.text : Theme.dim;
+    animate stroke { duration: Fade.hover; }
+    stroke-width: 1.8px;
+    stroke-line-cap: round;
 }
 
 // What is held, riding just right of and under the pointer, inside the window.
