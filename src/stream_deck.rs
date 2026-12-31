@@ -338,18 +338,7 @@ fn carry_out(asked: &Value) -> Result<(), String> {
             };
             crate::assistant_playback::sleep_timer(&set).map(|_| ())
         }
-        "view" => {
-            let id = text("id");
-            let named = id.clone();
-            let open = ask(move |app| {
-                let open = app.views_open().iter().any(|view| *view == named);
-                if !open && named != "mini_player" {
-                    app.surface_window();
-                }
-                open
-            })?;
-            crate::assistant_window::show(&id, !open).map(|_| ())
-        }
+        "view" => crate::assistant_window::toggle(&text("id")),
         _ => {
             let asked = asked.clone();
             ask(move |app| press(app, &asked))?

@@ -28,19 +28,38 @@ pub(crate) fn names() -> Vec<&'static str> {
 
 pub(crate) fn show(view: &str, on: bool) -> Result<String, String> {
     let &(view, told, panel) = VIEWS.iter().find(|(name, ..)| *name == view).ok_or_else(|| format!("The view is one of {}.", names().join(", ")))?;
-    ask(move |app| app.assistant_shows(view, panel, on))??;
+    ask(move |app| app.show_view(view, panel, on, true))??;
     Ok(format!("{} {told}.", if on { "Showing" } else { "Closed" }))
 }
 
+/// Opens a view, or closes it when it is open. The window stays where it is,
+/// behind others or minimised, but for full screen, which is there to be seen.
+pub(crate) fn toggle(view: &str) -> Result<(), String> {
+    let &(view, _, panel) = VIEWS.iter().find(|(name, ..)| *name == view).ok_or("no such view")?;
+    ask(move |app| {
+        let (open, full) = (app.views_open(), view == "full_screen");
+        // Full screen can't be left while minimised, which hides the place to go back to.
+        if open.contains(&"full_screen") && view != "mini_player" && (app.hidden.get() || app.ui.window().is_minimized()) {
+            app.surface_window();
+            if full {
+                return Ok(());
+            }
+        }
+        let on = !open.contains(&view);
+        app.show_view(view, panel, on, full)?;
+        if on && full {
+            app.surface_window();
+        }
+        Ok(())
+    })?
+}
+
 impl App {
-    /// The views open now, as `VIEWS` names them. None but the mini player
-    /// while the window is out of sight.
+    /// The views open now, as `VIEWS` names them, in sight or not.
     pub(crate) fn views_open(&self) -> Vec<&'static str> {
         let ui = &self.ui;
-        let hidden = self.hidden.get() || ui.window().is_minimized();
         let open = |view: &str, panel: Option<i32>| match (view, panel) {
             ("mini_player", _) => self.mini_open(),
-            _ if hidden => false,
             (_, Some(panel)) => ui.get_panel() == panel,
             ("full_screen", _) => ui.get_song_full() || ui.get_video_full(),
             ("expanded", _) => ui.get_np_expanded(),
@@ -49,7 +68,8 @@ impl App {
         VIEWS.iter().filter(|(view, _, panel)| open(view, *panel)).map(|(view, ..)| *view).collect()
     }
 
-    fn assistant_shows(self: &Rc<Self>, view: &str, panel: Option<i32>, on: bool) -> Result<(), String> {
+    /// `surface`: a window out of sight comes up to show it.
+    fn show_view(self: &Rc<Self>, view: &str, panel: Option<i32>, on: bool, surface: bool) -> Result<(), String> {
         let ui = &self.ui;
         let song = matches!(view, "full_screen" | "expanded" | "mini_player");
         if on && song && !ui.get_has_track() {
@@ -58,7 +78,7 @@ impl App {
         if on && panel == Some(7) && self.party.borrow().is_none() {
             return Err("There is no Party on.".into());
         }
-        if on && view != "mini_player" && (self.hidden.get() || ui.window().is_minimized()) {
+        if surface && on && view != "mini_player" && (self.hidden.get() || ui.window().is_minimized()) {
             self.surface_window();
         }
         // The rest of the window is behind what is in full screen.
