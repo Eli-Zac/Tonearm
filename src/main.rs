@@ -8042,18 +8042,18 @@ impl App {
     /// wash fills the page. None while the window is out of sight.
     fn wave(&self) {
         let shown = !self.hidden.get() && !self.out_of_sight.get();
-        // Best performance (Settings > Appearance > Performance mode)
-        // flows only the expanded view's wash, as before the panel had one.
+        // Best performance (Settings > Appearance > Performance mode) has
+        // no wash anywhere.
         let best_quality = self.ui.get_performance_choice() == 0;
         let mesh = self.ui.get_backdrop_style() == 1;
         let ms = match (shown, self.ui.get_np_expanded()) {
             (false, _) => 0,
+            _ if !best_quality => 0,
             // The mesh drifts a few pixels a second: fewer steps do.
             (true, true) if mesh => 66,
             (true, true) => 33,
-            (true, false) if best_quality && mesh => 133,
-            (true, false) if best_quality => 66,
-            (true, false) => 0,
+            (true, false) if mesh => 133,
+            (true, false) => 66,
         };
         if ms == 0 {
             FLOW_CLOCK.with(|clock| clock.borrow_mut().hold());

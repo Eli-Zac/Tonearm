@@ -1433,7 +1433,7 @@ export component AppWindow inherits Window {
     callback translate-choice-changed(int);
     // Volume levelling: off, quiet, normal or loud.
     // Performance mode, this computer's own: 0 Best quality (every effect,
-    // such as the flowing wash behind the panel and player bar), 1 Best
+    // such as the flowing wash behind Now playing and the player bar), 1 Best
     // performance (plain colours there).
     in-out property <int> performance-choice: 0;
     callback performance-choice-changed(int);
@@ -3983,7 +3983,7 @@ export component AppWindow inherits Window {
                             SettingsDivider { }
                             ChoiceSetting {
                                 title: "Performance mode";
-                                about: "Best quality shows every effect, such as the cover's colours flowing behind the side panel and the player bar. Best performance keeps to plain colours there, for older or low-power computers.";
+                                about: "Best quality shows every effect, such as the cover's colours flowing behind Now playing, the side panel and the player bar. Best performance keeps to plain colours there, for older or low-power computers.";
                                 options: ["Best quality", "Best performance"];
                                 selected <=> root.performance-choice;
                                 changed(i) => { root.performance-choice-changed(i); }
@@ -8985,14 +8985,15 @@ export component AppWindow inherits Window {
         border-radius: Theme.radius;
         // None under the wash, which covers it: another layer clipped at
         // the corners showed as a pale rim there.
-        background: root.track-backdrop.width > 0 ? transparent : @linear-gradient(160deg, root.shown-tint.mix(Theme.island, 0.55) 0%, Theme.island 75%);
+        background: root.performance-choice == 0 && root.track-backdrop.width > 0 ? transparent : root.panel-color;
         clip: true;
         // The still cover, blurred to fill the view, and darkened so the
         // cover and words stand out on it. The app waves it slowly. The
         // same window-wide wash as the side panel and the player bar, so
-        // they run into each other; here in both performance modes.
+        // they run into each other.
         Wash {
             source: root.track-backdrop;
+            on: root.performance-choice == 0;
             canvas-width: root.width;
             canvas-height: root.height;
         }
@@ -9744,7 +9745,7 @@ export component AppWindow inherits Window {
         drop-shadow-color: #00000059;
         Wash {
             source: root.track-backdrop;
-            on: root.performance-choice == 0 || root.np-expanded;
+            on: root.performance-choice == 0;
             canvas-width: root.width;
             canvas-height: root.height;
         }
