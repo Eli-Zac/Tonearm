@@ -10,12 +10,14 @@ import java.io.FileNotFoundException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
+import uniffi.tonearm_android.goneCover
 
 /**
  * Covers for Android Auto. The car's screen reads art only through a
  * content URI, not from the web, so this fetches a cover once, keeps it in
  * the cache folder, and hands the car the file. It serves only covers:
- * YouTube Music's image hosts, and the covers saved with downloads.
+ * YouTube Music's and Spotify's image hosts, Tonearm Mixes' on our site, and
+ * the ones on the phone, saved with downloads or drawn for the mixes.
  */
 class ArtProvider : ContentProvider() {
     override fun onCreate() = true
@@ -38,15 +40,18 @@ class ArtProvider : ContentProvider() {
 
     companion object {
         private const val AUTHORITY = "app.tonearm.art"
-        private const val VERSION = "2"
+        private const val VERSION = "3"
         private val HOSTS = listOf("googleusercontent.com", "ggpht.com", "ytimg.com", "music.youtube.com", "gstatic.com", "scdn.co", "spotifycdn.com")
+
+        /** Where our site keeps the mixes' covers with no photos. */
+        private const val MIXES = "https://tonearm.eli-zac.dev/dj/"
 
         private val PARTY_PATHS = setOf("/party-qr", "/avatar", "/tile")
 
         /** The cover's file if it is on disk already, without the network. */
         fun cached(context: android.content.Context, source: String): File? =
-            if (source.startsWith("/")) {
-                runCatching { file(context, source) }.getOrNull()
+            if (onPhone(source) != null) {
+                runCatching { local(context, source) }.getOrNull()
             } else {
                 val name = MessageDigest.getInstance("SHA-1").digest(source.toByteArray()).joinToString("") { "%02x".format(it) }
                 File(File(context.cacheDir, "art"), "$name.jpg").takeIf { it.isFile }
@@ -55,7 +60,8 @@ class ArtProvider : ContentProvider() {
         /** The cover's file, fetched the first time it is asked for. */
         private fun fetch(link: String, folder: File): File {
             val url = runCatching { URL(link) }.getOrNull() ?: throw FileNotFoundException("bad link")
-            if (url.protocol != "https" || HOSTS.none { url.host == it || url.host.endsWith(".$it") }) {
+            val ours = link.startsWith(MIXES) && ".." !in link
+            if (!ours && (url.protocol != "https" || HOSTS.none { url.host == it || url.host.endsWith(".$it") })) {
                 android.util.Log.w("Tonearm", "art: not a cover host: ${url.host}")
                 throw FileNotFoundException("not a cover host")
             }
@@ -120,16 +126,24 @@ class ArtProvider : ContentProvider() {
             Uri.Builder().scheme("content").authority(AUTHORITY).path(path)
                 .appendQueryParameter("v", VERSION).appendQueryParameter(key, value).build()
 
-        /** A cover's file on disk: a download's own file, or a link fetched
+        /** A cover's file on disk: one already on the phone, or a link fetched
          *  once and kept. Blocks on the network, so not for the main thread. */
-        fun file(context: android.content.Context, source: String): File =
-            if (source.startsWith("/")) {
-                // A download's cover: only from the app's own downloads folder.
-                File(source).canonicalFile.takeIf {
-                    it.path.startsWith(File(context.filesDir, "").canonicalPath) && it.extension == "jpg" && it.isFile
-                } ?: throw FileNotFoundException("not a cover")
-            } else {
-                fetch(source, File(context.cacheDir, "art"))
+        fun file(context: android.content.Context, source: String): File {
+            if (onPhone(source) == null) return fetch(source, File(context.cacheDir, "art"))
+            // One that went with its removed download comes from the web.
+            return local(context, source) ?: goneCover(source)?.let { fetch(it, File(context.cacheDir, "art")) }
+                ?: throw FileNotFoundException("not a cover")
+        }
+
+        /** The path of a cover on the phone; null for a link. */
+        private fun onPhone(source: String): String? = source.removePrefix("file:").takeIf { it.startsWith("/") }
+
+        /** That cover's file: only from the app's own folder, a download's or
+         *  one drawn for a mix. */
+        private fun local(context: android.content.Context, source: String): File? =
+            onPhone(source)?.let { File(it).canonicalFile }?.takeIf {
+                val home = context.filesDir.canonicalFile
+                it.isFile && (it.extension == "jpg" && it.startsWith(home) || it.extension == "png" && it.startsWith(File(home, "data/dj")))
             }
 
         /** The link or file path inside one of this provider's cover addresses;
@@ -140,7 +154,7 @@ class ArtProvider : ContentProvider() {
             return art.toString()
         }
 
-        /** The car's and the watch's way to a cover: a link or a download's file path. */
+        /** The car's and the watch's way to a cover: a link or a file on the phone. */
         fun uri(art: String?): Uri? {
             if (art.isNullOrEmpty()) return null
             // The version is part of the address: Android Auto remembers a cover
