@@ -19,9 +19,10 @@ use windows::Win32::UI::Shell::{
     THBF_ENABLED, THBN_CLICKED, THB_FLAGS, THB_ICON, THB_TOOLTIP, THUMBBUTTON,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreateIconIndirect, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos,
+    AppendMenuW, CreateIconIndirect, CreatePopupMenu, DestroyIcon, DestroyMenu, FlashWindowEx, GetCursorPos,
     GetSystemMetrics, IsIconic, LoadImageW, PostMessageW, RegisterWindowMessageW,
-    SendMessageW, SetForegroundWindow, ShowWindow, TrackPopupMenu, HICON, ICONINFO,
+    SendMessageW, SetForegroundWindow, SetWindowPos, ShowWindow, TrackPopupMenu, FLASHWINFO, FLASHW_STOP,
+    HICON, HWND_NOTOPMOST, HWND_TOPMOST, ICONINFO, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     ICON_BIG, IMAGE_ICON, LR_DEFAULTCOLOR, MF_SEPARATOR, MF_STRING, SM_CXICON, SM_CXSMICON,
     SM_CYICON, SM_CYSMICON, SW_RESTORE, SYSTEM_METRICS_INDEX, TPM_BOTTOMALIGN, TPM_RETURNCMD,
     TPM_RIGHTBUTTON, WM_APP, WM_COMMAND, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WM_SETICON,
@@ -187,6 +188,34 @@ pub fn raise(window: &slint::Window) {
                 let _ = ShowWindow(hwnd, SW_RESTORE);
             }
             let _ = SetForegroundWindow(hwnd);
+        }
+    }
+}
+
+/// Brings the window over the others for something pressed outside Tonearm, as
+/// a Stream Deck key. The keyboard stays where it is: Windows refuses to move
+/// it then, and flashes the taskbar button instead.
+pub fn surface(window: &slint::Window) {
+    if let Some(hwnd) = hwnd_of(window) {
+        unsafe {
+            if IsIconic(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+            }
+            // Only a topmost window may pass the one in front.
+            for place in [HWND_TOPMOST, HWND_NOTOPMOST] {
+                let _ = SetWindowPos(hwnd, place, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+        }
+        stop_flashing(window);
+    }
+}
+
+/// Ends the flash of a window Windows wouldn't give the keyboard as it was shown.
+pub fn stop_flashing(window: &slint::Window) {
+    if let Some(hwnd) = hwnd_of(window) {
+        let stop = FLASHWINFO { cbSize: std::mem::size_of::<FLASHWINFO>() as u32, hwnd, dwFlags: FLASHW_STOP, uCount: 0, dwTimeout: 0 };
+        unsafe {
+            let _ = FlashWindowEx(&stop);
         }
     }
 }

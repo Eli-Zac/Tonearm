@@ -9191,13 +9191,24 @@ impl App {
 
     /// Brings the window back from the tray.
     fn show_window(self: &Rc<Self>) {
+        self.unhide_window();
+        #[cfg(windows)]
+        taskbar::raise(self.ui.window());
+    }
+
+    /// The same for something pressed outside Tonearm, which leaves the
+    /// keyboard with the app in use.
+    fn surface_window(self: &Rc<Self>) {
+        self.unhide_window();
+        #[cfg(windows)]
+        taskbar::surface(self.ui.window());
+    }
+
+    fn unhide_window(&self) {
         let _ = self.ui.show();
         self.hidden.set(false);
         #[cfg(windows)]
-        {
-            taskbar::set_in_tray(false);
-            taskbar::raise(self.ui.window());
-        }
+        taskbar::set_in_tray(false);
     }
 
     /// Dresses the app for the holiday it is, or back to its usual self.

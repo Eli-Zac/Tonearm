@@ -59,7 +59,7 @@ impl App {
             return Err("There is no Party on.".into());
         }
         if on && view != "mini_player" && (self.hidden.get() || ui.window().is_minimized()) {
-            self.show_window();
+            self.surface_window();
         }
         // The rest of the window is behind what is in full screen.
         if on && !matches!(view, "full_screen" | "mini_player") {
@@ -80,7 +80,13 @@ impl App {
                 self.load_lyrics();
             }
             ("expanded", _) => ui.set_np_expanded(false),
-            ("mini_player", _) if self.mini_open() != on => self.toggle_mini(),
+            ("mini_player", _) if self.mini_open() != on => {
+                self.toggle_mini();
+                #[cfg(windows)]
+                if let Some(mini) = self.mini.borrow().as_ref() {
+                    crate::taskbar::stop_flashing(mini.window.window());
+                }
+            }
             ("side_menu", _) => {
                 ui.set_menu_collapsed(!on);
                 ui.invoke_menu_collapsed_changed(!on);

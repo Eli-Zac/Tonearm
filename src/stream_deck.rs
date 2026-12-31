@@ -344,7 +344,7 @@ fn carry_out(asked: &Value) -> Result<(), String> {
             let open = ask(move |app| {
                 let open = app.views_open().iter().any(|view| *view == named);
                 if !open && named != "mini_player" {
-                    app.show_window();
+                    app.surface_window();
                 }
                 open
             })?;
@@ -361,9 +361,9 @@ fn carry_out(asked: &Value) -> Result<(), String> {
 fn press(app: &Rc<App>, asked: &Value) -> Result<(), String> {
     let playing = app.ui.get_has_track();
     match asked["do"].as_str().unwrap_or_default() {
-        "show" => app.show_window(),
+        "show" => app.surface_window(),
         "dj" => {
-            app.show_window();
+            app.surface_window();
             app.dj_show();
         }
         "volume" => {
@@ -388,7 +388,7 @@ fn press(app: &Rc<App>, asked: &Value) -> Result<(), String> {
         "play" => {
             // Its picker says what it still needs, as an account.
             if asked["id"] == live::ID && !live::open() {
-                app.show_window();
+                app.surface_window();
             }
             let text = |name: &str| asked[name].as_str().unwrap_or_default().to_string();
             let item = Item { kind: Kind::Playlist, title: text("title"), thumb: text("cover"), browse_id: Some(text("id")), ..Item::default() };

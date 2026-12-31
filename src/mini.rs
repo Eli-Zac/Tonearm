@@ -17,7 +17,7 @@ const LYRIC_ROWS: usize = 2;
 const FROM_CORNER: (f32, f32) = (24.0, 72.0);
 
 pub struct Mini {
-    window: MiniWindow,
+    pub(crate) window: MiniWindow,
     /// The song's colours its background was made from.
     backdrop_of: RefCell<Option<Pixels>>,
     /// Its place at the last tick, and the one kept.
