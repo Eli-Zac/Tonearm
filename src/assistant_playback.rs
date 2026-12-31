@@ -123,12 +123,12 @@ pub(crate) fn said(app: &App) -> Value {
 }
 
 impl App {
-    fn shuffle_said(&self) -> &'static str {
+    pub(crate) fn shuffle_said(&self) -> &'static str {
         let on = self.ui.get_shuffle();
         SHUFFLES[if !on { 0 } else if self.ui.get_smart_shuffle() { 2 } else { 1 }]
     }
 
-    fn repeat_said(&self) -> &'static str {
+    pub(crate) fn repeat_said(&self) -> &'static str {
         REPEATS.into_iter().find(|(_, mode)| mode.number() == self.ui.get_repeat()).map_or("off", |(name, _)| name)
     }
 

@@ -146,6 +146,15 @@ impl App {
     }
 }
 
+/// The devices a Stream Deck key can be for, as its settings page lists them.
+pub(crate) fn names() -> Result<Value, String> {
+    let spots = ask(|app| app.spots())?;
+    let one = |s: Spot| json!({ "id": s.name, "title": s.name, "kind": s.kind });
+    let (cast, own): (Vec<Spot>, Vec<Spot>) = spots.into_iter().partition(|s| matches!(s.place, Place::Cast(_)));
+    let group = |name: &str, spots: Vec<Spot>| json!({ "name": name, "lists": spots.into_iter().map(one).collect::<Vec<_>>() });
+    Ok(json!([group("Your devices", own), group("Speakers and TVs", cast)]))
+}
+
 pub(crate) fn list() -> Result<String, String> {
     let lines = ask(|app| app.spots())?;
     let line = |s: Spot| match s.place {

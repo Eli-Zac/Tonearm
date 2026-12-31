@@ -1,6 +1,6 @@
 <!DOCTYPE html>
-<!-- What a Play this key plays, chosen in the Stream Deck app. The plugin
-     (stream_deck_plugin.rs) sends the lists. -->
+<!-- What a key is for, such as the list a Play this key plays, chosen in the
+     Stream Deck app. The plugin (stream_deck_plugin.rs) sends the choices. -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -13,13 +13,20 @@
 </style>
 </head>
 <body>
-<label for="list">Plays</label>
+<label for="list" id="label"></label>
 <select id="list" disabled></select>
-<p id="note">Press to play it, hold to shuffle it.</p>
+<p id="note"></p>
 <script>
   const list = document.getElementById("list");
   const note = document.getElementById("note");
-  const hint = note.textContent;
+  // By the end of the key's id: its label, what to choose, and what it does.
+  const KEYS = {
+    list: ["Plays", "Choose a playlist or mix", "Press to play it, hold to shuffle it."],
+    device: ["Device", "Choose a device", "Press to move the music there, and again to bring it back to this computer. A device shows here while it's on with Tonearm open."],
+    sleep: ["Length", "", "Press to start the timer, and again to turn it off."],
+    show: ["Opens", "", "Press to open it, and again to close it."],
+  };
+  let hint = "", ask_for = "";
   let socket, uuid, action, chosen = {}, known = new Map();
 
   function option(one) {
@@ -31,9 +38,10 @@
   function show(groups) {
     known = new Map();
     list.replaceChildren();
-    if (!chosen.id) list.append(new Option("Choose a playlist or mix", ""));
+    if (!chosen.id && ask_for) list.append(new Option(ask_for, ""));
     for (const group of groups) {
       if (!group.lists.length) continue;
+      if (!group.name) { list.append(...group.lists.map(option)); continue; }
       const made = document.createElement("optgroup");
       made.label = group.name;
       made.append(...group.lists.map(option));
@@ -41,7 +49,7 @@
     }
     // One no longer among them, as a mix from another day.
     if (chosen.id && !known.has(chosen.id)) list.prepend(option(chosen));
-    list.value = chosen.id || "";
+    if (chosen.id || ask_for) list.value = chosen.id || "";
     list.disabled = !known.size;
   }
 
@@ -61,8 +69,12 @@
     uuid = id;
     action = key.action;
     chosen = key.payload.settings || {};
+    const [label, first, does] = KEYS[action.split(".").pop()];
+    document.getElementById("label").textContent = label;
+    note.textContent = hint = does;
+    ask_for = first;
     show([]);
-    if (!chosen.id) list.options[0].text = "Loading…";
+    if (list.options[0] && !chosen.id) list.options[0].text = "Loading…";
     socket = new WebSocket("ws://127.0.0.1:" + port);
     socket.onopen = () => {
       socket.send(JSON.stringify({ event: register, uuid }));
@@ -72,8 +84,8 @@
       const told = JSON.parse(message.data);
       if (told.event !== "sendToPropertyInspector") return;
       if (told.payload.closed) {
-        note.textContent = "Open Tonearm to choose what this plays, with Stream Deck turned on in its Settings, Connections.";
-        if (!chosen.id) list.options[0].text = "Tonearm isn't open";
+        note.textContent = "Open Tonearm to choose, with Stream Deck turned on in its Settings, Connections.";
+        if (!chosen.id && list.options[0]) list.options[0].text = "Tonearm isn't open";
         setTimeout(ask, 2000);
       } else {
         note.textContent = hint;

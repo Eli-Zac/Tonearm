@@ -33,6 +33,22 @@ pub(crate) fn show(view: &str, on: bool) -> Result<String, String> {
 }
 
 impl App {
+    /// The views open now, as `VIEWS` names them. None but the mini player
+    /// while the window is out of sight.
+    pub(crate) fn views_open(&self) -> Vec<&'static str> {
+        let ui = &self.ui;
+        let hidden = self.hidden.get() || ui.window().is_minimized();
+        let open = |view: &str, panel: Option<i32>| match (view, panel) {
+            ("mini_player", _) => self.mini_open(),
+            _ if hidden => false,
+            (_, Some(panel)) => ui.get_panel() == panel,
+            ("full_screen", _) => ui.get_song_full() || ui.get_video_full(),
+            ("expanded", _) => ui.get_np_expanded(),
+            _ => !ui.get_menu_collapsed(),
+        };
+        VIEWS.iter().filter(|(view, _, panel)| open(view, *panel)).map(|(view, ..)| *view).collect()
+    }
+
     fn assistant_shows(self: &Rc<Self>, view: &str, panel: Option<i32>, on: bool) -> Result<(), String> {
         let ui = &self.ui;
         let song = matches!(view, "full_screen" | "expanded" | "mini_player");

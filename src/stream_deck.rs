@@ -22,6 +22,8 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
+use tonearm_core::dj::live;
+use tonearm_core::queue::Step;
 
 /// Where the open Tonearm listens, and the key to it.
 pub const LINK: &str = "stream-deck-link";
@@ -62,7 +64,7 @@ fn this_app() -> Result<String, String> {
 fn files() -> Result<Vec<(String, Vec<u8>)>, String> {
     let keys: Vec<Value> = ACTIONS
         .iter()
-        .map(|(_, id, name, about)| {
+        .map(|(action, id, name, about)| {
             let mut key = json!({
                 "UUID": format!("{ID}.{id}"),
                 "Name": name,
@@ -72,7 +74,7 @@ fn files() -> Result<Vec<(String, Vec<u8>)>, String> {
                 "UserTitleEnabled": false,
                 "States": [{ "Image": format!("{id}-key"), "ShowTitle": false }],
             });
-            if *id == "list" {
+            if action.has_choice() {
                 key["PropertyInspectorPath"] = json!("choose.html");
             }
             key
@@ -208,13 +210,22 @@ fn serve(stream: TcpStream, key: &str, stop: &AtomicBool, client: &Arc<Client>) 
     // Ends with the connection.
     let _ = std::thread::Builder::new().name("stream-deck-keys".into()).spawn(move || {
         while let Some(asked) = read(&mut lines) {
+            if asked["do"] == "devices" {
+                let _ = pressed.send(Some(json!({ "devices": crate::assistant_devices::names().unwrap_or_default() })));
+                continue;
+            }
             if asked["do"] == "lists" {
                 let (client, answer) = (client.clone(), pressed.clone());
                 std::thread::spawn(move || answer.send(Some(json!({ "lists": lists(&client) }))));
                 continue;
             }
-            let _ = ask(move |app| carry_out(app, &asked));
-            let _ = pressed.send(None);
+            // Moving to another device takes a while, and holds up no key.
+            if asked["do"] == "device" {
+                let answer = pressed.clone();
+                std::thread::spawn(move || done(&answer, &asked));
+            } else {
+                done(&pressed, &asked);
+            }
         }
         let _ = pressed.send(Some(Value::Null));
     });
@@ -245,16 +256,32 @@ fn serve(stream: TcpStream, key: &str, stop: &AtomicBool, client: &Arc<Client>) 
 /// What the keys show.
 fn showing(app: &Rc<App>) -> Value {
     let ui = &app.ui;
+    let mut more = json!({
+        "song": null,
+        "from": "",
+        "volume": ui.get_connect_volume().then(|| (ui.get_volume() * 100.0).round() as u8),
+        "sleep": ui.get_sleep_text().as_str(),
+        "views": app.views_open(),
+    });
     if !ui.get_has_track() {
-        return json!({ "song": null, "from": "" });
+        return more;
     }
-    let (cover, next, previous) = {
+    let seconds = tonearm_core::words::clock_parse(ui.get_duration_text().as_str()).unwrap_or(0) as f32;
+    // Until the next song starts to mix in, or this one ends.
+    let left = ((ui.get_fade_from() - ui.get_progress()).max(0.0) * seconds).ceil();
+    let (cover, next, previous, coming, repeats) = {
         let player = app.player.borrow();
         let queue = &player.queue;
         let cover = |at: Option<usize>| at.and_then(|at| queue.items().get(at)).map(|item| item.thumb.clone());
-        (cover(Some(queue.index())), cover(queue.follows()), cover(queue.index().checked_sub(1)))
+        // Where Next goes, even while one song repeats.
+        let after = match queue.next() {
+            Step::Play(at) if at != queue.index() => Some(at),
+            _ => None,
+        };
+        let coming = after.and_then(|at| queue.items().get(at)).map(|item| item.title.clone());
+        (cover(Some(queue.index())), cover(after), cover(queue.index().checked_sub(1)), coming, queue.follows().is_none())
     };
-    json!({
+    let song = json!({
         "song": ui.get_track_title().as_str(),
         "cover": cover,
         "next": next,
@@ -264,15 +291,99 @@ fn showing(app: &Rc<App>) -> Value {
         // In steps of the bar, so a key is only drawn again when it moves.
         "place": (ui.get_progress().clamp(0.0, 1.0) * crate::stream_deck_keys::STEPS) as u8,
         "from": app.shown_from(),
-    })
+        "coming": coming,
+        // A song that repeats never gets to it.
+        "left": if repeats { String::new() } else { tonearm_core::words::clock_seconds(left) },
+        "on": app.playing_on(),
+        "shuffle": app.shuffle_said(),
+        "repeat": app.repeat_said(),
+        "vocals": ui.get_singing_available().then(|| (ui.get_singing() * 100.0).round() as u8),
+    });
+    if let (Some(all), Value::Object(song)) = (more.as_object_mut(), song) {
+        all.extend(song);
+    }
+    more
 }
 
-/// Does what a key asked for.
-fn carry_out(app: &Rc<App>, asked: &Value) {
+/// Carries out what a key asked for, and answers when it couldn't.
+fn done(answer: &mpsc::Sender<Option<Value>>, asked: &Value) {
+    if let Err(why) = carry_out(asked) {
+        eprintln!("a Stream Deck key: {why}");
+        let _ = answer.send(Some(json!({ "failed": asked["key"] })));
+    }
+    let _ = answer.send(None);
+}
+
+/// Does what a key asked for. Off the UI thread, as some of it waits.
+fn carry_out(asked: &Value) -> Result<(), String> {
+    let text = |name: &str| asked[name].as_str().unwrap_or_default().to_string();
+    match asked["do"].as_str().unwrap_or_default() {
+        "device" => {
+            // There already: back to this computer.
+            let (name, on) = (text("name"), ask(|app| app.playing_on())?);
+            crate::assistant_devices::play_on(if name == on { "this computer" } else { &name }).map(|_| ())
+        }
+        "sleep" => {
+            let id = text("id");
+            let set = match id.parse::<u64>() {
+                _ if ask(|app| !app.ui.get_sleep_text().is_empty())? => json!({ "minutes": 0 }),
+                Ok(minutes) => json!({ "minutes": minutes }),
+                Err(_) => json!({ "end_of": id }),
+            };
+            crate::assistant_playback::sleep_timer(&set).map(|_| ())
+        }
+        "view" => {
+            let id = text("id");
+            let named = id.clone();
+            let open = ask(move |app| {
+                let open = app.views_open().iter().any(|view| *view == named);
+                if !open && named != "mini_player" {
+                    app.show_window();
+                }
+                open
+            })?;
+            crate::assistant_window::show(&id, !open).map(|_| ())
+        }
+        _ => {
+            let asked = asked.clone();
+            ask(move |app| press(app, &asked))?
+        }
+    }
+}
+
+/// What a key does at once, on the UI thread.
+fn press(app: &Rc<App>, asked: &Value) -> Result<(), String> {
     let playing = app.ui.get_has_track();
     match asked["do"].as_str().unwrap_or_default() {
         "show" => app.show_window(),
+        "dj" => {
+            app.show_window();
+            app.dj_show();
+        }
+        "volume" => {
+            if !app.ui.get_connect_volume() {
+                return Err("the device playing keeps its volume to itself".into());
+            }
+            app.set_volume(app.ui.get_volume() + asked["by"].as_f64().unwrap_or(0.0) as f32 / 100.0);
+        }
+        "shuffle" | "repeat" => {
+            if app.party_showing() || app.ui.get_connect_remote() == "" && app.player.borrow().queue.dj() {
+                return Err("the Party's host or Tonearm DJ picks what comes next".into());
+            }
+            if asked["do"] == "shuffle" { app.toggle_shuffle() } else { app.cycle_repeat() }
+        }
+        "vocals" if playing => {
+            app.show_singing();
+            if !app.ui.get_singing_available() {
+                return Err("the vocals can't be turned down where this plays".into());
+            }
+            app.toggle_singing();
+        }
         "play" => {
+            // Its picker says what it still needs, as an account.
+            if asked["id"] == live::ID && !live::open() {
+                app.show_window();
+            }
             let text = |name: &str| asked[name].as_str().unwrap_or_default().to_string();
             let item = Item { kind: Kind::Playlist, title: text("title"), thumb: text("cover"), browse_id: Some(text("id")), ..Item::default() };
             app.change_by("Stream Deck");
@@ -295,6 +406,7 @@ fn carry_out(app: &Rc<App>, asked: &Value) {
         }
         _ => {}
     }
+    Ok(())
 }
 
 /// What a Play this key can play: today's Tonearm Mixes, then your
