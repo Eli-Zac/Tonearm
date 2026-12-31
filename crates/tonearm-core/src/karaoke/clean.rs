@@ -52,10 +52,12 @@ pub fn pick(preset: usize) {
     ONLY.store(preset == 3, Ordering::Relaxed);
 }
 
-/// Swearing a clean version leaves out, beyond what makes a song explicit.
-const MORE: [&str; 29] = [
+/// Swearing and sex a clean version leaves out, beyond what makes a song explicit.
+const MORE: &[&str] = &[
     "ass", "asses", "badass", "dumbass", "jackass", "dick", "dicks", "cock", "cocks", "hoe", "hoes", "tits", "titties", "bastard", "bastards",
     "goddamn", "wanker", "wankers", "twat", "twats", "prick", "pricks", "faggot", "faggots", "fag", "puta", "puto", "merde", "scheiße",
+    "cum", "cums", "cummin", "cumming", "cumshot", "jizz", "blowjob", "blowjobs", "handjob", "clit", "dildo", "coochie", "titty", "boner",
+    "niggaz", "biatch", "bitching", "bitchass", "shitting", "horseshit", "dipshit", "cocksucker", "cocksuckers", "thot", "thots", "goddam",
 ];
 
 /// Whether a clean version leaves `word` out. Lyrics may have starred it, or
@@ -194,10 +196,10 @@ mod tests {
 
     #[test]
     fn only_swearing_is_foul() {
-        for word in ["Shit,", "bitch-ass", "f***", "(fuckin')", "dick", "****?"] {
+        for word in ["Shit,", "bitch-ass", "f***", "(fuckin')", "dick", "****?", "cummin'"] {
             assert!(foul(word), "{word}");
         }
-        for word in ["class", "damn", "*", "Dickens", "assume", ""] {
+        for word in ["class", "damn", "*", "Dickens", "assume", "cumin", "document", ""] {
             assert!(!foul(word), "{word}");
         }
     }
