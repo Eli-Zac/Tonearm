@@ -54,21 +54,21 @@ class DownloadService : Service() {
                 seen = version
                 val marks = core.downloadMarks()
                 // Those waiting for Wi-Fi go on by themselves once it is there.
-                if (marks.busy.isEmpty() || marks.waiting.isNotEmpty()) {
+                val left = marks.busy.size + marks.finding.toInt()
+                if (left == 0 || marks.waiting.isNotEmpty()) {
                     stopForeground(STOP_FOREGROUND_REMOVE)
                     stopSelf()
                     return
                 }
                 // A batch grows as more is asked for; it counts what has
                 // landed since this service started.
-                val left = marks.busy.size
                 if (left + done > total) total = left + done
                 done = total - left
-                val first = marks.busy.first()
+                val first = marks.busy.firstOrNull()
                 // Closed meanwhile, it would leave a notification behind.
                 if (gone) return
                 getSystemService(NotificationManager::class.java)
-                    .notify(ID, notification(left, first.progress, core.downloadTitle(first.videoId)))
+                    .notify(ID, notification(left, first?.progress ?: 0f, first?.let { core.downloadTitle(it.videoId) } ?: "Finding songs"))
             }
             worker.postDelayed(this, 1000)
         }

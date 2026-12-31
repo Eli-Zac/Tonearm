@@ -32,6 +32,9 @@ pub struct DownloadMarks {
     /// What those on their way are waiting for, such as "Waiting for
     /// Wi-Fi". Empty while they come.
     pub waiting: String,
+    /// How many songs of Spotify playlists are still to be found before they
+    /// download.
+    pub finding: u32,
     /// As `downloads_version` was when these were read.
     pub version: u64,
 }
@@ -109,7 +112,7 @@ impl Tonearm {
             .map(|id| DownloadProgress { progress: offline::progress(&id), video_id: id })
             .collect();
         let waiting = offline::held().map_or("", Held::words);
-        DownloadMarks { saved, busy, lists: lists::ids(), waiting: waiting.into(), version }
+        DownloadMarks { saved, busy, lists: lists::ids(), waiting: waiting.into(), finding: lists::finding() as u32, version }
     }
 
     /// The download button of the page with these songs, `list` its page id.

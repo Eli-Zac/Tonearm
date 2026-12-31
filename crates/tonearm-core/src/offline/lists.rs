@@ -10,6 +10,7 @@ use crate::innertube::Client;
 use crate::spotify::{self, Track};
 use serde_json::{json, Value};
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, Once, OnceLock, PoisonError};
 use std::time::Duration;
 
@@ -32,6 +33,9 @@ struct List {
     /// When it was downloaded, and last found up to date, in Unix seconds.
     at: u64,
     checked: u64,
+    /// Its downloads were cancelled while its songs were still being found:
+    /// those found later stay away too.
+    stopped: bool,
 }
 
 impl List {
@@ -41,6 +45,16 @@ impl List {
 
     fn has(&self, video_id: &str) -> bool {
         self.songs.iter().any(|id| id == video_id) && !self.skipped.iter().any(|id| id == video_id)
+    }
+
+    /// Puts songs found since in it, in its order, and leaves out none it had.
+    fn join(&mut self, now: Vec<String>, here: impl Fn(&str) -> bool) {
+        if self.stopped {
+            let new = now.iter().filter(|id| !self.songs.contains(id) && !self.skipped.contains(id) && !here(id));
+            let new: Vec<String> = new.cloned().collect();
+            self.skipped.extend(new);
+        }
+        self.songs = joined(&self.songs, now);
     }
 }
 
@@ -67,6 +81,7 @@ fn read(text: &str) -> Vec<List> {
             skipped: ids(list, "skipped"),
             at: list["at"].as_u64().unwrap_or(0),
             checked: list["checked"].as_u64().unwrap_or(0),
+            stopped: list["stopped"].as_bool().unwrap_or(false),
         })
         .filter(|list| !list.id().is_empty())
         .collect()
@@ -74,7 +89,7 @@ fn read(text: &str) -> Vec<List> {
 
 fn write(lists: &[List]) -> String {
     let lists = lists.iter().map(|list| {
-        json!({ "item": list.item.to_json(), "songs": list.songs, "skipped": list.skipped, "at": list.at, "checked": list.checked })
+        json!({ "item": list.item.to_json(), "songs": list.songs, "skipped": list.skipped, "at": list.at, "checked": list.checked, "stopped": list.stopped })
     });
     Value::from(lists.collect::<Vec<_>>()).to_string()
 }
@@ -106,45 +121,64 @@ pub fn is_kept(id: &str) -> bool {
     lists().iter().any(|list| list.id() == id)
 }
 
-/// The lists asked for whose songs are still being looked up, and how many
-/// of those are known to be left.
-static ASKED: Mutex<Vec<(String, usize)>> = Mutex::new(Vec::new());
+/// A list whose songs are being looked up.
+struct Search {
+    ticket: u64,
+    id: String,
+    /// How many songs are known to be left.
+    left: usize,
+    /// Nothing it finds will download.
+    quiet: bool,
+}
 
-fn asked() -> MutexGuard<'static, Vec<(String, usize)>> {
-    ASKED.lock().unwrap_or_else(PoisonError::into_inner)
+static SEARCHES: Mutex<Vec<Search>> = Mutex::new(Vec::new());
+
+fn searches() -> MutexGuard<'static, Vec<Search>> {
+    SEARCHES.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// How many of a list's songs are still to be found. None for one that isn't
 /// being looked up.
 pub(super) fn to_find(id: &str) -> Option<usize> {
-    asked().iter().find(|(asked, _)| asked == id).map(|(_, left)| *left)
+    searches().iter().find(|search| search.id == id && !search.quiet).map(|search| search.left)
 }
 
-/// Marks a list as asked for until it goes.
-struct Asked(String);
+/// How many songs of all lists are still to be found before they download.
+pub fn finding() -> usize {
+    searches().iter().filter(|search| !search.quiet).map(|search| search.left).sum()
+}
+
+/// Marks a list as asked for until it goes. The search ends early once its
+/// mark is taken away.
+struct Asked {
+    id: String,
+    ticket: u64,
+}
 
 impl Asked {
-    fn new(id: String) -> Self {
-        asked().push((id.clone(), 0));
+    fn new(id: String, quiet: bool) -> Self {
+        static LAST: AtomicU64 = AtomicU64::new(0);
+        let ticket = LAST.fetch_add(1, Ordering::Relaxed);
+        searches().push(Search { ticket, id: id.clone(), left: 0, quiet });
         EVENTS.emit(Event::Changed);
-        Asked(id)
+        Asked { id, ticket }
     }
 
     fn left(&self, songs: usize) {
-        if let Some((_, left)) = asked().iter_mut().find(|(id, _)| *id == self.0) {
-            *left = songs;
+        if let Some(search) = searches().iter_mut().find(|search| search.ticket == self.ticket) {
+            search.left = songs;
         }
         EVENTS.emit(Event::Changed);
+    }
+
+    fn goes_on(&self) -> bool {
+        searches().iter().any(|search| search.ticket == self.ticket)
     }
 }
 
 impl Drop for Asked {
     fn drop(&mut self) {
-        let mut asked = asked();
-        if let Some(at) = asked.iter().position(|(id, _)| *id == self.0) {
-            asked.remove(at);
-        }
-        drop(asked);
+        searches().retain(|search| search.ticket != self.ticket);
         EVENTS.emit(Event::Changed);
     }
 }
@@ -153,9 +187,9 @@ impl Drop for Asked {
 /// that weren't here yet. Blocks on the network for what is in it, but not
 /// for finding a Spotify list's songs, which goes on by itself.
 pub fn download(client: &Client, http: &ureq::Agent, item: &Item) -> Result<Vec<Item>, String> {
-    let _asked = match id_of(item).map(Asked::new) {
-        Some(asked) if spotify::has_songs(&asked.0) => {
-            let tracks = spotify_songs(http, &asked.0)?;
+    let _asked = match id_of(item).map(|id| Asked::new(id, false)) {
+        Some(asked) if spotify::has_songs(&asked.id) => {
+            let tracks = spotify_songs(http, &asked.id)?;
             return download_spotify(client, http, item, asked, tracks);
         }
         asked => asked,
@@ -178,7 +212,7 @@ fn keep(http: &ureq::Agent, item: &Item, songs: Vec<Item>, to_come: usize) -> (V
     let before = {
         let mut lists = lists();
         let before = lists.iter().position(|list| list.id() == id).map(|at| lists.remove(at).songs);
-        lists.push(List { item, songs: video_ids(&songs), skipped: Vec::new(), at: now(), checked });
+        lists.push(List { item, songs: video_ids(&songs), skipped: Vec::new(), at: now(), checked, stopped: false });
         save(&lists);
         before.unwrap_or_default()
     };
@@ -220,9 +254,8 @@ fn download_spotify(client: &Client, http: &ureq::Agent, item: &Item, asked: Ask
         fresh.extend(missing.iter().map(|track| spotify::song_item(track, None)));
         let client = client.clone();
         let _ = std::thread::Builder::new().name("spotify-list".into()).spawn(move || {
-            find_rest(&client, &asked.0, &tracks, |left, songs, places| {
+            find_rest(&client, &asked, &tracks, |songs, places| {
                 waiting::join(batch, songs, Why::List, places);
-                asked.left(left);
             });
         });
     }
@@ -230,31 +263,31 @@ fn download_spotify(client: &Client, http: &ureq::Agent, item: &Item, asked: Ask
 }
 
 /// Looks for the songs of a Spotify list not looked for yet, a few at a time,
-/// and adds those it finds to the list. `came` hears how many are left, the
-/// ones found, and how many were looked for. Stops once the list is let go of.
-/// Blocks.
-fn find_rest(client: &Client, id: &str, tracks: &[Track], mut came: impl FnMut(usize, Vec<Item>, usize)) {
+/// and adds those it finds to the list. `came` hears the ones found and how
+/// many were looked for. Stops once the list is let go of or its downloads
+/// are cancelled. Blocks.
+fn find_rest(client: &Client, asked: &Asked, tracks: &[Track], mut came: impl FnMut(Vec<Item>, usize)) {
+    let id = &asked.id;
     let missing = not_looked_for(tracks);
     let mut left = missing.len();
     for few in missing.chunks(FEW) {
-        if !is_kept(id) {
-            came(0, Vec::new(), left);
+        if !asked.goes_on() || !is_kept(id) {
+            came(Vec::new(), left);
             return;
         }
         spotify::match_all(client, few, |_| {});
         left -= few.len();
         add(id, &found(tracks));
-        came(left, wanted(id, found(few)), few.len());
+        came(wanted(id, found(few)), few.len());
+        asked.left(left);
     }
     checked(id);
 }
 
-/// Puts songs found since in a list, in its order, and leaves out none it
-/// had.
 fn add(id: &str, songs: &[Item]) {
     let mut lists = lists();
     if let Some(list) = lists.iter_mut().find(|list| list.id() == id) {
-        list.songs = joined(&list.songs, video_ids(songs));
+        list.join(video_ids(songs), super::is_downloaded);
         save(&lists);
     }
 }
@@ -290,11 +323,11 @@ fn update_spotify(client: &Client, id: &str) {
     waiting::queue(wanted(id, found(&tracks)), Why::Upkeep);
     let missing = not_looked_for(&tracks).len();
     if missing > 0 {
-        let asked = Asked::new(id.to_string());
+        let stopped = lists().iter().any(|list| list.id() == id && list.stopped);
+        let asked = Asked::new(id.to_string(), stopped);
         asked.left(missing);
-        find_rest(client, id, &tracks, |left, songs, _| {
+        find_rest(client, &asked, &tracks, |songs, _| {
             waiting::queue(songs, Why::Upkeep);
-            asked.left(left);
         });
     }
     if not_looked_for(&tracks).is_empty() {
@@ -322,6 +355,7 @@ pub fn forget(id: &str) -> usize {
         save(&lists);
         list
     };
+    searches().retain(|search| search.id != id);
     let unneeded = unneeded(&list.songs);
     let waiting = waiting::cancel_unless_asked(&unneeded);
     let gone = only_for_lists(unneeded);
@@ -572,6 +606,7 @@ pub(super) fn changed(id: &str, songs: Vec<Item>) {
         let Some(list) = lists.iter_mut().find(|list| list.id() == id) else { return };
         let (new, lost) = take(list, &video_ids(&songs));
         list.checked = now();
+        list.stopped = false;
         save(&lists);
         (new, lost)
     };
@@ -583,10 +618,21 @@ pub(super) fn changed(id: &str, songs: Vec<Item>) {
 /// Takes everything still to come out of the line. Songs of lists stay away
 /// from now on; smart downloads are picked again another day.
 pub fn cancel_all() {
+    stop_searches();
     let asked = waiting::waiting_for(|why| why != Why::Upkeep);
     let all = waiting::queued().into_iter().collect();
     skip(&asked);
     waiting::cancel(&all);
+}
+
+fn stop_searches() {
+    let stopped: Vec<Search> = std::mem::take(&mut *searches());
+    let mut lists = lists();
+    for list in lists.iter_mut().filter(|list| stopped.iter().any(|search| search.id == list.id())) {
+        list.stopped = true;
+        list.checked = now();
+    }
+    save(&lists);
 }
 
 /// Gives `list` the songs it has now. Those to have here, and those it lost.
@@ -617,7 +663,7 @@ mod tests {
     fn list(songs: &[&str], skipped: &[&str]) -> List {
         let strings = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
         let item = Item { kind: Kind::Playlist, title: "Mine".into(), browse_id: Some("VLPL1".into()), ..Item::default() };
-        List { item, songs: strings(songs), skipped: strings(skipped), at: 5, checked: 6 }
+        List { item, songs: strings(songs), skipped: strings(skipped), at: 5, checked: 6, stopped: false }
     }
 
     #[test]
@@ -635,7 +681,7 @@ mod tests {
 
     #[test]
     fn lists_come_back_as_they_were() {
-        let lists = [list(&["a", "b"], &["b"])];
+        let lists = [list(&["a", "b"], &["b"]), List { stopped: true, ..list(&["c"], &[]) }];
         assert_eq!(read(&write(&lists)), lists);
         assert!(read("").is_empty());
     }
@@ -651,6 +697,35 @@ mod tests {
     fn songs_found_later_take_their_place_and_none_is_lost() {
         let ids = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
         assert_eq!(joined(&ids(&["a", "c", "x"]), ids(&["a", "b", "c"])), ["a", "b", "c", "x"]);
+    }
+
+    #[test]
+    fn songs_found_after_a_cancel_stay_away() {
+        let ids = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+        let mut mine = List { stopped: true, ..list(&["a", "b"], &["b"]) };
+        mine.join(ids(&["a", "b", "c", "d"]), |id| id == "d");
+        assert_eq!(mine.songs, ["a", "b", "c", "d"]);
+        assert_eq!(mine.skipped, ["b", "c"], "d is here already");
+        mine.stopped = false;
+        mine.join(ids(&["e"]), |_| false);
+        assert!(mine.has("e"));
+    }
+
+    #[test]
+    fn a_search_ends_with_its_own_mark_alone() {
+        let (id, quiet) = ("spotify:playlist:marks", "spotify:playlist:quiet");
+        let first = Asked::new(id.into(), false);
+        first.left(5);
+        assert_eq!(to_find(id), Some(5));
+        searches().retain(|search| search.id != id);
+        let second = Asked::new(id.into(), false);
+        second.left(3);
+        assert!(!first.goes_on() && second.goes_on());
+        first.left(9);
+        drop(first);
+        assert_eq!(to_find(id), Some(3), "asked for again, the old search changes nothing");
+        let _quiet = Asked::new(quiet.into(), true);
+        assert_eq!(to_find(quiet), None);
     }
 
     /// Live: every song of a Spotify list joins the downloads, and its button
@@ -670,7 +745,7 @@ mod tests {
         let client = Client::new();
         let item = Item { kind: Kind::Playlist, title: "Test".into(), browse_id: Some(id.into()), ..Item::default() };
         let first = spotify::find(&client, &tracks[1]).and_then(|song| song.video_id).expect("the first match");
-        let coming = download_spotify(&client, &crate::innertube::agent(Duration::from_secs(20)), &item, Asked::new(id.into()), tracks.clone()).unwrap();
+        let coming = download_spotify(&client, &crate::innertube::agent(Duration::from_secs(20)), &item, Asked::new(id.into(), false), tracks.clone()).unwrap();
         println!("{} to come; {:?}", coming.len(), page::of(Some(id), &[first.clone()]).map(|now| (now.step, now.far)));
         assert_eq!(coming.len(), 4);
         while to_find(id).is_some() {

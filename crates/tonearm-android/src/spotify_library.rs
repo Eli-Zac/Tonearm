@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tonearm_core::innertube::{self, model};
+use tonearm_core::offline;
 use tonearm_core::queue::{shuffled, Queue};
 use tonearm_core::spotify::{self, Track};
 
@@ -51,6 +52,21 @@ impl Matching {
             focus: 0,
             workers: 0,
         }
+    }
+
+    /// A downloaded playlist's songs, read from the phone: all found.
+    fn here(songs: &[model::Item]) -> Self {
+        let track = |song: &model::Item| Track {
+            id: song.video_id.clone().unwrap_or_default(),
+            title: song.title.clone(),
+            artists: song.artists.iter().map(|(name, _)| name.clone()).collect(),
+            album: song.album.as_ref().map(|(name, _)| name.clone()).unwrap_or_default(),
+            thumb: song.thumb.clone(),
+            duration_ms: (song.duration_secs() * 1000.0) as u64,
+            explicit: song.explicit,
+            ..Track::default()
+        };
+        Matching { answers: songs.iter().map(|song| Some(Some(song.clone()))).collect(), ..Matching::new(songs.iter().map(track).collect()) }
     }
 
     /// The next song to look for.
@@ -135,10 +151,19 @@ impl Tonearm {
         self.service_settings.lock().unwrap().spotify_cookie.clone()
     }
 
-    /// A Spotify playlist's page, or Liked Songs', for `browse`.
+    /// A Spotify playlist's page, or Liked Songs', for `browse`. A downloaded
+    /// one that can't be had, as with no connection, opens from what is here.
     pub(crate) fn spotify_page(&self, id: &str) -> Result<Page, TonearmError> {
         let http = innertube::agent(Duration::from_secs(20));
-        let (page, tracks) = spotify::page(&http, &self.spotify_cookie(), id).map_err(said)?;
+        let (page, tracks) = match spotify::page(&http, &self.spotify_cookie(), id) {
+            Ok(came) => came,
+            Err(error) => {
+                let page = offline::lists::here(id).ok_or_else(|| said(error))?;
+                let here = Matching::here(&page.shelves[0].items);
+                self.spotify.lock().unwrap().jobs.insert(id.to_string(), Arc::new(Mutex::new(here)));
+                return Ok(pages::page(&page));
+            }
+        };
         let mut state = self.spotify.lock().unwrap();
         let same = state.jobs.get(id).is_some_and(|job| {
             let job = job.lock().unwrap();

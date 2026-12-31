@@ -27,7 +27,7 @@ class DownloadsJob : JobService() {
         work = CoroutineScope(Dispatchers.IO).launch {
             val core = tonearmCore
             core.updateDownloads()
-            while (core.downloadMarks().let { it.busy.isNotEmpty() && it.waiting.isEmpty() }) delay(2000)
+            while (core.downloadMarks().let { (it.busy.isNotEmpty() || it.finding > 0u) && it.waiting.isEmpty() }) delay(2000)
             jobFinished(params, false)
         }
         return true

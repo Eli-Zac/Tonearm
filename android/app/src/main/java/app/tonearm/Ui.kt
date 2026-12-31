@@ -1783,15 +1783,16 @@ fun PageHeader(
                         actions.setSaved(playlist, !isSaved, header.title)
                     }
                 }
+                val downloads = !header.banner && header.label != "Artist"
                 // Download, after save, as Spotify has it: an album's or
                 // playlist's songs, kept up to date from then on.
                 // Once it is, a tap offers to delete them again; with some
                 // missing and none on their way, it fetches those.
-                if (!header.banner && spotify == null && LocalBones.current) HeroIcon(Icons.download) {}
-                else if (!header.banner && spotify == null) {
-                    val downloads = LocalDownloads.current
+                if (downloads && LocalBones.current) HeroIcon(Icons.download) {}
+                else if (downloads) {
+                    val marks = LocalDownloads.current
                     var removing by remember { mutableStateOf(false) }
-                    val kept = pageId?.takeIf { it in downloads.lists }
+                    val kept = pageId?.takeIf { it in marks.lists }
                     HeaderDownload(pageId, songs, Modifier.weight(1f, fill = false)) { step ->
                         when {
                             step == DownloadStep.SAVED || step == DownloadStep.COMING && kept != null -> removing = true
@@ -1800,7 +1801,7 @@ fun PageHeader(
                         }
                     }
                     if (removing) {
-                        val count = songs.count { downloads.isSaved(it.videoId) }
+                        val count = songs.count { marks.isSaved(it.videoId) }
                         ConfirmDialog(
                             title = "Remove downloads?",
                             text = if (kept != null) "${header.title} will no longer be saved on this phone. Songs you downloaded by themselves stay."
@@ -1813,8 +1814,7 @@ fun PageHeader(
                         }
                     }
                 }
-                // A Spotify playlist has only play and shuffle: its menu is
-                // for YouTube Music's.
+                // A Spotify playlist has no menu: that is for YouTube Music's.
                 if (pin != null) SideEffect { pin.saved = saved; pin.followed = followed }
                 // The page's menu is at the top right (`CornerButtons`).
                 if (spotify == null && (pin == null || slim)) HeroIcon(Icons.dots, filled = true) {

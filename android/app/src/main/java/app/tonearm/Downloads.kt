@@ -47,6 +47,8 @@ class DownloadState {
     var busy by mutableStateOf(emptyMap<String, Float>())
     /** The page ids of the playlists and albums downloaded whole. */
     var lists by mutableStateOf(emptySet<String>())
+    /** How many Spotify songs are still to be found before they download. */
+    var finding by mutableStateOf(0)
     /** What those on their way wait for, "Waiting for Wi-Fi" say, or empty. */
     var waiting by mutableStateOf("")
     /** The core's count of changes when these were read. */
@@ -56,9 +58,9 @@ class DownloadState {
 
     /** What is on its way, or null with nothing to come. */
     fun coming(): String? = when {
-        busy.isEmpty() -> null
-        waiting.isNotEmpty() -> "$waiting • ${busy.size} to go"
-        else -> "Downloading • ${busy.size} to go"
+        busy.isEmpty() && finding == 0 -> null
+        waiting.isNotEmpty() -> "$waiting • ${busy.size + finding} to go"
+        else -> "Downloading • ${busy.size + finding} to go"
     }
 }
 
@@ -85,7 +87,7 @@ fun rememberDownloads(core: Core, onNote: (String) -> Unit): DownloadState {
     val note by rememberUpdatedState(onNote)
     val context = androidx.compose.ui.platform.LocalContext.current
     // Downloads under way hold the app up, so they finish with it closed.
-    val downloading by remember { derivedStateOf { state.busy.isNotEmpty() && state.waiting.isEmpty() } }
+    val downloading by remember { derivedStateOf { (state.busy.isNotEmpty() || state.finding > 0) && state.waiting.isEmpty() } }
     LaunchedEffect(downloading) { if (downloading) DownloadService.start(context) }
     LaunchedEffect(core) {
         var seen = 0uL
@@ -100,6 +102,7 @@ fun rememberDownloads(core: Core, onNote: (String) -> Unit): DownloadState {
                         state.busy = busy
                         state.lists = lists
                         state.waiting = marks.waiting
+                        state.finding = marks.finding.toInt()
                         state.version = marks.version
                     }
                     core.takeDownloadNotes()
@@ -173,7 +176,9 @@ fun DownloadMark(videoId: String) {
 fun HeaderDownload(pageId: String?, songs: List<Item>, modifier: Modifier = Modifier, onTap: (DownloadStep) -> Unit) {
     val downloads = LocalDownloads.current
     val ids = remember(songs) { songs.mapNotNull { it.videoId } }
-    if (ids.isEmpty()) return
+    // A Spotify playlist's songs get theirs as they are found.
+    val toFind = ids.isEmpty() && songs.isNotEmpty() && pageId?.startsWith("spotify:") == true
+    if (ids.isEmpty() && !toFind) return
     // The core's rule and words, asked again as the marks move. Kept while
     // more of a long page comes in, so the pill doesn't close and open.
     val core = LocalContext.current.tonearmCore
@@ -191,7 +196,7 @@ fun HeaderDownload(pageId: String?, songs: List<Item>, modifier: Modifier = Modi
         percent = now?.percent?.toInt(),
         says = now?.words ?: "Download",
         modifier = modifier,
-        onClick = { now?.let { onTap(it.step) } },
+        onClick = { (now?.step ?: DownloadStep.NOT_YET.takeIf { toFind })?.let(onTap) },
     )
 }
 
