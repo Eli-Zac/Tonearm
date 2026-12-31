@@ -138,7 +138,7 @@ way a Tonearm Connect remote works (see `docs/tonearm-connect.md`).
   live piece (a Durable Object hub with WebSockets). A Party needs the same
   kind of piece, so whichever is built first sets the pattern for the other.
 - **QR codes:** core `account::pair_qr` turns a pairing link into rows of
-  modules, and both apps already draw it on their Pair a device pages. The
+  modules, and both apps already draw it on their Device pairing pages. The
   phone can scan with Google's code scanner, which needs no camera permission
   (`account::pair_code_from_scan`).
 - **Queue:** core `queue::Queue` on Android, and the desktop's own queue in

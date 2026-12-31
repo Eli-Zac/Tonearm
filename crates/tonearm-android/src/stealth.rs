@@ -26,7 +26,7 @@ pub struct StealthView {
     pub friends: bool,
     pub discord: bool,
     pub lastfm: bool,
-    /// Turn off after: its choices' names, and the one picked.
+    /// Auto-off: its choices' names, and the one picked.
     pub off_after: Vec<String>,
     pub off_after_choice: u32,
 }
@@ -69,7 +69,7 @@ impl Tonearm {
         self.stealth_apply(before, true);
     }
 
-    /// Turn off after: a choice of `StealthView::off_after`.
+    /// Auto-off: a choice of `StealthView::off_after`.
     pub fn set_stealth_off_after(&self, choice: u32) {
         let mut config = stealth::config();
         config.off_after = OFF_AFTER_CHOICES.get(choice as usize).copied().unwrap_or(config.off_after);

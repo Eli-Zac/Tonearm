@@ -1390,8 +1390,8 @@ export component AppWindow inherits Window {
     // Which settings page shows. 0 is the main one; under it 7 is
     // Connections, 4 Playback, 3 Appearance, 19 Lyrics, 18 Downloads and
     // storage, 5 Privacy and history and 13 Help. Under Playback 15 is the
-    // Equaliser and 20 What the TV shows; under Lyrics 17 is Sound sync; under
-    // Privacy 12 is Stealth mode and 16 Waiting to send; under Help 14 is
+    // Equaliser and 20 TV display; under Lyrics 17 is Sound sync; under
+    // Privacy 12 is Stealth mode and 16 Unsent plays; under Help 14 is
     // Status line. Under Connections
     // 6 is Tonearm, 2 YouTube Music, 8 Spotify, 9 Last.fm, 10 Discord, 11 AI assistants and 21 Stream Deck.
     property <int> settings-page;
@@ -1524,7 +1524,7 @@ export component AppWindow inherits Window {
     in-out property <int> quality-metered-choice: 1;
     in-out property <int> quality-download-choice: 2;
     callback quality-choice-changed(int, int);
-    // Closing the window: 0 keeps playing in the tray, 1 quits.
+    // Close button: 0 keeps playing in the tray, 1 quits.
     in-out property <int> close-choice: 0;
     callback close-choice-changed(int);
     callback lastfm-connect();
@@ -3860,7 +3860,7 @@ export component AppWindow inherits Window {
                         if root.me-username != "": SettingCard {
                             max-width: 880px;
                             SettingRow {
-                                title: "Show to friends";
+                                title: "Stats sharing";
                                 subtitle: "Your friends can see these Last.fm stats.";
                                 Switch {
                                     on: root.lastfm-show-friends;
@@ -4008,7 +4008,7 @@ export component AppWindow inherits Window {
                             HorizontalLayout {
                                 padding: 20px;
                                 SettingRow {
-                                    title: "Pulse with the bass";
+                                    title: "Bass pulse";
                                     subtitle: "The full screen cover grows a little on each bass hit, in time with the song, once Tonearm has analysed it.";
                                     VerticalLayout {
                                         alignment: center;
@@ -4023,7 +4023,7 @@ export component AppWindow inherits Window {
                             HorizontalLayout {
                                 padding: 20px;
                                 SettingRow {
-                                    title: "Moving pictures on pages";
+                                    title: "Moving pictures";
                                     subtitle: "Album and artist pages play their moving picture from Apple Music, when they have one.";
                                     VerticalLayout {
                                         alignment: center;
@@ -4085,7 +4085,7 @@ export component AppWindow inherits Window {
                         border-radius: Theme.radius;
                         background: #ffffff0a;
                         ChoiceSetting {
-                            title: "Closing the window";
+                            title: "Close button";
                             about: "Keep playing hides Tonearm in the tray by the clock. Click the icon to bring it back, or right click it to quit.";
                             options: ["Keep playing", "Quit"];
                             selected <=> root.close-choice;
@@ -4186,7 +4186,7 @@ export component AppWindow inherits Window {
                         HorizontalLayout {
                             padding: 20px;
                             SettingRow {
-                                title: "Crossfade when you change songs";
+                                title: "Crossfade on skip";
                                 Switch {
                                     on: root.crossfade-manual-choice == 1;
                                     toggled(on) => {
@@ -4213,7 +4213,7 @@ export component AppWindow inherits Window {
                         SettingsDivider { }
                         SubpageRow {
                             grouped: true;
-                            title: "What the TV shows";
+                            title: "TV display";
                             subtitle: "Lyrics, album cover, song titles and up next";
                             clicked => { root.settings-page = 20; }
                         }
@@ -4240,7 +4240,7 @@ export component AppWindow inherits Window {
                     spacing: 14px;
                     alignment: start;
                     Text {
-                        text: "What the TV shows";
+                        text: "TV display";
                         color: Theme.text;
                         font-size: 32px;
                         font-weight: 800;
@@ -4326,7 +4326,7 @@ export component AppWindow inherits Window {
                         background: #ffffff0a;
                         VerticalLayout {
                             ChoiceSetting {
-                                title: "Translate lyrics";
+                                title: "Lyrics translation";
                                 about: "Shows a translation under each line of lyrics. The lyrics' own translation is used when they have one, and Google Translate otherwise.";
                                 options: ["Off", "English", "Spanish", "French", "German", "Italian", "Portuguese", "Russian", "Japanese", "Korean", "Chinese (Simplified)", "Chinese (Traditional)", "Indonesian"];
                                 selected <=> root.translate-choice;
@@ -4336,7 +4336,7 @@ export component AppWindow inherits Window {
                             HorizontalLayout {
                                 padding: 20px;
                                 SettingRow {
-                                    title: "Lyrics on fullscreen videos";
+                                    title: "Full screen video lyrics";
                                     subtitle: "Shows the line being sung along the bottom of a music video while it fills the screen. The lyrics button beside the seek bar there turns it on and off too.";
                                     VerticalLayout {
                                         alignment: center;
@@ -4572,7 +4572,7 @@ export component AppWindow inherits Window {
                         }
                     }
                     LabSection {
-                        title: "Work on songs";
+                        title: "Song work";
                         about: "Finds out things about songs that need a strong computer, and shares them with every listener.";
                         SettingCard {
                             gap: 14px;
@@ -4629,7 +4629,7 @@ export component AppWindow inherits Window {
                                 if root.lab-running: ProgressBar { value: root.lab-value; }
                             }
                             SettingRow {
-                                title: "Work while I'm away";
+                                title: "Background work";
                                 subtitle: "Starts by itself once nobody has used this computer for five minutes, and stops when you're back.";
                                 Switch {
                                     on: root.lab-automatic;
@@ -4897,7 +4897,7 @@ export component AppWindow inherits Window {
                             padding-bottom: 12px;
                             spacing: 8px;
                             SettingRow {
-                                title: "Hide from friends";
+                                title: "Hidden from friends";
                                 subtitle: "Friend activity shows nothing new from you.";
                                 Switch {
                                     on: root.stealth-friends;
@@ -4905,7 +4905,7 @@ export component AppWindow inherits Window {
                                 }
                             }
                             SettingRow {
-                                title: "Hide from Discord";
+                                title: "Hidden from Discord";
                                 subtitle: "Your Discord status doesn't show the song.";
                                 Switch {
                                     on: root.stealth-discord;
@@ -4913,7 +4913,7 @@ export component AppWindow inherits Window {
                                 }
                             }
                             SettingRow {
-                                title: "Hide from Last.fm";
+                                title: "Hidden from Last.fm";
                                 subtitle: "Songs aren't scrobbled or shown as now playing.";
                                 Switch {
                                     on: root.stealth-lastfm;
@@ -4927,7 +4927,7 @@ export component AppWindow inherits Window {
                         border-radius: Theme.radius;
                         background: #ffffff0a;
                         ChoiceSetting {
-                            title: "Turn off after";
+                            title: "Auto-off";
                             about: "Stealth mode turns itself off once nothing has played for this long.";
                             options: ["5 minutes without playing", "10 minutes without playing", "30 minutes without playing", "1 hour without playing"];
                             selected <=> root.stealth-off-choice;
@@ -5012,7 +5012,7 @@ export component AppWindow inherits Window {
                     }
                     SettingCard {
                         SettingRow {
-                            title: "Download updates by themselves";
+                            title: "Automatic update downloads";
                             subtitle: "New versions download while you listen, except on a metered connection. They install only when you say so.";
                             VerticalLayout {
                                 alignment: center;
@@ -5024,7 +5024,7 @@ export component AppWindow inherits Window {
                         }
                     }
                     SettingsHeading {
-                        title: "For fixing problems";
+                        title: "Troubleshooting";
                     }
                     SettingCard {
                         inset: 0px;
@@ -5032,7 +5032,7 @@ export component AppWindow inherits Window {
                         HorizontalLayout {
                             padding: 20px;
                             SettingRow {
-                                title: "Report a problem";
+                                title: "Problem report";
                                 subtitle: "Opens a form on GitHub to fill in.";
                                 PillButton {
                                     text: "Report";
@@ -5159,7 +5159,7 @@ export component AppWindow inherits Window {
                         HorizontalLayout {
                             padding: 20px;
                             SettingRow {
-                                title: "Download on a metered connection";
+                                title: "Metered downloads";
                                 subtitle: "When this is off, downloads wait for an unmetered connection. Smart downloads, and new songs in playlists you have downloaded, always wait.";
                                 Switch {
                                     on: root.downloads-metered;
@@ -5263,7 +5263,7 @@ export component AppWindow inherits Window {
                             }
                         }
                         if root.local-folder != "": SettingRow {
-                            title: "Count in YouTube Music history";
+                            title: "YouTube Music history";
                             subtitle: "Plays from your files show in your YouTube Music history and shape its recommendations, as streamed plays do.";
                             Switch {
                                 on: root.local-history;
@@ -5327,7 +5327,7 @@ export component AppWindow inherits Window {
                     }
                     SubpageRow {
                         icon: Icons.clock;
-                        title: "Waiting to send";
+                        title: "Unsent plays";
                         subtitle: root.waiting.line;
                         clicked => { root.settings-page = 16; }
                     }
@@ -5360,7 +5360,7 @@ export component AppWindow inherits Window {
                     }
                     SettingCard {
                         SettingRow {
-                            title: "Lyrics and visuals in step";
+                            title: "Sound delay";
                             subtitle: "Tonearm can't tell how long a Bluetooth speaker or earbuds hold the sound back. If the lyrics or the cover's pulse come early on one, move its slider later.";
                         }
                     }
@@ -5402,7 +5402,7 @@ export component AppWindow inherits Window {
                     spacing: 14px;
                     alignment: start;
                     Text {
-                        text: "Waiting to send";
+                        text: "Unsent plays";
                         color: Theme.text;
                         font-size: 32px;
                         font-weight: 800;
@@ -5586,8 +5586,8 @@ export component AppWindow inherits Window {
                         }
                     }
                     if root.tonearm-email == "": Section {
-                        title: "Use a pairing code";
-                        about: "Already signed in on another device? Open Pair a device there, and enter the code it shows.";
+                        title: "Pairing code";
+                        about: "Already signed in on another device? Open Device pairing there, and enter the code it shows.";
                         tonearm-pair := Field {
                             placeholder: "XXXX-XXXX";
                             accepted(text) => { root.tonearm-pair-claim(text); }
@@ -5681,7 +5681,7 @@ export component AppWindow inherits Window {
                             }
                         }
                         SettingRow {
-                            title: "Share what I listen to";
+                            title: "Listening activity";
                             subtitle: root.connect-choice == 0
                                 ? "Friends see what you play, and the Party you host."
                                 : "Friends see what you play, and the Party you host, while Tonearm Connect is on.";
@@ -5692,7 +5692,7 @@ export component AppWindow inherits Window {
                         }
                     }
                     if root.tonearm-email != "": Section {
-                        title: "Pair a device";
+                        title: "Device pairing";
                         about: root.tonearm-pair-code == ""
                             ? "Shows a code to enter on another device, so it joins this account without email."
                             : root.tonearm-pair-note;
@@ -6028,7 +6028,7 @@ export component AppWindow inherits Window {
                     }
                     if root.lastfm-user != "": SettingCard {
                         SettingRow {
-                            title: "Love liked songs";
+                            title: "Loved songs";
                             subtitle: "Liking a song here loves it on Last.fm, and taking the like back unloves it.";
                             Switch {
                                 on: root.lastfm-love;
@@ -6069,7 +6069,7 @@ export component AppWindow inherits Window {
                     }
                     SettingCard {
                         SettingRow {
-                            title: "Let Stream Deck control Tonearm";
+                            title: "Stream Deck control";
                             subtitle: "Keys on this computer's Stream Deck show what's playing and control it, on another device too when Tonearm Connect is playing there.";
                             Switch {
                                 on: root.stream-deck-on;
@@ -6082,9 +6082,9 @@ export component AppWindow inherits Window {
                     }
                     if root.stream-deck-on: SettingCard {
                         SettingRow {
-                            title: "Tonearm's keys";
-                            subtitle: root.stream-deck-added ? "They're in the Stream Deck app, under Tonearm. Drag them onto your keys. Hold Now playing to open Tonearm, Next or Previous to jump 10 seconds, or Play this to shuffle."
-                                : root.stream-deck-here ? "Adds Now playing, Next, Previous, Like and Play this to the Stream Deck app, which asks you to confirm. They stay up to date with Tonearm."
+                            title: "Keys";
+                            subtitle: root.stream-deck-added ? "They're in the Stream Deck app, under Tonearm. Drag them onto your keys. Point at one there to see what pressing and holding it does."
+                                : root.stream-deck-here ? "Adds 15 keys to the Stream Deck app, such as Now playing, Vocals and Tonearm DJ. It asks you to confirm. They stay up to date with Tonearm."
                                 : "Needs the Stream Deck app on this computer.";
                             if root.stream-deck-here && !root.stream-deck-added: PillButton {
                                 text: "Add to Stream Deck";
@@ -6123,7 +6123,7 @@ export component AppWindow inherits Window {
                     }
                     SettingCard {
                         SettingRow {
-                            title: "Let AI assistants control Tonearm";
+                            title: "Assistant control";
                             subtitle: "Ask Claude, or another assistant that supports MCP, to play music, change your queue, make a playlist or mix two songs together. It can see your queue, playlists and listening history, and can't delete songs or playlists."
                                 + (root.tonearm-email != "" ? " For all your devices on your Tonearm account." : " It works while Tonearm is open on this computer.");
                             Switch {
@@ -11933,7 +11933,7 @@ export component AppWindow inherits Window {
                                                 Rectangle { height: 1px; y: (parent.height - 1px) / 2; horizontal-stretch: 1; background: Theme.line; }
                                             }
                                             Text {
-                                                text: "Signed in on another device? Open Pair a device in its Settings and enter the code it shows.";
+                                                text: "Signed in on another device? Open Device pairing in its Settings and enter the code it shows.";
                                                 color: Theme.dim;
                                                 font-size: 14px;
                                                 wrap: word-wrap;

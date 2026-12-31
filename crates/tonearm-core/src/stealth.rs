@@ -187,7 +187,7 @@ pub fn line(on: bool, config: Config) -> String {
     }
 }
 
-/// The names of `OFF_AFTER_CHOICES`, as the Turn off after setting lists them.
+/// The names of `OFF_AFTER_CHOICES`, as the Auto-off setting lists them.
 pub fn off_after_names() -> Vec<String> {
     OFF_AFTER_CHOICES.iter().map(|&m| minutes(m)).collect()
 }

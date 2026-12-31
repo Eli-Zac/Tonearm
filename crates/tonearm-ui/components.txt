@@ -250,7 +250,7 @@ VideoCarousel: A row of music videos, as YouTube Music shows "Music videos for y
 VocalsPopup: How loud the singing is, over its button in the lyrics.
 VoteButton: A waiting song's votes in a Party, and the press that gives or takes back yours.
 WaitDots: The three dots of a long wait between lines, lighting up as it passes.
-WaitingSection: One service's plays on the Waiting to send page.
+WaitingSection: One service's plays on the Unsent plays page.
 Wash: The playing song's flowing colours behind a panel.
 WashFade: The same colours, fading out towards an edge.
 WaveIcon: A small sound wave, as five bars, for a transition set by hand.

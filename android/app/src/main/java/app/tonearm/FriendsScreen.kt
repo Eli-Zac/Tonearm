@@ -578,7 +578,7 @@ private fun PopupCard(popup: FriendPopup, onDismiss: () -> Unit, onAnswer: (Bool
 }
 
 /** The Friends card in Settings > Connections > Tonearm: who friends see, with
- *  Edit profile, Share what I listen to, and Last.fm stats. Stealth mode,
+ *  Edit profile, Listening activity, and Last.fm stats. Stealth mode,
  *  in its own Settings page, hides what you play from them. */
 @Composable
 internal fun FriendsProfileCard(core: Core, onToast: (String) -> Unit, onSetUp: () -> Unit) {
@@ -609,7 +609,7 @@ internal fun FriendsProfileCard(core: Core, onToast: (String) -> Unit, onSetUp: 
                     }
                 }
             }
-            SwitchSetting("Share what I listen to", me.sharing, subtitle = "Friends see what you play, and the Party you host, while Tonearm Connect is on.") { on ->
+            SwitchSetting("Listening activity", me.sharing, subtitle = "Friends see what you play, and the Party you host, while Tonearm Connect is on.") { on ->
                 scope.call(onToast) { core.friendsSetSharing(on); null }
             }
             val lastfm = remember(Prefs.version) { core.connections().lastfmUser }

@@ -1965,10 +1965,7 @@ impl App {
     /// A row of a list of every kind: its line says what it is and whose, as
     /// a card's does.
     pub(crate) fn mixed_kinds_data(self: &Rc<Self>, item: &Item, id: usize, target: Target) -> ItemData {
-        let mut data = self.item_data(item, id, 64, target);
-        data.subtitle = data.card_line.clone();
-        data.runs = data.card_runs.clone();
-        data
+        says_kind(self.item_data(item, id, 64, target))
     }
 
     fn item_data(self: &Rc<Self>, item: &Item, id: usize, px: u32, target: Target) -> ItemData {
@@ -4733,7 +4730,7 @@ impl App {
         self.tailor_results(typed, &mut page, true);
         for item in suggest::items(&page, typed) {
             let row = rows.len();
-            let data = self.mixed_kinds_data(&item, row, Target::Suggest { generation, row });
+            let data = says_kind(self.list_data(&item, row, Target::Suggest { generation, row }));
             rows.push(SuggestData {
                 kind: 1,
                 item: data,
@@ -9534,7 +9531,7 @@ impl App {
         self.sync_settings_soon();
     }
 
-    /// Last.fm's Love liked songs switch. Kept on this device only, with its
+    /// Last.fm's Loved songs switch. Kept on this device only, with its
     /// Last.fm sign in.
     fn lastfm_love(self: &Rc<Self>, on: bool) {
         self.settings.borrow_mut().lastfm_love = if on { "1" } else { "" }.to_string();
@@ -11337,6 +11334,11 @@ fn probe(args: &[String]) {
 /// sit on, as the phone's does. The expanded view's backdrop blur.
 fn backdrop_of(image: &Image) -> Image {
     image.to_rgba8().map(|pixels| Image::from_rgba8(blur::backdrop(&pixels))).unwrap_or_default()
+}
+
+/// The row with a card's line, which says what it is.
+fn says_kind(data: ItemData) -> ItemData {
+    ItemData { subtitle: data.card_line.clone(), runs: data.card_runs.clone(), ..data }
 }
 
 /// The rows of the suggested searches, and what each picks.

@@ -480,7 +480,7 @@ impl Tonearm {
         Ok(())
     }
 
-    /// Share what I listen to. Blocks.
+    /// The Listening activity switch. Blocks.
     pub fn friends_set_sharing(&self, on: bool) -> Result<(), TonearmError> {
         let me = friends::change(serde_json::json!({ "sharing": on })).map_err(failed)?;
         with(|state| state.book.me = Some(me));

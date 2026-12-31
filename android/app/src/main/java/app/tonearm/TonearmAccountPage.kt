@@ -139,9 +139,9 @@ internal fun TonearmSignInCards(core: Core, onToast: (String) -> Unit, onSignedI
 
     Card {
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Title("Use a pairing code", size = 16.sp)
+            Title("Pairing code", size = 16.sp)
             Dim(
-                "Already signed in on another device? Open Pair a device there, and enter the code it shows.",
+                "Already signed in on another device? Open Device pairing there, and enter the code it shows.",
                 14.sp, lines = 4,
             )
             Field(pairCode, { pairCode = it.uppercase().filter { c -> c.isLetterOrDigit() || c == '-' }.take(9) }, "XXXX-XXXX")
@@ -252,7 +252,7 @@ private fun SignedIn(core: Core, account: TonearmAccount, onToast: (String) -> U
 
     Card {
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Title("Pair a device", size = 16.sp)
+            Title("Device pairing", size = 16.sp)
             val p = pairing
             if (p == null) {
                 Dim("Shows a code to enter on another device, so it joins this account without email.", 14.sp, lines = 4)

@@ -20,7 +20,7 @@ messages; the list of what they play is **Friend activity**.
   artist, art) or, when they've stopped, the last song and how long ago.
   Tapping a song plays it; tapping the friend opens their profile. A friend
   who is hosting a Party shows it, with Ask to join.
-- **Sharing.** On by default. Settings has Share what I listen to (off hides
+- **Sharing.** On by default. Settings has Listening activity (off hides
   you from everyone's Friend activity) and Private session, which hides you
   until you turn it off or for the rest of the day, as Spotify has it.
 - **Invite to your Party.** The Party's Invite card gets a Friends section:
@@ -46,7 +46,7 @@ messages; the list of what they play is **Friend activity**.
 - **Party** (`server/src/party.ts`, core `party.rs`): links, codes, joining
   with a name, the host's controls. `party::hosting_link()` knows the hosted
   Party's link (used by Discord's Listen along button).
-- **QR codes**: core `account::pair_qr`, drawn on both apps' Pair a device
+- **QR codes**: core `account::pair_qr`, drawn on both apps' Device pairing
   pages; the phone scans with Google's code scanner.
 - **Landing page** (`site/`): already opens the app from `/party/<code>`
   through `tonearm://` and App Links; `/u/<username>` works the same way.

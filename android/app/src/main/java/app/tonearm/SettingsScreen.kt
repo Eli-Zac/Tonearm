@@ -177,12 +177,12 @@ fun SettingsScreen(
                 SettingsPages.playback -> "Playback"
                 SettingsPages.soundSync -> "Sound sync"
                 SettingsPages.equaliser -> "Equaliser"
-                SettingsPages.tv -> "What the TV shows"
+                SettingsPages.tv -> "TV display"
                 SettingsPages.appearance -> "Appearance"
                 SettingsPages.lyrics -> "Lyrics"
                 SettingsPages.downloads -> "Downloads and storage"
                 SettingsPages.privacy -> "Privacy and history"
-                SettingsPages.waiting -> "Waiting to send"
+                SettingsPages.waiting -> "Unsent plays"
                 SettingsPages.stealth -> "Stealth mode"
                 SettingsPages.assistants -> "AI assistants"
                 SettingsPages.help -> "Help"
@@ -236,15 +236,15 @@ private fun StealthPage(core: Core, onToast: (String) -> Unit) {
     }
     Card {
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            SwitchSetting("Hide from friends", view.friends, subtitle = "Friend activity shows nothing new from you.") {
+            SwitchSetting("Hidden from friends", view.friends, subtitle = "Friend activity shows nothing new from you.") {
                 core.setStealthHides(0u, it)
                 Stealth.refresh(core)
             }
-            SwitchSetting("Hide from Discord", view.discord, subtitle = "Your Discord status doesn't show the song.") {
+            SwitchSetting("Hidden from Discord", view.discord, subtitle = "Your Discord status doesn't show the song.") {
                 core.setStealthHides(1u, it)
                 Stealth.refresh(core)
             }
-            SwitchSetting("Hide from Last.fm", view.lastfm, subtitle = "Songs aren't scrobbled or shown as now playing.") {
+            SwitchSetting("Hidden from Last.fm", view.lastfm, subtitle = "Songs aren't scrobbled or shown as now playing.") {
                 core.setStealthHides(2u, it)
                 Stealth.refresh(core)
             }
@@ -252,7 +252,7 @@ private fun StealthPage(core: Core, onToast: (String) -> Unit) {
     }
     Card {
         ChoiceSetting(
-            "Turn off after",
+            "Auto-off",
             "Stealth mode turns itself off once nothing has played for this long, as Tonearm Connect lets go of a device.",
             view.offAfter.map { "$it without playing" },
             view.offAfterChoice.toInt(),
@@ -384,7 +384,7 @@ private fun AssistantsPage(core: Core, onToast: (String) -> Unit) {
     }
     Card {
         SwitchSetting(
-            "Let AI assistants control Tonearm",
+            "Assistant control",
             on,
             Modifier.padding(20.dp),
             subtitle = "Ask Claude, or another assistant that supports MCP, to play music, change your queue, make a playlist or mix two songs together. For all your devices on your Tonearm account. With only this phone online, it can play, pause, skip and queue songs. Set an assistant up from Tonearm on a Windows computer.",
@@ -462,7 +462,7 @@ private fun HelpPage(core: Core, onOpen: (String) -> Unit, onToast: (String) -> 
         var byThemselves by remember { mutableStateOf(core.autoUpdates()) }
         Card {
             SwitchSetting(
-                "Download updates by themselves",
+                "Automatic update downloads",
                 byThemselves,
                 Modifier.padding(20.dp),
                 subtitle = "New versions download on Wi-Fi, even with Tonearm closed. They install only when you say so.",
@@ -472,7 +472,7 @@ private fun HelpPage(core: Core, onOpen: (String) -> Unit, onToast: (String) -> 
             }
         }
     }
-    SettingsHeading("For fixing problems")
+    SettingsHeading("Troubleshooting")
     val scope = rememberCoroutineScope()
     // Android's save screen, then the log written where it says.
     val saveLog = androidx.activity.compose.rememberLauncherForActivityResult(
@@ -749,7 +749,7 @@ private fun PlaybackPage(core: Core, onOpen: (String) -> Unit) {
             CrossfadeSettings(core)
             SettingsDivider()
             var on by remember(Prefs.version) { mutableStateOf(core.crossfadeManual()) }
-            SwitchSetting("Crossfade when you change songs", on, Modifier.padding(20.dp)) {
+            SwitchSetting("Crossfade on skip", on, Modifier.padding(20.dp)) {
                 on = it
                 core.setCrossfadeManual(it)
                 Prefs.syncSoon(core)
@@ -770,7 +770,7 @@ private fun PlaybackPage(core: Core, onOpen: (String) -> Unit) {
                 Prefs.syncSoon(core)
             }
             SettingsDivider()
-            SubpageRow("What the TV shows", "Lyrics, album cover, song titles and up next", grouped = true) {
+            SubpageRow("TV display", "Lyrics, album cover, song titles and up next", grouped = true) {
                 onOpen(SettingsPages.tv)
             }
         }
@@ -824,7 +824,7 @@ private fun AppearancePage(core: Core) {
             SettingsDivider()
             var coverPulse by remember(Prefs.version) { mutableStateOf(core.coverPulse()) }
             SwitchSetting(
-                "Pulse with the bass",
+                "Bass pulse",
                 coverPulse,
                 Modifier.padding(20.dp),
                 subtitle = "The Now playing cover grows a little on each bass hit, in time with the song, once Tonearm has analysed it.",
@@ -837,7 +837,7 @@ private fun AppearancePage(core: Core) {
             SettingsDivider()
             var movingPages by remember(Prefs.version) { mutableStateOf(core.movingPages()) }
             SwitchSetting(
-                "Moving pictures on pages",
+                "Moving pictures",
                 movingPages,
                 Modifier.padding(20.dp),
                 subtitle = "Album and artist pages play their moving picture from Apple Music, when they have one.",
@@ -894,7 +894,7 @@ private fun LyricsPage(core: Core, onOpen: (String) -> Unit) {
     Card {
         Column {
             ChoiceSetting(
-                "Translate lyrics",
+                "Lyrics translation",
                 "Shows a translation under each line of lyrics. The lyrics' own translation is used when they have one, and Google Translate otherwise.",
                 remember(Prefs.version) { core.translateChoices() },
                 Modifier.padding(20.dp),
@@ -906,7 +906,7 @@ private fun LyricsPage(core: Core, onOpen: (String) -> Unit) {
             SettingsDivider()
             var videoLyrics by remember(Prefs.version) { mutableStateOf(core.videoLyrics()) }
             SwitchSetting(
-                "Lyrics on fullscreen videos",
+                "Full screen video lyrics",
                 videoLyrics,
                 Modifier.padding(20.dp),
                 subtitle = "Shows the line being sung along the bottom of a music video while it fills the screen. The lyrics button beside the seek bar there turns it on and off too.",
@@ -919,7 +919,7 @@ private fun LyricsPage(core: Core, onOpen: (String) -> Unit) {
             val context = LocalContext.current
             remember { LyricHaptics.load(context) }
             SwitchSetting(
-                "Feel the lyrics",
+                "Lyric vibration",
                 LyricHaptics.on,
                 Modifier.padding(20.dp),
                 subtitle = "A tick as each line snaps into place, and a lighter one for each line you scroll past. On this phone only.",
@@ -991,7 +991,7 @@ private fun DownloadsPage(core: Core, onToast: (String) -> Unit) {
             SettingsDivider()
             var metered by remember { mutableStateOf(!core.downloadsWifiOnly()) }
             SwitchSetting(
-                "Download on mobile data",
+                "Mobile data downloads",
                 metered,
                 Modifier.padding(20.dp),
                 subtitle = "When this is off, downloads wait for Wi-Fi. Smart downloads, and new songs in playlists you have downloaded, always wait.",
@@ -1065,7 +1065,7 @@ private fun PrivacyPage(core: Core, onOpen: (String) -> Unit, onToast: (String) 
         }
     }
     val waiting = remember { waitingLine() }
-    SubpageRow("Waiting to send", waiting, icon = Icons.clock) { onOpen(SettingsPages.waiting) }
+    SubpageRow("Unsent plays", waiting, icon = Icons.clock) { onOpen(SettingsPages.waiting) }
     if (clearing) {
         ConfirmDialog(
             title = core.clearHistoryTitle(),
@@ -1201,7 +1201,7 @@ private fun ConnectionsPage(core: Core, onOpen: (String) -> Unit, spotify: Boole
     // On this phone only, with its Last.fm sign in. Off unless turned on.
     if (!spotify && c.lastfmUser.isNotEmpty()) Card {
         SwitchSetting(
-            "Love liked songs",
+            "Loved songs",
             c.lastfmLove,
             Modifier.padding(20.dp),
             subtitle = "Liking a song here loves it on Last.fm, and taking the like back unloves it.",
@@ -1261,7 +1261,7 @@ private fun DiscordPage(core: Core) {
     // Each setting in a card of its own.
     Card {
         ChoiceSetting(
-            "Listening to",
+            "Member list status",
             "What Discord repeats after Listening to in the member list.",
             listOf("Artist", "Song", "Tonearm"),
             c.discordStatus.toInt(),

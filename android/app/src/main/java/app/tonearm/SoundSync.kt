@@ -87,7 +87,7 @@ internal fun SoundSyncPage() {
     val outputs = remember(playing) { soundOutputs() }
     Card {
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Title("Lyrics and visuals in step", size = 16.sp)
+            Title("Sound delay", size = 16.sp)
             Dim(
                 "Tonearm measures how late the phone's sound is heard, but a car or speaker can hold it back longer without saying. If the lyrics, haptics or the cover's pulse come early on one, move its slider later.",
                 14.sp,

@@ -1,4 +1,4 @@
-//! Settings' Waiting to send page: the plays not yet told to Last.fm or
+//! Settings' Unsent plays page: the plays not yet told to Last.fm or
 //! YouTube Music (`tonearm_core::outbox`), and its Send now.
 
 use crate::{on_ui, App, ToastIcon, WaitingPlay, WaitingView};

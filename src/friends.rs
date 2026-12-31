@@ -881,7 +881,7 @@ impl App {
         });
     }
 
-    /// The profile's Show to friends switch for the Last.fm stats: the
+    /// The profile's Stats sharing switch for the Last.fm stats: the
     /// Last.fm name this computer links goes on the profile with it.
     pub(crate) fn lastfm_set_show_friends(self: &Rc<Self>, on: bool) {
         self.ui.set_lastfm_show_friends(on);
