@@ -56,7 +56,10 @@ impl App {
             (_, Some(panel)) if on => ui.invoke_open_panel(panel),
             (_, Some(panel)) => ui.invoke_close_panel(panel),
             ("full_screen", _) => self.set_video_full(on),
-            ("expanded", _) if on => ui.invoke_open_big_lyrics(),
+            ("expanded", _) if on => {
+                ui.invoke_open_big_lyrics();
+                self.load_lyrics();
+            }
             ("expanded", _) => ui.set_np_expanded(false),
             ("mini_player", _) if self.mini_open() != on => self.toggle_mini(),
             ("side_menu", _) => {
