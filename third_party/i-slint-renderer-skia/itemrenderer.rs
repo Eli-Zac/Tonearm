@@ -448,6 +448,22 @@ impl<'a> SkiaItemRenderer<'a> {
                 let transform =
                     skia_safe::Matrix::rect_2_rect(skia_safe::Rect::from(src), dst, None)
                         .unwrap_or_default();
+                // Tonearm: a small picture stretched over a large place, as a
+                // blurred background is, has steps between its colours that
+                // show as bands. Drawn as a shader it is dithered, as Slint's
+                // gradients are.
+                if transform.scale_x().min(transform.scale_y()) >= 3. {
+                    if let Some(shader) =
+                        skia_image.to_shader((TileMode::Clamp, TileMode::Clamp), filter_mode, &transform)
+                    {
+                        let mut paint = self.default_paint().unwrap_or_default();
+                        paint.set_shader(shader);
+                        paint.set_dither(true);
+                        self.canvas.draw_rect(dst, &paint);
+                        self.canvas.restore();
+                        continue;
+                    }
+                }
                 self.canvas.concat(&transform);
                 self.canvas.draw_image_with_sampling_options(
                     skia_image.clone(),
