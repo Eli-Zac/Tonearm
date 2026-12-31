@@ -6082,8 +6082,9 @@ impl App {
         if let Some(video_id) = item.video_id.as_deref().filter(|_| !innertube::is_video(&item)) {
             analysis::request_at(video_id, analysis::Priority::Playing);
         }
-        // A fullscreen video shows them too, from its captions.
-        if matches!(ui.get_panel(), 2 | 3) || ui.get_np_expanded() || ui.get_video_full() || self.mini_open() {
+        // A fullscreen video shows them too, from its captions, and Clean
+        // goes by them.
+        if tonearm_core::karaoke::clean::on() || matches!(ui.get_panel(), 2 | 3) || ui.get_np_expanded() || ui.get_video_full() || self.mini_open() {
             self.load_lyrics();
         }
         #[cfg(windows)]
@@ -11919,6 +11920,7 @@ translate: Cell::new(load_translate()),
     on!(on_levelling_choice_changed, |app, choice| app.set_levelling(choice));
     on!(on_singing_moved, |app, level| app.turn_singing(level));
     on!(on_singing_toggled, |app| app.toggle_singing());
+    on!(on_singing_preset_picked, |app, preset| app.pick_singing_preset(preset));
     on!(on_equaliser_switched, |app, on| app.equaliser_switched(on));
     on!(on_equaliser_picked, |app, preset| app.equaliser_picked(preset));
     on!(on_equaliser_moved, |app, band, at| app.equaliser_moved(band, at));

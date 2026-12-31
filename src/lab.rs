@@ -331,11 +331,34 @@ impl App {
         let ui = &self.ui;
         ui.set_singing_available(vocals.is_some());
         let Some(vocals) = vocals else { return };
-        ui.set_singing_trouble(vocals.trouble.into());
+        let here = self.connect_remote_vocals().is_none();
+        let presets: &[&str] = if here { &karaoke::clean::PRESETS } else { &[] };
+        if ui.get_singing_presets().row_count() != presets.len() {
+            ui.set_singing_presets(ModelRc::new(VecModel::from_iter(presets.iter().map(|&name| name.into()))));
+        }
+        ui.set_singing_preset(karaoke::clean::preset().map_or(-1, |i| i as i32));
+        let says = if !vocals.trouble.is_empty() || !here || !karaoke::clean::on() { vocals.trouble } else { self.clean_says(song.as_deref()) };
+        ui.set_singing_trouble(says.into());
         ui.set_singing_badge(vocals.badge.into());
         ui.set_singing_can_enhance(can_enhance);
         ui.set_singing_enhanced(vocals.enhanced);
         ui.set_singing(vocals.level);
+    }
+
+    /// What Clean takes out of the song playing.
+    fn clean_says(&self, song: Option<&str>) -> String {
+        song.and_then(karaoke::clean::says).unwrap_or_else(|| match self.ui.get_lyrics_state() {
+            0 | 1 => "Looking for the lyrics.".into(),
+            _ => "No lyrics found, so nothing is taken out.".into(),
+        })
+    }
+
+    pub(crate) fn pick_singing_preset(self: &Rc<Self>, preset: i32) {
+        karaoke::clean::pick(preset.max(0) as usize);
+        if karaoke::clean::on() {
+            self.load_lyrics();
+        }
+        self.show_singing();
     }
 
     pub(crate) fn turn_singing(&self, level: f32) {

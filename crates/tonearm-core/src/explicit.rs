@@ -409,7 +409,7 @@ fn deezer_lists(song: &Song, songs: &[Value]) -> Option<Listed> {
 
 /// Strong swearing only: a label calls no song explicit over "damn" or
 /// "hell". Words another common language uses innocently are left out.
-fn swears(line: &str) -> bool {
+pub(crate) fn swears(line: &str) -> bool {
     const WORDS: [&str; 34] = [
         "shit", "shits", "shitty", "shittin", "bullshit", "bitch", "bitches", "bitchin", "nigga", "niggas", "nigger", "niggers", "cunt",
         "cunts", "pussy", "asshole", "assholes", "whore", "whores", "slut", "sluts", "dickhead", "mierda", "pendejo", "pendejos",

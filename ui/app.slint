@@ -745,6 +745,9 @@ export component AppWindow inherits Window {
     in property <bool> singing-enhanced;
     in property <bool> singing-can-enhance;
     callback enhance-singing();
+    in property <[string]> singing-presets;
+    in property <int> singing-preset;
+    callback singing-preset-picked(int);
     callback singing-moved(float);
     // Off, or back to where it was.
     callback singing-toggled();
@@ -11272,6 +11275,9 @@ export component AppWindow inherits Window {
         badge: root.singing-badge;
         level: root.singing;
         turn(level) => { root.turn-singing(level); }
+        presets: root.singing-presets;
+        preset: root.singing-preset;
+        pick(i) => { root.singing-preset-picked(i); }
         closed => { root.singing-open = false; }
     }
 

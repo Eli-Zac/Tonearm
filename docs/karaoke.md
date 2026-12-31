@@ -20,6 +20,12 @@ In a Party's Karaoke mode (`party.md`) a song somebody sings has a level of its
 own, off until the slider is moved while it plays. The slider's level for every
 other song is left alone, so nothing has to be put back after.
 
+On Windows the card has presets under the slider (`karaoke/clean.rs`), for a song
+played here: Original, Clean, Instrumental and Vocals only. Clean takes the
+singing out only while a swear word is sung, by the time the lyrics give each
+word; lyrics timed by the line lose the whole line, and the card says so. A
+preset stays on for every song until Tonearm closes, as the level does.
+
 ## How
 
 - **The model.** Spleeter's two stem model, its voice half only

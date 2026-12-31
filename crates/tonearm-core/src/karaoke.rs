@@ -16,6 +16,7 @@
 
 #[cfg(all(not(target_os = "android"), feature = "voice-model"))]
 pub(crate) mod best;
+pub mod clean;
 mod map;
 mod party;
 pub mod singing;
@@ -49,6 +50,8 @@ const PIECE: usize = READ - 2 * BORDER;
 /// How long the voice takes to go from full to none, in seconds, so moving
 /// the slider never clicks.
 const GLIDE: f32 = 0.15;
+/// The same for a swear word, whose neighbours are to be heard.
+const CUT: f32 = 0.03;
 /// The longest a song waits to start for the first piece of its mask.
 const READY: Duration = Duration::from_secs(2);
 /// How long after no better map of a song was found it is asked for again,
@@ -175,6 +178,7 @@ pub fn vocals(song: Option<&str>) -> Option<Vocals> {
 /// Heard at once, on every song from now on until Tonearm closes. While
 /// somebody in a Party sings the song playing, on that song alone.
 pub fn set_level(level: f32) {
+    clean::slider_moved();
     if !too_slow() && !party::set_now(level.clamp(0.0, 1.0)) {
         set_own_level(level);
     }
@@ -405,6 +409,10 @@ pub struct VoiceDown {
     level: f32,
     /// Where a mix takes the singing out, whatever the slider says.
     quiet: Option<(f64, f64)>,
+    /// Where a swear word is sung, while those are taken out.
+    words: Vec<(f64, f64)>,
+    /// Whether the music goes instead of the voice.
+    only: bool,
     /// Nothing has played yet since the start, or a seek.
     fresh: bool,
     /// What to take off the samples from the next one on, stereo: the frames
@@ -424,6 +432,8 @@ impl VoiceDown {
             wanted: &LEVEL,
             level: 1.0,
             quiet: None,
+            words: Vec::new(),
+            only: false,
             fresh: true,
             off: Vec::new(),
             tail: 0,
@@ -435,7 +445,8 @@ impl VoiceDown {
     /// Waits for the start of the mask, if the singing is down, so the song's
     /// first word isn't heard before it. Blocks, `READY` at most.
     pub fn get_ready(&mut self) {
-        if self.slider() >= 1.0 {
+        self.look();
+        if self.slider() >= 1.0 && !self.only {
             return;
         }
         if let Some(open) = self.open.take() {
@@ -483,11 +494,22 @@ impl VoiceDown {
         }
     }
 
-    /// How loud the singing is to be `at` seconds into the song.
+    /// Takes up the preset, for a song that plays.
+    fn look(&mut self) {
+        if std::ptr::eq(self.wanted, &LEVEL) {
+            self.only = clean::only_vocals();
+            self.words = self.song.as_deref().filter(|_| clean::on()).map_or_else(Vec::new, clean::spans);
+        }
+    }
+
+    /// How loud the singing is to be `at` seconds into the song, or the music
+    /// while that is what goes.
     fn wanted_at(&self, at: f64) -> f32 {
-        match self.quiet {
-            Some((from, to)) if (from..to).contains(&at) => 0.0,
-            _ => self.slider(),
+        let within = |&(from, to): &(f64, f64)| (from..to).contains(&at);
+        if self.only || self.quiet.iter().chain(&self.words).any(within) {
+            0.0
+        } else {
+            self.slider()
         }
     }
 
@@ -505,12 +527,19 @@ impl VoiceDown {
     /// into the song.
     pub fn run(&mut self, samples: &mut [f32], channels: usize, rate: u32, start: f64, mut done: usize, ended: bool) -> usize {
         let frames = samples.len() / channels;
+        self.look();
+        // Ahead of the first word, which may be soon.
+        if let Some(open) = self.open.take_if(|_| !self.words.is_empty()) {
+            listen(&self.mask, self.song.clone(), open, start + done as f64 / rate as f64);
+        }
+        let glide = if self.words.is_empty() { GLIDE } else { CUT };
         while done < frames {
             let at = start + done as f64 / rate as f64;
             let level = self.wanted_at(at);
             if level >= 1.0 && self.level >= 1.0 && self.tail == 0 {
                 self.fresh = false;
-                let Some((from, _)) = self.quiet.filter(|(from, _)| *from > at) else { return frames };
+                let ahead = self.quiet.iter().chain(&self.words).map(|(from, _)| *from).filter(|from| *from > at);
+                let Some(from) = ahead.min_by(f64::total_cmp) else { return frames };
                 done = (((from - start) * rate as f64).ceil() as usize).clamp(done + 1, frames);
                 continue;
             }
@@ -529,7 +558,7 @@ impl VoiceDown {
                     self.move_on(HOP);
                 }
             }
-            let step = HOP as f32 / rate as f32 / GLIDE;
+            let step = HOP as f32 / rate as f32 / glide;
             self.level += (level - self.level).clamp(-step, step);
             self.take_off(samples, channels, done as isize, rate, start);
             let hop = HOP.min(frames - done);
@@ -568,7 +597,14 @@ impl VoiceDown {
         let (share, less) = (&self.share, 1.0 - self.level);
         // Above what the model hears, the voice is as loud as just below it.
         let above = share[BINS * 3 / 4..].iter().sum::<f32>() / (BINS / 4) as f32;
-        self.spectrum.keep(|bin| less * share.get((bin as f32 * to_model) as usize).copied().unwrap_or(above));
+        let only = self.only;
+        // Harder in a swear word: better a thinner beat than the word heard.
+        let foul = self.words.iter().any(|(from, to)| (*from..*to).contains(&middle));
+        self.spectrum.keep(|bin| {
+            let voice = share.get((bin as f32 * to_model) as usize).copied().unwrap_or(above);
+            let voice = if foul { voice.sqrt() } else { voice };
+            less * if only { 1.0 - voice } else { voice }
+        });
         for (off, (l, r)) in self.off.chunks_mut(2).zip(self.spectrum.re.iter().zip(&self.spectrum.im)) {
             off[0] += l;
             off[1] += r;
@@ -897,7 +933,7 @@ pub(crate) mod tests {
         wav(&samples, channels, rate)
     }
 
-    fn wav(samples: &[f32], channels: usize, rate: u32) -> Vec<u8> {
+    pub(crate) fn wav(samples: &[f32], channels: usize, rate: u32) -> Vec<u8> {
         let mut wav = Vec::with_capacity(44 + samples.len() * 2);
         let size = samples.len() as u32 * 2;
         wav.extend_from_slice(b"RIFF");
@@ -1037,6 +1073,27 @@ pub(crate) mod tests {
         // A seek ends it: the song is whole when it plays again.
         down.restart();
         assert!(played(&mut down, &both, 1024) == both);
+    }
+
+    #[test]
+    fn a_swear_word_goes_alone_and_vocals_only_leaves_just_the_voice() {
+        let (both, rest, mut down) = song();
+        turn(&mut down, 1.0);
+        down.words = vec![(3.0, 3.4), (6.0, 6.3)];
+        let out = played(&mut down, &both, 1024);
+        let part = |from: f32, to: f32| (from * RATE as f32) as usize * 2..(to * RATE as f32) as usize * 2;
+        for (from, to) in [(3.12, 3.4), (6.12, 6.3)] {
+            assert!(loudest(&out[part(from, to)], &rest[part(from, to)]) < 0.002);
+        }
+        for (from, to) in [(0.0, 3.0), (3.55, 6.0), (6.45, 9.0)] {
+            assert!(loudest(&out[part(from, to)], &both[part(from, to)]) < 0.002);
+        }
+
+        down.words.clear();
+        down.only = true;
+        down.restart();
+        let voice: Vec<f32> = both.iter().zip(&rest).map(|(a, b)| a - b).collect();
+        assert!(loudest(&played(&mut down, &both, 1024)[part(1.0, 9.0)], &voice[part(1.0, 9.0)]) < 0.002);
     }
 
     #[test]

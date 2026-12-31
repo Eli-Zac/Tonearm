@@ -1,7 +1,7 @@
 // What opens from a button or a right click, each on the shared overlay.
 // The window opens and closes them (`closed`) and gives them what they show.
 
-import { PillButton, VocalsWord } from "controls.slint";
+import { Chip, PillButton, VocalsWord } from "controls.slint";
 import { MenuEntry, SaveChoice } from "data.slint";
 import { Icons } from "icons.slint";
 import { Edge, Menu, Pointer, Theme } from "look.slint";
@@ -56,11 +56,17 @@ export component StealthMenu inherits Overlay {
     }
 }
 
-// How loud the singing is, over its button in the lyrics.
+// How loud the singing is, over its button in the lyrics, and what else can
+// be done to it.
 export component VocalsPopup inherits Overlay {
     in property <string> badge;
     in property <float> level;
     callback turn(level: float);
+    // None while another device plays, which has only the level.
+    in property <[string]> presets;
+    in property <int> preset;
+    callback pick(int);
+    spacing: 16px;
     title: "Vocals";
     tag-busy: VocalsWord.busy(root.badge);
     tag-quiet: VocalsWord.quiet(root.badge);
@@ -70,6 +76,17 @@ export component VocalsPopup inherits Overlay {
         value: root.level;
         live: true;
         picked(v) => { root.turn(v); }
+    }
+    if root.presets.length > 0: FlexboxLayout {
+        // Left to itself it keeps room for a second row they don't need: the
+        // four fit in 376px.
+        height: root.card-width - 2 * Edge.overlay < 376px ? 72px : 32px;
+        spacing: 8px;
+        for name[i] in root.presets: Chip {
+            text: name;
+            on: i == root.preset;
+            clicked => { root.pick(i); }
+        }
     }
 }
 
