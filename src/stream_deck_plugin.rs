@@ -117,6 +117,8 @@ pub struct Launch {
     port: u16,
     id: String,
     register: String,
+    /// How many keys the Stream Deck app knows, when it says.
+    keys: Option<u64>,
 }
 
 impl Launch {
@@ -132,8 +134,16 @@ impl Launch {
             port: after("-port")?.parse().ok()?,
             id: after("-pluginUUID")?.clone(),
             register: after("-registerEvent")?.clone(),
+            keys: after("-info").and_then(|info| keys_known(info)),
         })
     }
+}
+
+/// How many keys the Stream Deck app has read from the manifest: the last
+/// part of the version it says the plugin is (stream_deck.rs's `files`).
+fn keys_known(info: &str) -> Option<u64> {
+    let info: Value = serde_json::from_str(info).ok()?;
+    info["plugin"]["version"].as_str()?.rsplit('.').next()?.parse().ok()
 }
 
 /// What the other threads bring in.
@@ -192,7 +202,8 @@ pub fn run(launch: Launch) {
     let _ = deck.get_ref().set_read_timeout(Some(READ_WAIT));
     let (send, events) = mpsc::channel();
     let to_app = send.clone();
-    std::thread::spawn(move || stay_connected(&to_app));
+    let known = launch.keys;
+    std::thread::spawn(move || stay_connected(&to_app, known));
     let mut plugin = Plugin {
         deck,
         events,
@@ -212,13 +223,13 @@ pub fn run(launch: Launch) {
 }
 
 /// Connects to Tonearm whenever it is open, and passes on what it says.
-fn stay_connected(send: &mpsc::Sender<Event>) {
+fn stay_connected(send: &mpsc::Sender<Event>, keys: Option<u64>) {
     let folder = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.to_path_buf()));
     // Read now, as the files may be a newer copy's later on.
     let copy_of = folder.and_then(|folder| std::fs::read_to_string(folder.join(COPY_OF)).ok());
     loop {
         if let Some((stream, key)) = LocalLink::connect(LINK) {
-            let hello = json!({ "key": key, "copy_of": copy_of });
+            let hello = json!({ "key": key, "copy_of": copy_of, "keys": keys });
             if let (Ok(mut out), Ok(_)) = (stream.try_clone(), writeln!(&stream, "{hello}")) {
                 let _ = out.flush();
                 if send.send(Event::Connected(out)).is_err() {
@@ -638,8 +649,15 @@ mod tests {
     fn knows_the_stream_deck_app() {
         let args = |text: &str| text.split(' ').map(str::to_string).collect::<Vec<_>>();
         let launch = Launch::from(&args("a.exe -port 28196 -pluginUUID ABC -registerEvent registerPlugin -info {}"));
-        assert_eq!(launch, Some(Launch { port: 28196, id: "ABC".into(), register: "registerPlugin".into() }));
+        assert_eq!(launch, Some(Launch { port: 28196, id: "ABC".into(), register: "registerPlugin".into(), keys: None }));
         assert_eq!(Launch::from(&args("tonearm.exe tonearm://party/K7Q-M4P")), None);
+    }
+
+    #[test]
+    fn the_keys_known_are_in_the_version() {
+        assert_eq!(keys_known(r#"{"plugin":{"uuid":"app.tonearm.deck","version":"0.36.1.0"}}"#), Some(0));
+        assert_eq!(keys_known(r#"{"plugin":{"version":"0.37.0.15"}}"#), Some(15));
+        assert_eq!(keys_known("{}"), None);
     }
 
     #[test]

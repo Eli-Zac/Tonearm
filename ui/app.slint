@@ -1377,6 +1377,8 @@ export component AppWindow inherits Window {
     in-out property <bool> stream-deck-on;
     in property <bool> stream-deck-here;
     in property <bool> stream-deck-added;
+    // It is there, without the keys an update brought.
+    in property <bool> stream-deck-new-keys;
     callback stream-deck-changed(bool);
     callback stream-deck-add();
     callback stream-deck-page-open();
@@ -5504,7 +5506,7 @@ export component AppWindow inherits Window {
                     SubpageRow {
                         icon: Icons.view-grid;
                         title: "Stream Deck";
-                        subtitle: root.stream-deck-on ? "On" : "Off";
+                        subtitle: !root.stream-deck-on ? "Off" : root.stream-deck-new-keys ? "New keys to add" : "On";
                         clicked => { root.settings-page = 21; }
                     }
                 }
@@ -6083,11 +6085,12 @@ export component AppWindow inherits Window {
                     if root.stream-deck-on: SettingCard {
                         SettingRow {
                             title: "Keys";
-                            subtitle: root.stream-deck-added ? "They're in the Stream Deck app, under Tonearm. Drag them onto your keys. Point at one there to see what pressing and holding it does."
+                            subtitle: root.stream-deck-added && root.stream-deck-new-keys ? "Tonearm has new keys. Adding them opens the Stream Deck app, which asks you to confirm. The keys you've placed stay."
+                                : root.stream-deck-added ? "They're in the Stream Deck app, under Tonearm. Drag them onto your keys. Point at one there to see what pressing and holding it does."
                                 : root.stream-deck-here ? "Adds 15 keys to the Stream Deck app, such as Now playing, Vocals and Tonearm DJ. It asks you to confirm. They stay up to date with Tonearm."
                                 : "Needs the Stream Deck app on this computer.";
-                            if root.stream-deck-here && !root.stream-deck-added: PillButton {
-                                text: "Add to Stream Deck";
+                            if root.stream-deck-here && (!root.stream-deck-added || root.stream-deck-new-keys): PillButton {
+                                text: root.stream-deck-added ? "Add new keys" : "Add to Stream Deck";
                                 primary: true;
                                 clicked => { root.stream-deck-add(); }
                             }

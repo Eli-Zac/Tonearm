@@ -86,7 +86,9 @@ fn files() -> Result<Vec<(String, Vec<u8>)>, String> {
         "Description": "Shows what Tonearm plays on your keys, and controls it.",
         "Author": "Tonearm",
         "URL": "https://github.com/Eli-Zac/tonearm",
-        "Version": format!("{}.0", env!("CARGO_PKG_VERSION")),
+        // Its last part is how many keys there are, so that adding some
+        // makes it newer, and the plugin can tell which ones the app has.
+        "Version": format!("{}.{}", env!("CARGO_PKG_VERSION"), ACTIONS.len()),
         "SDKVersion": 2,
         "Software": { "MinimumVersion": "6.4" },
         "OS": [{ "Platform": "windows", "MinimumVersion": "10" }],
@@ -199,7 +201,11 @@ fn serve(stream: TcpStream, key: &str, stop: &AtomicBool, client: &Arc<Client>) 
             }
         }
     }
-    if let Some(installer) = installer_path() {
+    // The Stream Deck app reads which keys there are only when it adds the
+    // plugin or starts, so an update's new ones may be missing from it.
+    let missing = hello["keys"].as_u64().is_some_and(|known| known < ACTIONS.len() as u64);
+    on_ui(move |app| app.ui.set_stream_deck_new_keys(missing));
+    if let Some(installer) = installer_path().filter(|_| !missing) {
         let _ = std::fs::remove_file(installer);
     }
     // On the reading copy: on Windows each keeps its own.
@@ -476,7 +482,7 @@ impl App {
     /// Looks each second, `times` over, until the keys are added.
     fn stream_deck_wait(self: &Rc<Self>, times: u32) {
         self.stream_deck_look();
-        if times > 0 && !self.ui.get_stream_deck_added() {
+        if times > 0 && (!self.ui.get_stream_deck_added() || self.ui.get_stream_deck_new_keys()) {
             slint::Timer::single_shot(Duration::from_secs(1), move || on_ui(move |app| app.stream_deck_wait(times - 1)));
         }
     }
