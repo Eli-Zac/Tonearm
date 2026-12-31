@@ -52,6 +52,8 @@ const COMMANDS = new Set(["play", "pause", "next", "previous", "seek", "volume",
 const MAX_REPLY = 1024 * 1024;
 // How long a call waits for the device, as the local server does.
 const ASSISTANT_WAIT_MS = 120_000;
+// How long a computer gets to say which Cast devices it sees.
+const CASTS_WAIT_MS = 4_000;
 // How long a command to the phone waits for its state to say it's done.
 const PHONE_WAIT_MS = 3_000;
 const MOST_QUEUED = 50;
@@ -97,6 +99,13 @@ interface Info {
   enhances?: boolean;
   /** Dropped by the hub for being silent; no longer counts as online. */
   dropped?: boolean;
+}
+
+/** A Cast device, and the computer that sees it. */
+interface CastSpot {
+  name: string;
+  kind: string;
+  by: Info;
 }
 
 interface Transfer {
@@ -527,46 +536,98 @@ export class ConnectHub extends DurableObject {
     return playing ?? withSong.sort((a, b) => states[b.id].at - states[a.id].at)[0] ?? null;
   }
 
-  /** list_devices: the account's devices online, and what each plays. */
+  /**
+   * The Cast devices each computer online sees, `first`'s before the others',
+   * and what each computer casts to now. A Tonearm too old to say has none.
+   */
+  private async casts(first?: string): Promise<{ spots: CastSpot[]; casting: Map<string, string> }> {
+    const computers = this.devices().filter((d) => d.assistant === "full");
+    computers.sort((a, b) => Number(b.id === first) - Number(a.id === first));
+    const answers = await Promise.all(computers.map((d) => this.callDevice(d.id, "cast_devices", {}, CASTS_WAIT_MS)));
+    const spots: CastSpot[] = [];
+    const casting = new Map<string, string>();
+    answers.forEach((answer, i) => {
+      let said: any = null;
+      try {
+        said = JSON.parse(answer.ok ?? "null");
+      } catch {}
+      if (typeof said?.casting === "string") casting.set(computers[i].id, said.casting);
+      for (const spot of Array.isArray(said?.devices) ? said.devices : []) {
+        const name = String(spot?.name ?? "");
+        if (name && !spots.some((s) => s.name === name)) spots.push({ name, kind: String(spot?.kind ?? ""), by: computers[i] });
+      }
+    });
+    return { spots, casting };
+  }
+
+  /** list_devices: the account's devices online and what each plays, then the Cast devices. */
   private async listDevices(): Promise<AssistantAnswer> {
     const devices = this.devices();
     if (!devices.length) return { error: NOT_OPEN };
-    const states = await this.states();
+    const [states, { spots, casting }] = await Promise.all([this.states(), this.casts()]);
     const lines = devices.map((d) => {
       const state: any = states[d.id]?.state;
       const song = state?.song;
       const what = !song
         ? d.can_play ? "nothing playing" : "can't play"
         : `${state.playing === true ? "playing" : "paused on"} ${song.title}${song.subtitle ? ` by ${song.subtitle}` : ""}`;
-      return `- ${d.name} (${d.kind || "device"}): ${what}`;
+      return `- ${d.name} (${d.kind || "device"}): ${what}${casting.has(d.id) ? `, on ${casting.get(d.id)}` : ""}`;
     });
+    const used = new Set(casting.values());
+    for (const spot of spots) lines.push(`- ${spot.name} (Cast ${spot.kind}): ${used.has(spot.name) ? "in use by Tonearm" : "ready"}`);
     return { ok: `Devices online:\n${lines.join("\n")}` };
   }
 
-  /** The online device that can play whose name best matches `asked`, or why none does. */
-  private deviceNamed(asked: string): Info | string {
-    const able = this.devices().filter((d) => d.can_play);
+  /** The device that can play, or Cast device, whose name best matches `asked`, or why none does. */
+  private deviceNamed(asked: string, spots: CastSpot[]): Info | CastSpot | string {
+    const able: Array<Info | CastSpot> = [...this.devices().filter((d) => d.can_play), ...spots];
     const names = able.map((d) => d.name).join(", ");
     const fold = (s: string) => s.toLowerCase().replace(/[’']/g, "").trim();
     const want = fold(asked);
     if (!want) return `Name a device: ${names}.`;
     const exact = able.filter((d) => fold(d.name) === want);
     const close = exact.length ? exact : able.filter((d) => fold(d.name).includes(want) || want.includes(fold(d.name)));
-    // "Eli's phone": the only phone, when no name matches.
-    const found = close.length ? close : able.filter((d) => d.kind && want.includes(d.kind));
+    // "Eli's phone": the only phone, when no name matches. A Cast device's
+    // kind has to be all that was said: "kitchen speaker" never picks another
+    // room's speaker because the kitchen's is off.
+    const short = want.replace(/^(the|my) /, "");
+    const found = close.length ? close : able.filter((d) => ("by" in d ? short === fold(d.kind) : d.kind && want.includes(d.kind)));
     if (found.length === 1) return found[0];
-    if (!found.length) return `No device online is called ${asked}. Online: ${names || "none"}.`;
+    if (!found.length) {
+      const reach = this.devices().some((d) => d.assistant === "full") ? "" : " Cast speakers and TVs need Tonearm open on a computer on their network.";
+      return `${asked} is offline, or not on the computer's network. Online: ${names || "none"}.${reach}`;
+    }
     return `More than one device matches ${asked}: ${found.map((d) => d.name).join(", ")}.`;
   }
 
-  /** play_on: moves what's playing to another device, as the Devices panel does. */
+  /**
+   * play_on: moves what's playing to another device, as the Devices panel
+   * does. To a Cast device it goes by the computer that sees it.
+   */
   private async playOn(asked: string): Promise<AssistantAnswer> {
-    const target = this.deviceNamed(asked);
-    if (typeof target === "string") return { error: target };
     const from = await this.playingDevice();
+    const { spots, casting } = await this.casts(from?.id);
+    const target = this.deviceNamed(asked, spots);
+    if (typeof target === "string") return { error: target };
     if (!from) return { error: "Nothing is playing to move." };
-    if (from.id === target.id) return { ok: `Already playing on ${target.name}.` };
-    if (this.assistantMove) return { error: "A move is already under way." };
+    const castTo = (computer: string, device: string | null) => this.callDevice(computer, "cast_to", { device });
+    const to = "by" in target ? target.by : target;
+    if (from.id === to.id) {
+      if ("by" in target) return castTo(to.id, target.name);
+      return casting.has(to.id) ? castTo(to.id, null) : { ok: `Already playing on ${to.name}.` };
+    }
+    // Its own cast, idle meanwhile, would take the music.
+    if (casting.has(to.id)) await castTo(to.id, null);
+    const failed = await this.moveFor(from.id, to.id);
+    if (failed) return { error: `${failed.charAt(0).toUpperCase()}${failed.slice(1)}.` };
+    if (casting.has(from.id)) await castTo(from.id, null);
+    if ("by" in target) return castTo(to.id, target.name);
+    return { ok: `Moved from ${from.name} to ${to.name}.` };
+  }
+
+  /** Moves what `from` plays to `to` for an assistant. Why it failed, or null. */
+  private async moveFor(from: string, to: string): Promise<string | null> {
+    if (this.assistantMove) return "a move is already under way";
     const ended = new Promise<string | null>((resolve) => {
       // The move gives up on its own after its two steps.
       const timer = setTimeout(() => this.endAssistantMove(TIMEOUT), 2 * TRANSFER_MS + 2_000);
@@ -575,11 +636,9 @@ export class ConnectHub extends DurableObject {
         resolve(failed);
       };
     });
-    const refused = await this.startTransfer(from.id, target.id, ASSISTANT);
+    const refused = await this.startTransfer(from, to, ASSISTANT);
     if (refused) this.endAssistantMove(refused);
-    const failed = await ended;
-    if (failed) return { error: `${failed.charAt(0).toUpperCase()}${failed.slice(1)}.` };
-    return { ok: `Moved from ${from.name} to ${target.name}.` };
+    return ended;
   }
 
   /** Tells an assistant's move, if one waits, how it ended. */
@@ -590,10 +649,10 @@ export class ConnectHub extends DurableObject {
   }
 
   /** Sends a call down a device's socket and waits for its answer. */
-  private callDevice(device: string, tool: string, args: any): Promise<AssistantAnswer> {
+  private callDevice(device: string, tool: string, args: any, wait = ASSISTANT_WAIT_MS): Promise<AssistantAnswer> {
     const id = crypto.randomUUID();
     return new Promise((resolve) => {
-      const timer = setTimeout(() => finish({ error: NO_ANSWER }), ASSISTANT_WAIT_MS);
+      const timer = setTimeout(() => finish({ error: NO_ANSWER }), wait);
       const finish = (answer: AssistantAnswer) => {
         clearTimeout(timer);
         this.calls.delete(id);

@@ -9,8 +9,10 @@ the parity checklist at the end passes.
 (`server/src/assistants.ts`, migration 0017), the hub's `/assistant` route
 and phone fallback, the Windows and Android sides and the account switch
 are in; a local test against `wrangler dev` (fake devices and assistant)
-passes. Two tools only the cloud has, answered by the hub: `list_devices`
-and `play_on` (moves playback as the Devices panel does). Both apps list
+passes. The hub answers two tools itself: `list_devices` and `play_on`
+(moves playback as the Devices panel does). It asks each computer online for
+the Cast devices it sees (`cast_devices`) and has it cast (`cast_to`); a
+computer's own server answers the two without the hub. Both apps list
 the connected assistants in Settings with a Disconnect button. Open to
 everyone since 0.26.2 (`ASSISTANTS_OPEN`).
 
@@ -55,10 +57,10 @@ Decisions (2026-12-12):
   fails answers `isError: true` with a sentence saying why.
 - Answers with a card carry it in `_meta["tonearm/card"]`.
 
-### The 23 tools
+### The 29 tools
 | Tool | What it does | Card |
 |---|---|---|
-| now_playing | Song, place, what's next, volume, liked, bpm and key | player |
+| now_playing | Song, place, what's next, volume, shuffle, repeat, sleep timer, vocals, liked, bpm and key | player |
 | song_info | bpm, key, Camelot key, sections, where it's sung, credits; analyses it first if needed (waits up to 40 s) | song |
 | get_queue | The song playing and up to 50 after it | queue |
 | search | YouTube Music search, 25 results, by type | none |
@@ -72,6 +74,12 @@ Decisions (2026-12-12):
 | control | play, pause, next, previous | none |
 | seek | Moves within the song playing | none |
 | set_volume | Refused when the playing device keeps its own volume | none |
+| control_window | Full screen, expanded Now playing, the mini player, the side menu and the side panels; one tool, so one permission | none |
+| play_order | Shuffle (off, on, smart) and repeat (off, all, one) | none |
+| sleep_timer | After some minutes, or at the end of the song or queue; refused while another device plays | none |
+| set_vocals | The Vocals slider; says why when a song's can't be turned down | none |
+| list_devices | The account's devices and the computer's Cast devices | none |
+| play_on | Moves playback to one of them | none |
 | like_song | Through the heart button for the song playing, otherwise via YouTube Music and Last.fm | none |
 | create_playlist | Private playlist with songs; shows a toast | list |
 | add_to_playlist | Skips songs already in it; Liked Music refused | none |

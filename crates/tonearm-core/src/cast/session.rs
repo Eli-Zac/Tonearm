@@ -46,6 +46,9 @@ const VOLUME_IGNORED: Duration = Duration::from_millis(1500);
 /// Device reports this soon after a volume change here are taken as echoes
 /// of it, not as someone else's change.
 const VOLUME_ECHO: Duration = Duration::from_millis(2000);
+/// A device's word that it plays or pauses this soon after it was told to is
+/// from before it did: a cast begun paused starts playing by itself first.
+const PAUSE_ECHO: Duration = Duration::from_millis(2000);
 /// A device that has not fetched the stream this long after being told
 /// the link never will: something between is turning it away.
 const UNREACHED: Duration = Duration::from_secs(12);
@@ -601,7 +604,10 @@ impl Cast {
 
     fn run(&mut self, rx: &Receiver<Command>, title: &str, subtitle: &str) -> Result<(), String> {
         let name = self.device.name.clone();
-        let mut channel = Channel::connect(self.device.addr).map_err(|e| format!("Couldn't connect to {name}: {e}"))?;
+        let mut channel = Channel::connect(self.device.addr).map_err(|e| {
+            eprintln!("cast: {name}: {e}");
+            format!("{name} is offline or can't be reached")
+        })?;
         let server = Server::start(channel.local_ip, self.pipe.clone())?;
         channel.send(PLATFORM, CONNECTION, &json!({"type": "CONNECT"}))?;
         let request = self.next_request();
@@ -692,6 +698,7 @@ impl Cast {
         let mut playing = false;
         // The pause state the device was last told, to notice the engine's.
         let mut told_paused = false;
+        let mut told_at: Option<Instant> = None;
         let mut wanted_volume: Option<f32> = None;
         let mut volume_sent = Instant::now() - Duration::from_secs(1);
         // A device that doesn't take up a level by this long after it was
@@ -792,6 +799,7 @@ impl Cast {
                 let paused = self.pipe.paused();
                 if paused != told_paused {
                     told_paused = paused;
+                    told_at = Some(Instant::now());
                     let id = self.next_request();
                     let kind = if paused { "PAUSE" } else { "PLAY" };
                     channel.send(&transport, MEDIA, &json!({"type": kind, "mediaSessionId": media, "requestId": id}))?;
@@ -938,7 +946,8 @@ impl Cast {
                     // Paused or played on the device, not at our asking:
                     // only those come with no request id.
                     let ours = p["requestId"].as_u64().unwrap_or(0) != 0;
-                    if !ours && playing && (state == "PAUSED" || state == "PLAYING") {
+                    let echo = told_at.is_some_and(|at| at.elapsed() < PAUSE_ECHO);
+                    if !ours && !echo && playing && (state == "PAUSED" || state == "PLAYING") {
                         let paused = state == "PAUSED";
                         if paused != told_paused {
                             told_paused = paused;
@@ -1319,6 +1328,39 @@ mod tests {
 
         screen.update(song("c", 0.0, false), Duration::ZERO);
         assert_eq!(screen.due().map(|n| n.id), Some("c".into()));
+    }
+
+    /// Live and silent: a cast begun paused isn't started by the device's
+    /// word that it plays the stream. As `cast_to_a_real_device`.
+    #[test]
+    #[ignore]
+    fn a_paused_cast_stays_paused_on_a_real_device() {
+        let addr = std::env::var("TONEARM_CAST_TEST").expect("TONEARM_CAST_TEST=ip:port");
+        let device = Device {
+            id: "test".into(),
+            name: "test device".into(),
+            model: String::new(),
+            addr: addr.parse().expect("an ip:port"),
+            group: false,
+            screen: false,
+        };
+        let pipe = Pipe::new();
+        pipe.set_rate(48_000);
+        pipe.set_paused(true);
+        let (tx, rx) = mpsc::channel();
+        let _session = Session::start(device, pipe, "Tonearm".into(), "cast test".into(), move |event| {
+            let _ = tx.send(event);
+        });
+        let (mut started, begun) = (None, Instant::now());
+        while started.map_or(begun.elapsed() < Duration::from_secs(40), |at: Instant| at.elapsed() < Duration::from_secs(8)) {
+            match rx.recv_timeout(Duration::from_millis(200)) {
+                Ok(Event::Playing) => started = Some(Instant::now()),
+                Ok(Event::Paused(paused)) => panic!("told it was {} on the device", if paused { "paused" } else { "played" }),
+                Ok(Event::Ended(reason)) => panic!("the cast ended: {reason:?}"),
+                _ => {}
+            }
+        }
+        assert!(started.is_some(), "the device never started");
     }
 
     /// Casts silence to a real device and checks that Tonearm's receiver

@@ -31,7 +31,7 @@ pub(crate) struct Linked {
     /// The list last sent from here to the device this one controls.
     asked: Option<Asked>,
     /// The Devices panel's lines as shown.
-    rows: Vec<Row>,
+    pub(crate) rows: Vec<Row>,
 }
 
 /// What a list sent from a remote plays "from" when it is to mix: not a
@@ -383,30 +383,8 @@ impl App {
             }
             Command::Seek(ms) => self.seek_to(ms as f32 / 1000.0),
             Command::Volume(level) => self.set_volume(level),
-            Command::Shuffle(on) => {
-                // The button goes off, shuffle, smart shuffle, off.
-                for _ in 0..2 {
-                    let (shuffle, smart) = {
-                        let player = self.player.borrow();
-                        (player.queue.shuffle(), player.queue.smart())
-                    };
-                    if shuffle == on && !(on && smart) {
-                        break;
-                    }
-                    self.toggle_shuffle();
-                    if on {
-                        break;
-                    }
-                }
-            }
-            Command::Repeat(mode) => {
-                for _ in 0..3 {
-                    if self.player.borrow().queue.repeat == mode {
-                        break;
-                    }
-                    self.cycle_repeat();
-                }
-            }
+            Command::Shuffle(on) => self.shuffle_to(on, false),
+            Command::Repeat(mode) => self.repeat_to(mode),
             Command::SwitchVersion => self.switch_version(),
             Command::Party(setting) => self.party_setting(setting),
             Command::PartyVote(vote) => self.party_own_vote(&vote),
@@ -791,8 +769,8 @@ impl App {
         sent
     }
 
-    pub(crate) fn connect_remote_repeat(&self) -> bool {
-        let sent = self.with_remote(Link::remote_repeat);
+    pub(crate) fn connect_remote_repeat(&self, mode: tonearm_core::session::Repeat) -> bool {
+        let sent = self.connect_remote("repeat", serde_json::json!({ "mode": mode.number() }));
         if let Some(remote) = self.connect.borrow().as_ref().and_then(|l| l.link.remote()).filter(|_| sent) {
             self.ui.set_repeat(remote.repeat().number());
         }

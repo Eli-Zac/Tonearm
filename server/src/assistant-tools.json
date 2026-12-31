@@ -12,14 +12,14 @@
     "https://i.scdn.co",
     "https://mosaic.scdn.co"
   ],
-  "instructions": "Controls Tonearm, the user's music player for YouTube Music. Search first to get ids, then play, queue or add them to a playlist. Tonearm measures each song's tempo and key itself, so for those use now_playing or song_info, not the web; songs in lists have them too once analysed. Show music you recommend with show_songs. To make a mix between two songs, use get_transition, set_transition, then preview_transition.",
+  "instructions": "Controls Tonearm, the user's music player for YouTube Music. Search first to get ids, then play, queue or add them to a playlist. Tonearm measures each song's tempo and key itself, so for those use now_playing or song_info, not the web; songs in lists have them too once analysed. Show music you recommend with show_songs. To make a mix between two songs, use get_transition, set_transition, then preview_transition. To play on another device, such as the user's phone, a speaker or a TV, use list_devices then play_on; the other tools then control it there.",
   "tools": [
     {
       "annotations": {
         "destructiveHint": false,
         "readOnlyHint": true
       },
-      "description": "The song playing with its tempo (bpm) and key, where it is up to, what comes next, the volume, and whether it is liked. The tempo and key are missing until Tonearm has analysed the song; song_info waits for them.",
+      "description": "The song playing with its tempo (bpm) and key, where it is up to, what comes next, the device it plays on, the volume, shuffle, repeat, the sleep timer, how loud the vocals are, and whether it is liked. The tempo and key are missing until Tonearm has analysed the song; song_info waits for them.",
       "inputSchema": {
         "properties": {},
         "required": [],
@@ -351,6 +351,160 @@
       },
       "name": "set_volume",
       "title": "Set the volume"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Sets shuffle, repeat or both. Smart shuffle also mixes in suggested songs.",
+      "inputSchema": {
+        "properties": {
+          "repeat": {
+            "description": "All repeats the queue, one the song playing.",
+            "enum": [
+              "off",
+              "all",
+              "one"
+            ],
+            "type": "string"
+          },
+          "shuffle": {
+            "enum": [
+              "off",
+              "on",
+              "smart"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "name": "play_order",
+      "title": "Shuffle and repeat"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Fades the music out and pauses it after some minutes, or stops it where the song or the queue ends. Give one of the two.",
+      "inputSchema": {
+        "properties": {
+          "end_of": {
+            "enum": [
+              "song",
+              "queue"
+            ],
+            "type": "string"
+          },
+          "minutes": {
+            "description": "0 turns the timer off.",
+            "maximum": 720,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "name": "sleep_timer",
+      "title": "Sleep timer"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Turns the singing down, for karaoke, or back up. It stays for the songs after too, until changed or Tonearm closes.",
+      "inputSchema": {
+        "properties": {
+          "percent": {
+            "description": "100 is as recorded, 0 no singing.",
+            "maximum": 100,
+            "minimum": 0,
+            "type": "number"
+          }
+        },
+        "required": [
+          "percent"
+        ],
+        "type": "object"
+      },
+      "name": "set_vocals",
+      "title": "Set the vocals"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Where the music can play: the user's devices with Tonearm open and what each plays, and the Google Cast speakers and TVs on the computer's network, each with its kind.",
+      "inputSchema": {
+        "properties": {},
+        "required": [],
+        "type": "object"
+      },
+      "name": "list_devices",
+      "title": "List devices"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Moves what's playing to another device, picking up at the same point with the same queue. Name it as list_devices does, or by kind, such as \"phone\" or \"TV\". To bring it back, name the computer.",
+      "inputSchema": {
+        "properties": {
+          "device": {
+            "description": "The device's name, or its kind.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "device"
+        ],
+        "type": "object"
+      },
+      "name": "play_on",
+      "title": "Play on another device"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Opens or closes what Tonearm shows on the computer: a music video in full screen, the expanded Now playing with big lyrics, the mini player, the side menu's names, or a side panel. One side panel shows at a time; closing one goes back to Now playing.",
+      "inputSchema": {
+        "properties": {
+          "open": {
+            "description": "False closes it. Default true.",
+            "type": "boolean"
+          },
+          "view": {
+            "enum": [
+              "full_screen",
+              "expanded",
+              "mini_player",
+              "side_menu",
+              "now_playing",
+              "queue",
+              "lyrics",
+              "devices",
+              "friend_activity",
+              "party"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "view"
+        ],
+        "type": "object"
+      },
+      "name": "control_window",
+      "title": "Control Tonearm's window"
     },
     {
       "annotations": {

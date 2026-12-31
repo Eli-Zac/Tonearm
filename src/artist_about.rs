@@ -63,7 +63,7 @@ impl App {
         };
         self.ui.set_artist_about(data);
         let target = Target::ArtistAbout { generation };
-        if let Some(image) = self.wide_thumb(&thumb, PICTURE_WIDTH, target) {
+        if let Some(image) = self.whole_thumb(&thumb, PICTURE_WIDTH, target) {
             self.place_thumb(target, image);
         }
     }

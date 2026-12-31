@@ -2128,6 +2128,11 @@ export component AppWindow inherits Window {
         if root.panel != which { root.show-panel(which); }
     }
 
+    // For Rust: closes a panel as its button would, leaving Now playing.
+    public function close-panel(which: int) {
+        if root.panel == which { root.show-panel(which); }
+    }
+
     // For Rust: the expanded Now playing, over whatever panel is open.
     public function open-big-lyrics() {
         if !root.beside-expanded(root.panel) {

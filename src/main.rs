@@ -4,6 +4,9 @@ mod app_log;
 mod artist_about;
 mod artist_links;
 mod artist_mix;
+mod assistant_devices;
+mod assistant_playback;
+mod assistant_window;
 mod assistants;
 mod blur;
 mod bones;
@@ -1597,6 +1600,16 @@ impl App {
         self.load_art(key, url, target, move |http, url| {
             images::fetch_wide(http, url, width)
         })
+    }
+
+    /// The same, uncut, for a place of another shape than a banner's.
+    fn whole_thumb(self: &Rc<Self>, url: &str, width: u32, target: Target) -> Option<Image> {
+        if url.is_empty() {
+            return target.stand_in();
+        }
+        let width = self.physical(width).min(2048);
+        let key = images::whole_key(url, width);
+        self.load_art(key, url, target, move |http, url| images::fetch_whole(http, url, width))
     }
 
     fn load_art(
@@ -6397,13 +6410,17 @@ impl App {
     }
 
     fn cycle_repeat(self: &Rc<Self>) {
-        if self.party_showing() || self.connect_remote_repeat() {
+        self.repeat_to(Repeat::from_number(self.ui.get_repeat().into()).next());
+    }
+
+    /// Here, or on the device playing.
+    fn repeat_to(self: &Rc<Self>, mode: Repeat) {
+        if self.party_showing() || self.connect_remote_repeat(mode) {
             return;
         }
         let repeat = {
             let mut player = self.player.borrow_mut();
-            let next = player.queue.repeat.next();
-            player.queue.set_repeat(next);
+            player.queue.set_repeat(mode);
             player.queue.repeat
         };
         self.ui.set_repeat(repeat.number());
@@ -7403,7 +7420,7 @@ impl App {
             let pictures = now_panel::prepare(&client, &http, &cookie, &song);
             on_ui(move |app| {
                 if let Some(url) = pictures.artist {
-                    app.wide_thumb(&url, artist_about::PICTURE_WIDTH, Target::Warm);
+                    app.whole_thumb(&url, artist_about::PICTURE_WIDTH, Target::Warm);
                 }
                 for url in &pictures.people {
                     app.thumb(url, CREDIT_PICTURE, Target::Warm);

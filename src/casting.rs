@@ -9,6 +9,7 @@ use crate::{cast, on_ui, App, CastDevice};
 use tonearm_core::item_line::credit;
 use slint::{ModelRc, SharedString, VecModel};
 use std::rc::Rc;
+use std::sync::mpsc::Sender;
 
 /// What the device shows as playing until it hears of a song. Google's
 /// Default Media Receiver can't be told when the song changes, so with it
@@ -34,6 +35,8 @@ pub struct Casting {
     /// The Party the device has: its name, code and members. Some(None)
     /// is "no Party" sent.
     party_sent: Option<Option<PartyKey>>,
+    /// Hears whether the cast under way plays, or why it doesn't.
+    told: Option<Sender<Result<(), String>>>,
 }
 
 /// What of a Party the device shows, to tell when it changed.
@@ -108,6 +111,25 @@ impl App {
         self.show_party_tv();
     }
 
+    /// The devices in the menu.
+    pub(crate) fn found_cast_devices(&self) -> Vec<cast::Device> {
+        self.casting.borrow().devices.clone()
+    }
+
+    /// Casts to the device with this id, as picking it in the menu does, and
+    /// tells `told` once it plays or why it won't. False when it isn't there.
+    pub(crate) fn cast_told(self: &Rc<Self>, id: &str, told: Sender<Result<(), String>>) -> bool {
+        let Some(at) = self.casting.borrow().devices.iter().position(|d| d.id == id) else { return false };
+        self.cast_picked(at as i32);
+        let mut casting = self.casting.borrow_mut();
+        if casting.connecting {
+            casting.told = Some(told);
+        } else {
+            let _ = told.send(Ok(()));
+        }
+        true
+    }
+
     /// A line of the cast menu: a device, or -1 for this computer.
     pub(crate) fn cast_picked(self: &Rc<Self>, index: i32) {
         let device = usize::try_from(index)
@@ -161,6 +183,9 @@ impl App {
                     let mut guard = self.casting.borrow_mut();
                     let casting = &mut *guard;
                     casting.connecting = false;
+                    if let Some(told) = casting.told.take() {
+                        let _ = told.send(Ok(()));
+                    }
                     // Lyrics sent while the device was starting may be lost.
                     casting.lyrics_sent = None;
                     casting.queue_sent = None;
@@ -197,6 +222,9 @@ impl App {
             let mut casting = self.casting.borrow_mut();
             casting.generation += 1;
             casting.connecting = false;
+            if let Some(told) = casting.told.take() {
+                let _ = told.send(Err(message.clone().unwrap_or_else(|| "Another device was picked".into())));
+            }
             (casting.session.take(), casting.local_volume.take())
         };
         let Some(session) = session else {

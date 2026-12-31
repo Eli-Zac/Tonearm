@@ -185,7 +185,22 @@ pub fn fetch_wide(http: &ureq::Agent, url: &str, width: u32) -> Option<Pixels> {
         _ if url.starts_with("//") => format!("https:{url}"),
         _ => url.to_string(),
     };
-    let bytes = download(http, &url)?;
+    fetch_across(http, &url, width)
+}
+
+/// The cache key of a picture kept whole.
+pub fn whole_key(url: &str, width: u32) -> String {
+    format!("{width}whole{url}")
+}
+
+/// A picture as it was uploaded, at most `width` across. Asked for at the
+/// size the Android build asks for, so both cut it alike.
+pub fn fetch_whole(http: &ureq::Agent, url: &str, width: u32) -> Option<Pixels> {
+    fetch_across(http, &sized(url, width.max(1080)), width)
+}
+
+fn fetch_across(http: &ureq::Agent, url: &str, width: u32) -> Option<Pixels> {
+    let bytes = download(http, url)?;
     let decoded = image::load_from_memory(&bytes).ok()?;
     let scaled = if decoded.width() > width {
         let height = decoded.height() * width / decoded.width();

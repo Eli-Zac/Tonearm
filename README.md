@@ -222,8 +222,10 @@ Tonearm is an MCP server, so Claude and other assistants that
 support MCP can control it: search, play, change the queue, like, and make
 or add to playlists. They can tell you a song's tempo, key and credits, put
 songs in an order that mixes well, and make the transition between two
-songs for you to hear. In apps that show MCP Apps, such as Claude Desktop,
-answers from the computer come with cards: a player, song lists, mixes. No tool deletes
+songs for you to hear. They can move the music to your phone, or to a Google
+Cast speaker or TV, set the sleep timer, and open what the window shows. In
+apps that show MCP Apps, such as Claude Desktop, answers from the computer
+come with cards: a player, song lists, mixes. No tool deletes
 songs or playlists, and a transition you made is only replaced if you ask.
 
 Open Settings, Connections, AI assistants and turn it on. An assistant can

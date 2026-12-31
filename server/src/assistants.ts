@@ -39,32 +39,8 @@ const OFF =
   "AI assistants are turned off in Tonearm. The user can turn them on in Settings, Connections, AI assistants.";
 
 const desc = DESCRIPTION as any;
-/**
- * Tools only the cloud has, answered by the account's hub (connect.ts),
- * which alone sees every device: the desktop's own list can't hold them.
- */
-const HUB_TOOLS = [
-  {
-    name: "list_devices",
-    title: "List devices",
-    description: "Lists the user's devices that have Tonearm open, and what each is playing.",
-    inputSchema: { type: "object", properties: {} },
-    annotations: { readOnlyHint: true },
-  },
-  {
-    name: "play_on",
-    title: "Play on another device",
-    description:
-      "Moves what's playing to another of the user's devices, picking up at the same point, as Tonearm Connect's device list does. Name it as list_devices does, or by kind, such as \"phone\".",
-    inputSchema: {
-      type: "object",
-      properties: { device: { type: "string", description: "The device's name, or its kind." } },
-      required: ["device"],
-    },
-    annotations: { readOnlyHint: false, destructiveHint: false },
-  },
-];
-const TOOLS = [...desc.tools, ...HUB_TOOLS];
+/** `list_devices` and `play_on` are answered by the account's hub (connect.ts), which alone sees every device. */
+const TOOLS = desc.tools;
 const TOOL_NAMES = new Set<string>(TOOLS.map((t: any) => t.name));
 
 /** A token's account, as one call reads it. */
@@ -476,7 +452,7 @@ async function answerMessage(message: any, env: AssistantsEnv, who: Caller): Pro
           protocolVersion: desc.versions.includes(asked) ? asked : desc.versions[0],
           capabilities: { tools: {}, resources: {} },
           serverInfo: { name: "tonearm", title: "Tonearm", version: "cloud" },
-          instructions: `${desc.instructions} To play on another of the user's devices, such as their phone, use list_devices then play_on.`,
+          instructions: desc.instructions,
         },
       };
     }

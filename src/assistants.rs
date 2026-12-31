@@ -17,6 +17,8 @@
 use crate::innertube::model::{Item, Kind};
 use crate::innertube::Client;
 use crate::transition::{self, Preset, Settings};
+use crate::assistant_devices as devices;
+use crate::assistant_playback as playback;
 use crate::{analysis, library, on_ui, store, App, PlayingFrom, ToastIcon};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -57,7 +59,7 @@ const COVER_HOSTS: [&str; 8] = [
 /// used here.
 const VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 /// What the assistant is told about Tonearm as it connects.
-const INSTRUCTIONS: &str = "Controls Tonearm, the user's music player for YouTube Music. Search first to get ids, then play, queue or add them to a playlist. Tonearm measures each song's tempo and key itself, so for those use now_playing or song_info, not the web; songs in lists have them too once analysed. Show music you recommend with show_songs. To make a mix between two songs, use get_transition, set_transition, then preview_transition.";
+const INSTRUCTIONS: &str = "Controls Tonearm, the user's music player for YouTube Music. Search first to get ids, then play, queue or add them to a playlist. Tonearm measures each song's tempo and key itself, so for those use now_playing or song_info, not the web; songs in lists have them too once analysed. Show music you recommend with show_songs. To make a mix between two songs, use get_transition, set_transition, then preview_transition. To play on another device, such as the user's phone, a speaker or a TV, use list_devices then play_on; the other tools then control it there.";
 /// The most songs one call plays or adds.
 const MOST_SONGS: usize = 500;
 /// The most songs one call puts in order.
@@ -106,7 +108,7 @@ fn tools() -> Value {
         out
     };
     json!([
-        tool("now_playing", "Now playing", "The song playing with its tempo (bpm) and key, where it is up to, what comes next, the volume, and whether it is liked. The tempo and key are missing until Tonearm has analysed the song; song_info waits for them.", true, json!({}), &[]),
+        tool("now_playing", "Now playing", "The song playing with its tempo (bpm) and key, where it is up to, what comes next, the device it plays on, the volume, shuffle, repeat, the sleep timer, how loud the vocals are, and whether it is liked. The tempo and key are missing until Tonearm has analysed the song; song_info waits for them.", true, json!({}), &[]),
         tool("song_info", "About a song", "Everything Tonearm knows about a song: its tempo (bpm), key and Camelot key, sections and where it is sung, measured from its sound, and its credits (writers, producers). Times are in seconds. A song not analysed yet is analysed now, which can take half a minute.", true, json!({
             "id": { "type": "string", "description": "Default the song playing." },
         }), &[]),
@@ -147,6 +149,25 @@ fn tools() -> Value {
         tool("set_volume", "Set the volume", "Sets Tonearm's volume.", false, json!({
             "percent": { "type": "number", "minimum": 0, "maximum": 100 },
         }), &["percent"]),
+        tool("play_order", "Shuffle and repeat", "Sets shuffle, repeat or both. Smart shuffle also mixes in suggested songs.", false, json!({
+            "shuffle": { "type": "string", "enum": playback::SHUFFLES },
+            "repeat": { "type": "string", "enum": playback::REPEATS.map(|(name, _)| name), "description": "All repeats the queue, one the song playing." },
+        }), &[]),
+        tool("sleep_timer", "Sleep timer", "Fades the music out and pauses it after some minutes, or stops it where the song or the queue ends. Give one of the two.", false, json!({
+            "minutes": { "type": "integer", "minimum": 0, "maximum": 720, "description": "0 turns the timer off." },
+            "end_of": { "type": "string", "enum": playback::ENDS.map(|(name, _)| name) },
+        }), &[]),
+        tool("set_vocals", "Set the vocals", "Turns the singing down, for karaoke, or back up. It stays for the songs after too, until changed or Tonearm closes.", false, json!({
+            "percent": { "type": "number", "minimum": 0, "maximum": 100, "description": "100 is as recorded, 0 no singing." },
+        }), &["percent"]),
+        tool("list_devices", "List devices", "Where the music can play: the user's devices with Tonearm open and what each plays, and the Google Cast speakers and TVs on the computer's network, each with its kind.", true, json!({}), &[]),
+        tool("play_on", "Play on another device", "Moves what's playing to another device, picking up at the same point with the same queue. Name it as list_devices does, or by kind, such as \"phone\" or \"TV\". To bring it back, name the computer.", false, json!({
+            "device": { "type": "string", "description": "The device's name, or its kind." },
+        }), &["device"]),
+        tool("control_window", "Control Tonearm's window", "Opens or closes what Tonearm shows on the computer: a music video in full screen, the expanded Now playing with big lyrics, the mini player, the side menu's names, or a side panel. One side panel shows at a time; closing one goes back to Now playing.", false, json!({
+            "view": { "type": "string", "enum": crate::assistant_window::names() },
+            "open": { "type": "boolean", "description": "False closes it. Default true." },
+        }), &["view"]),
         tool("like_song", "Like a song", "Likes a song, or takes the like back.", false, json!({
             "id": { "type": "string", "description": "Default the song playing." },
             "liked": { "type": "boolean", "description": "False takes the like back. Default true." },
@@ -452,7 +473,7 @@ fn random_key() -> String {
 }
 
 /// Runs `f` on the UI thread and gives back what it returns.
-fn ask<T: Send + 'static>(f: impl FnOnce(&Rc<App>) -> T + Send + 'static) -> Result<T, String> {
+pub(crate) fn ask<T: Send + 'static>(f: impl FnOnce(&Rc<App>) -> T + Send + 'static) -> Result<T, String> {
     let (tx, rx) = mpsc::channel();
     on_ui(move |app| {
         let _ = tx.send(f(app));
@@ -660,16 +681,20 @@ fn now_playing(app: &Rc<App>) -> Value {
         let player = app.player.borrow();
         player.queue.follows().and_then(|n| player.queue.items().get(n)).map(described)
     };
-    json!({
+    let mut told = json!({
         "playing": ui.get_playing(),
+        "playing_on": app.playing_on(),
         "song": song,
         "next": next,
         "position": ui.get_position_text().as_str(),
         "length": ui.get_duration_text().as_str(),
         "liked": ui.get_liked(),
         "volume_percent": (ui.get_volume() * 100.0).round(),
-        "shuffle": ui.get_shuffle(),
-    })
+    });
+    if let (Some(told), Value::Object(more)) = (told.as_object_mut(), playback::said(app)) {
+        told.extend(more);
+    }
+    told
 }
 
 /// What a mix goes by in a song.
@@ -1162,6 +1187,15 @@ impl Tools {
                     Ok(format!("Volume at {percent:.0}%."))
                 })?
             }
+            "play_order" => playback::play_order(arguments),
+            "sleep_timer" => playback::sleep_timer(arguments),
+            "set_vocals" => playback::set_vocals(arguments),
+            "list_devices" => devices::list(),
+            "play_on" => devices::play_on(text("device").unwrap_or_default()),
+            // The hub's own, not among the tools.
+            "cast_devices" => devices::cast_devices(),
+            "cast_to" => devices::cast_from_hub(text("device")),
+            "control_window" => crate::assistant_window::show(text("view").unwrap_or_default(), flag("open", true)),
             "like_song" => {
                 self.signed_in()?;
                 let liked = flag("liked", true);
