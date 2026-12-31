@@ -68,7 +68,7 @@ import { StatusPart, StatusPlace, Unfolding } from "status.slint";
 import { Bar, BarHeader, CoverHover } from "player.slint";
 import { LabList, LabSection, SyncRowView } from "lab.slint";
 import {
-    ChoiceBox, CollabInvite, Collaborate, ConfirmBox, EditPlaylist, EditProfile, FriendLastfm,
+    ChoiceBox, CollabInvite, Collaborate, ConfirmBox, CoverBox, EditPlaylist, EditProfile, FriendLastfm,
     JoinParty, NamePrompt, NewPlaylist, NotMatched, ReportMix, SaveToPlaylist, ShareMixes,
     SongPeople, StartDj, StudioSong, SwapSong, UpdateDialog,
 } from "dialogs.slint";
@@ -78,7 +78,7 @@ import { MixChoice, MixLine, MixNudge, MixPath, MixSongLine, MixToggle, MixVocal
 import { ChoiceRow, Overlay, Pop } from "overlays.slint";
 import { SearchBox, SearchList, TopResult } from "search.slint";
 import {
-    AccountRow, CastLine, ChoiceSetting, CollabSwitchRow, CoverOrder, DiscordPreview, EqualiserBands,
+    AccountRow, CastLine, ChoiceSetting, CollabSwitchRow, DiscordPreview, EqualiserBands,
     FriendUserLine, PageTitle, PartyChoiceRow, PartyViewLabel, SettingCard, SettingRow,
     SettingsDivider, SettingsHeading, SettingsPageRow, SetupChoice, SetupWave, SubpageRow,
     SwitchedSlider, WaitingSection,
@@ -1265,7 +1265,7 @@ export component AppWindow inherits Window {
         || root.collab-open || root.people-open || root.collab-confirm-open || root.invite-open || Choice.open
         || root.np-open || root.ep-open || root.artist-mix-open || root.share-open || root.report-open || (root.save-open && !root.save-anchored)
         || root.party-end-open || root.local-unmatched-shown || root.friend-lastfm-open || root.update-dialog-open
-        || root.onboarding-step >= 0 || root.dj-open || root.studio-open || root.swap-open;
+        || root.onboarding-step >= 0 || root.dj-open || root.studio-open || root.swap-open || root.cover-open;
     property <bool> on-opener: Opener.over();
     changed on-opener => { Opener.lit = self.on-opener; }
     // The fullscreen video's settings menu. It closes with the fullscreen.
@@ -1497,6 +1497,9 @@ export component AppWindow inherits Window {
     // What shows for the cover, as `CoverOrder` lists it, and a row of it
     // dragged from one place to another.
     in property <[CoverSlot]> cover-slots;
+    // Those used, in a line for Settings.
+    in property <string> cover-summary;
+    in-out property <bool> cover-open;
     callback cover-moved(int, int);
     // Index into the languages lyrics are translated into; 0 is off.
     in-out property <int> translate-choice: 0;
@@ -3970,14 +3973,6 @@ export component AppWindow inherits Window {
                 max-width: 100000px;
                 horizontal-stretch: 1;
                 content-height: appearance-page.preferred-height;
-                content-y <=> cover-drag.scroll;
-                init => {
-                    cover-drag.scroll = 0px;
-                    cover-drag.view = self.height;
-                    cover-drag.content = self.content-height;
-                }
-                changed height => { cover-drag.view = self.height; }
-                changed content-height => { cover-drag.content = self.content-height; }
                 appearance-page := VerticalLayout {
                     padding: Edge.page;
                     padding-top: Edge.page-top;
@@ -3998,17 +3993,11 @@ export component AppWindow inherits Window {
                         border-radius: Theme.radius;
                         background: #ffffff0a;
                         VerticalLayout {
-                            CoverOrder {
-                                slots: root.cover-slots;
-                                linked: root.canvas-linked;
-                                held: cover-drag.from;
-                                gap: cover-drag.gap;
-                                begin => { cover-drag.begin(); }
-                                drag(i, y, offset, pressed-at) => {
-                                    cover-drag.grab(i, y - appearance-flick.absolute-position.y - appearance-flick.content-y, offset, pressed-at);
-                                }
-                                drop => { cover-drag.drop(); }
-                                loose => { cover-drag.let-go(); }
+                            SubpageRow {
+                                grouped: true;
+                                title: "Now playing cover";
+                                subtitle: root.cover-summary;
+                                clicked => { root.cover-open = true; }
                             }
                             SettingsDivider { }
                             HorizontalLayout {
@@ -12066,6 +12055,33 @@ export component AppWindow inherits Window {
 
     if Choice.open: ChoiceBox {
         closed => { Choice.open = false; }
+    }
+    if root.cover-open: CoverBox {
+        property <bool> dragging;
+        slots: root.cover-slots;
+        linked: root.canvas-linked;
+        held: cover-drag.from;
+        gap: cover-drag.gap;
+        begin => { cover-drag.begin(); }
+        drag(i, y, offset, pressed-at) => {
+            self.dragging = true;
+            cover-drag.grab(i, y, offset, pressed-at);
+        }
+        drop => {
+            self.dragging = false;
+            cover-drag.drop();
+        }
+        loose => {
+            self.dragging = false;
+            cover-drag.let-go();
+        }
+        closed => {
+            cover-drag.cancel();
+            // Escape mid drag only puts the row back.
+            if !self.dragging {
+                root.cover-open = false;
+            }
+        }
     }
 
     // Cools down a moment after the last tip hides, so the next waits again.

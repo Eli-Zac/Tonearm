@@ -46,8 +46,9 @@ ConfirmBox: Asks whether to go on: `yes` does it, `no` or a click off it doesn't
 ContextMenu: The right click and more menu, opened by show-menu, over everything.
 Countdown: Counting down to a release not out yet, as Apple Music's pre-release pages do: the day in small capitals over four tiles, whose digits each keep a fixed width so nothing shifts as they tick.
 CoverHover: Over the cover in Now playing, while the pointer is over it, as YouTube Music's player: the Song/Video switch when the song has its other version, and the fullscreen button over a music video, side by side in the bottom right.
+CoverBox: What shows for the cover, over the window, as Settings' row opened it, put in order.
 CoverCaption: Used and Not used, over the rows of `CoverOrder`.
-CoverOrder: Settings' list of what shows for the cover, dragged into order or down to Not used.
+CoverOrder: The list in `CoverBox` of what shows for the cover, dragged into order or down to Not used.
 CoverLine: The thin line every cover and face has just inside its edge, so a dark one still ends somewhere on a dark page.
 CreditRow: A person on Now playing's Credits card: their picture (their first letter until it arrives), name and roles, a chevron at the end.
 DetailHeader: The top of an artist, album or playlist page.

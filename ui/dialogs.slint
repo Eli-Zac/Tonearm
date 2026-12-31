@@ -8,7 +8,7 @@ import {
     WideButton,
 } from "controls.slint";
 import {
-    CollabMember, ItemData, LastfmView, LocalMiss, NoteLine, PartyMember, ReportReason, SaveRow,
+    CollabMember, CoverSlot, ItemData, LastfmView, LocalMiss, NoteLine, PartyMember, ReportReason, SaveRow,
     SharedMix, SongPerson,
 } from "data.slint";
 import { Scroller } from "dragging.slint";
@@ -20,7 +20,7 @@ import { Overlay, OverlayField, OverlayLinkRow, OverlayRow } from "overlays.slin
 import {
     ArtRow, CollabMemberRow, MixPair, PlaylistPickRow, SectionLabel, SongPickRow,
 } from "rows.slint";
-import { ChoiceSetting, CollabSwitchRow, PartyListenChoice, SettingRow } from "settings.slint";
+import { ChoiceSetting, CollabSwitchRow, CoverOrder, PartyListenChoice, SettingRow } from "settings.slint";
 import { LastfmStatsBlock } from "stats.slint";
 
 // Asks whether to go on: `yes` does it, `no` or a click off it doesn't.
@@ -1137,6 +1137,34 @@ export component UpdateDialog inherits Overlay {
                 text: "Remind me later";
                 clicked => { root.closed(); }
             }
+        }
+    }
+}
+
+// What shows for the cover, put in order. The drag is the window's, as
+// `CoverOrder` says.
+export component CoverBox inherits Overlay {
+    in property <[CoverSlot]> slots;
+    in property <bool> linked;
+    in property <int> held: -1;
+    in property <int> gap: -1;
+    callback begin <=> order.begin;
+    callback drag <=> order.drag;
+    callback drop <=> order.drop;
+    callback loose <=> order.loose;
+    title: "Now playing cover";
+    about: "Shows the first of these a song has.";
+    card-width: 440px;
+    // As with none unused, its tallest, so a drop never moves the rest.
+    body-height: 308px;
+    primary-text: "Done";
+    primary => { root.closed(); }
+    OverlayRow {
+        order := CoverOrder {
+            slots: root.slots;
+            linked: root.linked;
+            held: root.held;
+            gap: root.gap;
         }
     }
 }

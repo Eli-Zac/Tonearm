@@ -7632,6 +7632,8 @@ impl App {
                 CoverSlot { kind, title: title.into() }
             })
             .collect();
+        let used: Vec<&str> = rows.iter().take_while(|row| row.kind != 3).map(|row| row.title.as_str()).collect();
+        self.ui.set_cover_summary(used.join(", ").into());
         self.ui.set_cover_slots(ModelRc::new(VecModel::from(rows)));
     }
 
