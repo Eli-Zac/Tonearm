@@ -2,6 +2,7 @@
 //! draws it.
 
 use super::{is_downloaded, lists, progress, waiting, Held};
+use std::collections::HashSet;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Step {
@@ -37,14 +38,16 @@ impl PageDownload {
 }
 
 /// The state of the page with these songs. `list` is its page id, for one
-/// that downloads whole. None with no songs to download.
+/// that downloads whole: of one kept, the songs the page is still loading
+/// count from the start. None with no songs to download.
 pub fn of(list: Option<&str>, songs: &[String]) -> Option<PageDownload> {
     let to_find = list.and_then(lists::to_find);
     let asking = to_find.is_some();
     let wanted = asking || list.is_some_and(lists::is_kept);
     let queued = waiting::queued();
-    let parts: Vec<Part> = songs
-        .iter()
+    let kept = list.filter(|_| !songs.is_empty()).map(lists::songs_of).unwrap_or_default();
+    let parts: Vec<Part> = whole(songs, &kept)
+        .into_iter()
         .map(|id| match () {
             _ if is_downloaded(id) => Part::Saved,
             _ if queued.contains(id) => Part::Coming(progress(id)),
@@ -54,6 +57,12 @@ pub fn of(list: Option<&str>, songs: &[String]) -> Option<PageDownload> {
         .chain(std::iter::repeat_n(Part::Missing, to_find.unwrap_or(0)))
         .collect();
     state(&parts, wanted, asking, waiting::held())
+}
+
+/// The songs on the page and the others of its list, each once.
+fn whole<'a>(page: &'a [String], list: &'a [String]) -> Vec<&'a String> {
+    let mut seen = HashSet::new();
+    page.iter().chain(list).filter(|id| seen.insert(*id)).collect()
 }
 
 #[derive(Clone, PartialEq)]
@@ -122,6 +131,15 @@ mod tests {
         assert_eq!(said(&[Saved, Saved], false, false), (Step::Saved, "Downloaded".into()));
         assert_eq!(said(&[Saved, Coming(1.0)], true, false).1, "Downloading 99%");
         assert_eq!(state(&[], true, true, None), None);
+    }
+
+    #[test]
+    fn a_page_still_loading_counts_its_whole_list() {
+        let ids = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+        let list = ids(&["a", "b", "c", "d"]);
+        assert_eq!(whole(&ids(&["a", "b"]), &list), ["a", "b", "c", "d"]);
+        assert_eq!(whole(&list, &list), ["a", "b", "c", "d"]);
+        assert_eq!(whole(&ids(&["a", "new"]), &[]), ["a", "new"]);
     }
 
     #[test]
