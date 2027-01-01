@@ -9,8 +9,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -22,6 +20,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
@@ -48,6 +47,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import uniffi.tonearm_android.PartyAsk
 import uniffi.tonearm_android.PartyLook
 import uniffi.tonearm_android.PartyModes
@@ -133,7 +133,7 @@ class PartyUi {
     val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.Main)
     var party by mutableStateOf<PartyView?>(null)
     var joining by mutableStateOf(false)
-    var busy by mutableStateOf(false)
+    val busy get() = Working.on("party-start") || Working.on("party-look") || Working.on("party-join")
     var error by mutableStateOf("")
     var invite by mutableStateOf(false)
     var members by mutableStateOf(false)
@@ -172,16 +172,11 @@ class PartyUi {
             onError(it)
             return
         }
-        busy = true
         error = ""
-        scope.launch {
-            try {
-                val result = withContext(Dispatchers.IO) { runCatching { core.partyLook(text) } }
-                result.getOrNull()?.let { asking = it; chooser = false; joining = false }
-                    ?: onError(result.exceptionOrNull()?.message ?: "Couldn't join that Party")
-            } finally {
-                busy = false
-            }
+        Working.start("party-look") {
+            val result = withContext(Dispatchers.IO) { runCatching { core.partyLook(text) } }
+            result.getOrNull()?.let { asking = it; chooser = false; joining = false }
+                ?: onError(result.exceptionOrNull()?.message ?: "Couldn't join that Party")
         }
     }
 
@@ -189,22 +184,17 @@ class PartyUi {
      *  failure goes to `onError` and leaves the sheet up. */
     fun join(core: Core, context: android.content.Context, look: PartyLook, here: Boolean, onError: (String) -> Unit) {
         if (busy) return
-        busy = true
-        scope.launch {
-            try {
-                val name = myName(core, context)
-                val result = withContext(Dispatchers.IO) {
-                    runCatching {
-                        core.partyJoin(look.code, name)
-                        core.partyListenHere(here)
-                    }
+        Working.start("party-join") {
+            val name = myName(core, context)
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    core.partyJoin(look.code, name)
+                    core.partyListenHere(here)
                 }
-                val failure = result.exceptionOrNull()
-                if (failure != null) onError(failure.message ?: "Couldn't join that Party")
-                else { asking = null; joining = false; code = "" }
-            } finally {
-                busy = false
             }
+            val failure = result.exceptionOrNull()
+            if (failure != null) onError(failure.message ?: "Couldn't join that Party")
+            else { asking = null; joining = false; code = "" }
         }
     }
 
@@ -352,7 +342,11 @@ private fun PartyPage(core: Core, ui: PartyUi, p: PartyView, onAsk: (PartyAsk?) 
         members = p.members
     }
     fun remove(member: PartyPerson) {
-        scope.launch { onAsk(withContext(Dispatchers.IO) { core.partyRemove(member.id) }) }
+        Working.start("party-remove/${member.id}") {
+            onAsk(withContext(Dispatchers.IO) { core.partyRemove(member.id) })
+            // Until they are off the list; not reached, it can be pressed again.
+            withTimeoutOrNull(8000) { snapshotFlow { ui.party?.members.orEmpty().none { it.id == member.id } }.first { it } }
+        }
     }
     Box(Modifier.fillMaxSize()) {
         LazyColumn(
@@ -404,7 +398,7 @@ private fun PartyMemberRow(m: PartyPerson, removable: Boolean, handle: Boolean, 
             Title(m.name, size = 14.sp)
             if (m.line.isNotEmpty()) Dim(m.line, 12.sp)
         }
-        if (removable) PillButton("Remove", onClick = onRemove)
+        if (removable) PillButton("Remove", busy = Working.on("party-remove/${m.id}"), onClick = onRemove)
         if (handle) DragHandle()
     }
 }
@@ -651,11 +645,12 @@ private fun CodeBox(value: String, onChange: (String) -> Unit, modifier: Modifie
  * desktop's `party-ask` card in ui/app.slint.
  */
 @Composable
-fun PartyJoinSheet(look: PartyLook, busy: Boolean, onJoin: (here: Boolean, onError: (String) -> Unit) -> Unit, onCancel: () -> Unit) {
+fun PartyJoinSheet(look: PartyLook, onJoin: (here: Boolean, onError: (String) -> Unit) -> Unit, onCancel: () -> Unit) {
     // The host's speaker is the way it was before there was a choice.
     var here by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     val host = look.host.ifBlank { "the host" }
+    val busy = Working.on("party-join")
     CardDialog({ if (!busy) onCancel() }, centred = true) {
         // The host first. The others' names aren't known before joining,
         // so they show as plain circles.
@@ -683,17 +678,9 @@ fun PartyJoinSheet(look: PartyLook, busy: Boolean, onJoin: (here: Boolean, onErr
             Text(error, color = Color(0xFFFF8095), fontFamily = Tonearm.font, fontSize = 13.sp)
         }
         Spacer(Modifier.height(18.dp))
-        val press = remember { MutableInteractionSource() }
-        val pressed by press.collectIsPressedAsState()
-        Box(
-            Modifier.fillMaxWidth().height(46.dp).clip(Tonearm.iconShape)
-                .background(if (pressed) Tonearm.accent.copy(alpha = 0.8f) else Tonearm.accent)
-                .clickable(interactionSource = press, indication = null) {
-                    if (!busy) { error = ""; onJoin(here) { error = it } }
-                },
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(if (busy) "Joining…" else "Join", color = Color.White, fontFamily = Tonearm.font, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+        PillButton("Join", accent = true, tall = true, busy = busy, modifier = Modifier.fillMaxWidth()) {
+            error = ""
+            onJoin(here) { error = it }
         }
         Box(
             Modifier.padding(top = 6.dp).height(44.dp).clip(Tonearm.iconShape)
@@ -736,20 +723,14 @@ fun PartyChooser(core: Core, ui: PartyUi) {
         )
         Spacer(Modifier.height(18.dp))
         if (!ui.joining) {
-            PartyChoiceRow(R.drawable.ic_button_party, if (ui.busy) "Starting…" else "Start a Party", "Friends join with a code or link") {
-                if (ui.busy) return@PartyChoiceRow
-                ui.busy = true
+            PartyChoiceRow(R.drawable.ic_button_party, "Start a Party", "Friends join with a code or link", busy = Working.on("party-start")) {
                 ui.error = ""
-                ui.scope.launch {
-                    try {
-                        val name = myName(core, context)
-                        val result = withContext(Dispatchers.IO) { runCatching { core.partyStart(name) } }
-                        val failure = result.exceptionOrNull()
-                        if (failure != null) ui.error = failure.message ?: "Couldn't start a Party"
-                        else { ui.chooser = false; ui.refresh(core); ui.sheet = true }
-                    } finally {
-                        ui.busy = false
-                    }
+                Working.start("party-start") {
+                    val name = myName(core, context)
+                    val result = withContext(Dispatchers.IO) { runCatching { core.partyStart(name) } }
+                    val failure = result.exceptionOrNull()
+                    if (failure != null) ui.error = failure.message ?: "Couldn't start a Party"
+                    else { ui.chooser = false; ui.refresh(core); ui.sheet = true }
                 }
             }
             Spacer(Modifier.height(8.dp))
@@ -782,17 +763,10 @@ fun PartyChooser(core: Core, ui: PartyUi) {
         }
         Spacer(Modifier.height(18.dp))
         if (ui.joining) {
-            val press = remember { MutableInteractionSource() }
-            val pressed by press.collectIsPressedAsState()
-            val ready = ui.code.isNotBlank()
-            Box(
-                Modifier.fillMaxWidth().height(46.dp).clip(Tonearm.iconShape)
-                    .background((if (pressed) Tonearm.accent.copy(alpha = 0.8f) else Tonearm.accent).copy(alpha = if (ready) 1f else 0.4f))
-                    .clickable(interactionSource = press, indication = null) { if (ready) join(ui.code) },
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(if (ui.busy) "Joining…" else "Join", color = Color.White, fontFamily = Tonearm.font, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-            }
+            PillButton(
+                "Join", accent = true, tall = true, enabled = ui.code.isNotBlank(),
+                busy = Working.on("party-look"), modifier = Modifier.fillMaxWidth(),
+            ) { join(ui.code) }
         }
         Box(
             Modifier.padding(top = 6.dp).height(44.dp).clip(Tonearm.iconShape)
@@ -808,12 +782,12 @@ fun PartyChooser(core: Core, ui: PartyUi) {
 /** One of the chooser's two ways in: an icon, a title and a line under it,
  *  as the join sheet's rows, with an arrow for where it leads. */
 @Composable
-private fun PartyChoiceRow(icon: Int, title: String, subtitle: String, onPick: () -> Unit) {
+private fun PartyChoiceRow(icon: Int, title: String, subtitle: String, busy: Boolean = false, onPick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().clip(Tonearm.panelShape)
             .background(Tonearm.hover)
             .border(1.dp, Tonearm.line, Tonearm.panelShape)
-            .clickable(onClick = onPick)
+            .clickable(enabled = !busy, onClick = onPick)
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -825,7 +799,11 @@ private fun PartyChoiceRow(icon: Int, title: String, subtitle: String, onPick: (
             Text(title, color = Tonearm.text, fontFamily = Tonearm.font, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
             Text(subtitle, color = Tonearm.dim, fontFamily = Tonearm.font, fontSize = 12.sp)
         }
-        Icon(Icons.right, role = IconRole.Small, tone = IconTone.Idle)
+        // The spinner takes the arrow's place and room.
+        Box(contentAlignment = Alignment.Center) {
+            Icon(Icons.right, role = IconRole.Small, tone = IconTone.Idle, modifier = Modifier.alpha(if (busy) 0f else 1f))
+            if (busy) Spinner()
+        }
     }
 }
 

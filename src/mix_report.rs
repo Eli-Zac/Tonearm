@@ -57,7 +57,6 @@ impl App {
             .collect();
         ui.set_report_reasons(ModelRc::new(VecModel::from(reasons)));
         ui.set_report_note("".into());
-        ui.set_report_busy(false);
         ui.set_report_open(true);
     }
 
@@ -78,11 +77,11 @@ impl App {
             .map(|(_, (key, _))| key.to_string())
             .collect();
         let note = self.ui.get_report_note().to_string();
-        self.ui.set_report_busy(true);
+        let Some(doing) = self.begin("report") else { return };
         self.api.run(move || {
             let sent = mix_report::send(&reasons, &note);
             on_ui(move |app| {
-                app.ui.set_report_busy(false);
+                drop(doing);
                 match sent {
                     Ok(()) => {
                         app.ui.set_report_open(false);

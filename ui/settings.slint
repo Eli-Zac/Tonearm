@@ -6,7 +6,7 @@ import { Edge, Fade, Icon, Lift, Scroll, Theme } from "look.slint";
 import { DragHandle, DragNow, DragTouch, DropLine } from "dragging.slint";
 import { HeadingText, LogoTile, PillButton, Section, StepSlider, Switch } from "controls.slint";
 import { CoverLine } from "art.slint";
-import { Words } from "loading.slint";
+import { Spinner, Words, Working } from "loading.slint";
 import { Choice } from "menus.slint";
 import { ArtRow } from "rows.slint";
 
@@ -18,6 +18,8 @@ import { ArtRow } from "rows.slint";
 export component PartyChoiceRow inherits Rectangle {
     in property <string> title;
     in property <string> subtitle;
+    // What it does is on its way: a spinner where its arrow was.
+    in property <bool> busy;
     callback picked;
     height: 62px;
     border-radius: Theme.radius;
@@ -51,14 +53,19 @@ export component PartyChoiceRow inherits Rectangle {
         font-size: 12px;
         overflow: elide;
     }
-    Icon {
+    if !root.busy: Icon {
         x: parent.width - 32px;
         text: Icons.right;
         role: IconRole.small;
         tone: IconTone.idle;
     }
+    if root.busy: Spinner {
+        x: parent.width - 32px;
+        y: (parent.height - self.height) / 2;
+    }
     touch := TouchArea {
-        mouse-cursor: Scroll.active ? default : pointer;
+        enabled: !root.busy;
+        mouse-cursor: Scroll.active || !self.enabled ? default : pointer;
         clicked => { root.picked(); }
     }
 }
@@ -185,6 +192,8 @@ export component AccountRow inherits VerticalLayout {
     in property <string> subtitle;
     in property <string> link-text: "Connect";
     in property <string> unlink-text: "Unlink account";
+    // The button's action, either one, is on its way.
+    in property <bool> busy;
     // The line above it, parting it from the card's other rows. Off in a
     // card of its own.
     in property <bool> divider: true;
@@ -232,11 +241,13 @@ export component AccountRow inherits VerticalLayout {
             if root.linked: PillButton {
                 text: root.unlink-text;
                 danger: true;
+                busy: root.busy;
                 clicked => { root.unlink(); }
             }
             if !root.linked: PillButton {
                 text: root.link-text;
                 primary: true;
+                busy: root.busy;
                 clicked => { root.link(); }
             }
         }
@@ -1146,6 +1157,8 @@ export component CastLine inherits ArtRow {
 // calls for (see FriendUser).
 export component FriendUserLine inherits ArtRow {
     in property <FriendUser> user;
+    property <bool> adding: Working.on("friends-add/" + root.user.username);
+    property <bool> removing: Working.on("friends-remove/" + root.user.id);
     callback add();
     callback remove();
     height: 56px; // uneven: no box
@@ -1172,6 +1185,7 @@ export component FriendUserLine inherits ArtRow {
             PillButton {
                 text: "Add";
                 primary: true;
+                busy: root.adding;
                 clicked => { root.add(); }
             }
         }
@@ -1179,6 +1193,7 @@ export component FriendUserLine inherits ArtRow {
             alignment: center;
             PillButton {
                 text: "Cancel request";
+                busy: root.removing;
                 clicked => { root.remove(); }
             }
         }
@@ -1187,6 +1202,8 @@ export component FriendUserLine inherits ArtRow {
             PillButton {
                 text: "Accept";
                 primary: true;
+                busy: root.adding;
+                enabled: !root.removing;
                 clicked => { root.add(); }
             }
         }
@@ -1194,6 +1211,8 @@ export component FriendUserLine inherits ArtRow {
             alignment: center;
             PillButton {
                 text: "Decline";
+                busy: root.removing;
+                enabled: !root.adding;
                 clicked => { root.remove(); }
             }
         }

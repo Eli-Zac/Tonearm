@@ -38,6 +38,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import uniffi.tonearm_android.FriendLine
 import uniffi.tonearm_android.FriendPerson
@@ -91,22 +93,32 @@ object AppVisible {
     @Volatile var on = false
 }
 
+/** Friends as the core has it, one reading for every screen that shows it. */
+private object FriendsNow {
+    var view by mutableStateOf<FriendsView?>(null)
+    private var seen: ULong? = null
+    private val reading = Mutex()
+
+    /** Reads it again if it changed. */
+    suspend fun read(core: Core) = reading.withLock {
+        val version = core.friendsVersion()
+        if (version != seen) {
+            view = withContext(Dispatchers.IO) { core.friendsView() }
+            seen = version
+        }
+    }
+}
+
 /** Friends as the core has it, read again whenever it changes. */
 @Composable
 fun rememberFriends(core: Core): FriendsView? {
-    var view by remember { mutableStateOf<FriendsView?>(null) }
     LaunchedEffect(core) {
-        var seen: ULong? = null
         while (true) {
-            val version = withContext(Dispatchers.IO) { core.friendsVersion() }
-            if (version != seen) {
-                seen = version
-                view = withContext(Dispatchers.IO) { core.friendsView() }
-            }
+            FriendsNow.read(core)
             delay(500)
         }
     }
-    return view
+    return FriendsNow.view
 }
 
 /** Friends' button: two people, drawn, as the icon font has no such glyph. */
@@ -136,14 +148,17 @@ fun Face(person: FriendPerson, size: Dp) {
 }
 
 /** Runs [work] off the main thread; its text (when there is any) or its error goes to [onToast]. */
-private fun CoroutineScope.call(onToast: (String) -> Unit, work: () -> String?) {
-    launch {
-        val result = withContext(Dispatchers.IO) { runCatching(work) }
-        result.fold(
-            onSuccess = { it?.takeIf(String::isNotEmpty)?.let(onToast) },
-            onFailure = { onToast(it.message?.takeIf(String::isNotBlank) ?: "That didn't work") },
-        )
-    }
+private suspend fun tell(onToast: (String) -> Unit, work: () -> String?) {
+    withContext(Dispatchers.IO) { runCatching(work) }.fold(
+        onSuccess = { it?.takeIf(String::isNotEmpty)?.let(onToast) },
+        onFailure = { onToast(it.message?.takeIf(String::isNotBlank) ?: "That didn't work") },
+    )
+}
+
+/** [tell] for a button, busy as [name] until what it changed shows. */
+private fun press(name: String, core: Core, onToast: (String) -> Unit, work: () -> String?) = Working.start(name) {
+    tell(onToast, work)
+    FriendsNow.read(core)
 }
 
 /** The YouTube Music picture as a small square JPEG for the profile, under the server's 64 KB. */
@@ -177,7 +192,6 @@ fun FriendsScreen(
     onBack: () -> Unit,
     onToast: (String) -> Unit,
 ) {
-    val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val view = rememberFriends(core)
     // Joining, leaving or being let go while this shows.
@@ -252,12 +266,12 @@ fun FriendsScreen(
                     adding -> {
                         Field(query, { query = it }, "Search usernames, or paste a friend link")
                         Spacer(Modifier.height(6.dp))
-                        results.forEach { user -> UserLine(user, scope, core, onToast) { results = results.map { if (it.person.id == user.person.id) it.copy(standing = 2u) else it } } }
+                        results.forEach { user -> UserLine(user, core, onToast) { results = results.map { if (it.person.id == user.person.id) it.copy(standing = 2u) else it } } }
                         if (searched == query && query.trim().trimStart('@').length >= 2 && results.isEmpty()) Dim(searchFailed ?: "No one with that username yet.", 14.sp, lines = 3)
                         if (v.outgoing.isNotEmpty()) {
                             Spacer(Modifier.height(12.dp))
                             Title("Requests sent", size = 13.sp, color = Tonearm.dim)
-                            v.outgoing.forEach { UserLine(it, scope, core, onToast) {} }
+                            v.outgoing.forEach { UserLine(it, core, onToast) {} }
                         }
                         Spacer(Modifier.height(16.dp))
                         Title("Your friend link", size = 13.sp, color = Tonearm.dim)
@@ -267,7 +281,7 @@ fun FriendsScreen(
                     else -> {
                         if (partyUi.party == null && !cardClosed) {
                             PartyCard(onClose = { cardClosed = true }) {
-                                scope.launch {
+                                Working.start("party-start") {
                                     val name = v.me?.person?.name?.split(" ")?.firstOrNull() ?: android.os.Build.MODEL
                                     val failed = withContext(Dispatchers.IO) { runCatching { core.partyStart(name) } }.exceptionOrNull()
                                     if (failed != null) onToast(failed.message ?: "Couldn't start a Party")
@@ -278,11 +292,11 @@ fun FriendsScreen(
                         }
                         if (v.requests.isNotEmpty()) {
                             Title("Friend requests", size = 13.sp, color = Tonearm.dim)
-                            v.requests.forEach { UserLine(it, scope, core, onToast) {} }
+                            v.requests.forEach { UserLine(it, core, onToast) {} }
                             Spacer(Modifier.height(10.dp))
                         }
                         v.friends.forEach { friend ->
-                            FriendRow(friend, v.hosting, scope, core, actions, onToast)
+                            FriendRow(friend, v.hosting, core, actions, onToast)
                         }
                         if (v.friends.isEmpty() && v.requests.isEmpty()) {
                             Dim("Add friends to see what they're listening to, and to bring them into your Parties.", 14.sp, lines = 3)
@@ -305,14 +319,12 @@ fun FriendsScreen(
 /** The first time: a username and the name friends see, from YouTube Music. */
 @Composable
 private fun Setup(core: Core, onToast: (String) -> Unit) {
-    val scope = rememberCoroutineScope()
     val account = rememberAccount(core)
     val youtube = (account as? AccountState.SignedIn)?.account
     var username by remember(youtube) {
         mutableStateOf(youtube?.handle.orEmpty().trimStart('@').lowercase().filter { it.isLetterOrDigit() || it == '_' || it == '.' }.take(20))
     }
     var name by remember(youtube) { mutableStateOf(youtube?.name.orEmpty()) }
-    var busy by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf("") }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Title("Pick a username", size = 16.sp)
@@ -323,20 +335,18 @@ private fun Setup(core: Core, onToast: (String) -> Unit) {
         Field(username, { username = it }, "Username: letters, numbers, _ and .")
         Field(name, { name = it }, "Your name")
         Text(problem, color = Color(0xFFFF8095), fontFamily = Tonearm.font, fontSize = 13.sp, modifier = Modifier.heightIn(min = 18.dp))
-        PillButton(if (busy) "Saving…" else "Save", primary = true) {
-            if (busy) return@PillButton
+        PillButton("Save", primary = true, busy = Working.on("friends-create")) {
             core.friendsUsernameProblem(username)?.let { problem = it; return@PillButton }
-            busy = true
             problem = ""
-            scope.launch {
+            Working.start("friends-create") {
                 val result = withContext(Dispatchers.IO) {
                     runCatching {
                         val picture = youtube?.photo?.takeIf { it.isNotEmpty() }?.let(::pictureFrom)
                         core.friendsCreate(username, name.ifBlank { youtube?.name ?: username }, picture)
                     }
                 }
-                busy = false
                 result.exceptionOrNull()?.let { problem = it.message ?: "Couldn't save" }
+                FriendsNow.read(core)
             }
         }
     }
@@ -348,7 +358,7 @@ private fun PartyCard(onClose: () -> Unit, onStart: () -> Unit) {
     Box(Modifier.fillMaxWidth().clip(Tonearm.panelShape).background(Color(0x12FFFFFF)).padding(16.dp)) {
         Column(Modifier.padding(end = 32.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Dim("Invite friends to a Party, and listen together from anywhere.", 14.sp, lines = 3)
-            PillButton("Start a Party", primary = true, onClick = onStart)
+            PillButton("Start a Party", primary = true, busy = Working.on("party-start"), onClick = onStart)
         }
         CloseButton(onClose, Modifier.align(Alignment.TopEnd).offset(x = 10.dp, y = (-10).dp), tone = IconTone.Idle)
     }
@@ -357,7 +367,7 @@ private fun PartyCard(onClose: () -> Unit, onStart: () -> Unit) {
 /** A friend: picture, name, how long ago (bars while they listen),
  *  "Song • Artist" (a tap plays it), and a Party line. */
 @Composable
-private fun FriendRow(friend: FriendLine, hosting: Boolean, scope: CoroutineScope, core: Core, actions: Actions, onToast: (String) -> Unit) {
+private fun FriendRow(friend: FriendLine, hosting: Boolean, core: Core, actions: Actions, onToast: (String) -> Unit) {
     var menu by remember { mutableStateOf(false) }
     var stats by remember { mutableStateOf(false) }
     if (stats) FriendLastfmDialog(core, friend) { stats = false }
@@ -380,9 +390,12 @@ private fun FriendRow(friend: FriendLine, hosting: Boolean, scope: CoroutineScop
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Dim(if (party) "Hosting ${friend.party}" else if (friend.beside) "In your Party" else "Not in your Party", 12.sp, modifier = Modifier.weight(1f).padding(end = 8.dp))
                     val done = if (party) friend.asked else friend.invited
-                    if (!friend.beside) PillButton(if (party) (if (friend.asked) "Asked" else "Ask to join") else (if (friend.invited) "Invited" else "Invite"), primary = !done, small = true) {
-                        if (done) return@PillButton
-                        scope.call(onToast) { if (party) core.friendsAsk(friend.person.id) else core.friendsInvite(friend.person.id) }
+                    val name = (if (party) "friends-ask/" else "friends-invite/") + friend.person.id
+                    if (!friend.beside) PillButton(
+                        if (party) (if (done) "Asked" else "Ask to join") else (if (done) "Invited" else "Invite"),
+                        primary = !done, small = true, enabled = !done, busy = Working.on(name),
+                    ) {
+                        press(name, core, onToast) { if (party) core.friendsAsk(friend.person.id) else core.friendsInvite(friend.person.id) }
                     }
                 }
             }
@@ -393,8 +406,10 @@ private fun FriendRow(friend: FriendLine, hosting: Boolean, scope: CoroutineScop
             if (friend.playing) PlayingBars(false, Tonearm.accent, height = 12.dp) else Dim(friend.ago, 12.sp)
         }
         Box {
-            Box(Modifier.size(36.dp).clip(Tonearm.iconShape).clickable { menu = true }, contentAlignment = Alignment.Center) { // round: the dots menu
-                Icon(Icons.dots, role = IconRole.Control, tone = IconTone.Idle, filled = true)
+            val removing = Working.on("friends-remove/${friend.person.id}")
+            Box(Modifier.size(36.dp).clip(Tonearm.iconShape).clickable(enabled = !removing) { menu = true }, contentAlignment = Alignment.Center) { // round: the dots menu
+                if (removing) Spinner()
+                else Icon(Icons.dots, role = IconRole.Control, tone = IconTone.Idle, filled = true)
             }
             androidx.compose.material3.DropdownMenu(
                 expanded = menu,
@@ -414,7 +429,7 @@ private fun FriendRow(friend: FriendLine, hosting: Boolean, scope: CoroutineScop
                     text = { Text("Remove friend", color = Color(0xFFFF8095), fontFamily = Tonearm.font) },
                     onClick = {
                         menu = false
-                        scope.call(onToast) { core.friendsRemove(friend.person.id); null }
+                        press("friends-remove/${friend.person.id}", core, onToast) { core.friendsRemove(friend.person.id); null }
                     },
                 )
             }
@@ -445,7 +460,6 @@ private fun FriendLastfmDialog(core: Core, friend: FriendLine, onDismiss: () -> 
 internal fun InviteFriends(core: Core) {
     val view = rememberFriends(core) ?: return
     if (view.friends.isEmpty()) return
-    val scope = rememberCoroutineScope()
     val context = LocalContext.current
     Column {
         Dim("Invite friends", 13.sp, modifier = Modifier.padding(bottom = 4.dp))
@@ -454,9 +468,11 @@ internal fun InviteFriends(core: Core) {
                 Face(friend.person, 36.dp)
                 Title(friend.person.name, size = 15.sp, modifier = Modifier.weight(1f).padding(horizontal = 12.dp))
                 if (friend.beside) Dim("In your Party", 12.sp)
-                else PillButton(if (friend.invited) "Invited" else "Invite", primary = !friend.invited, small = true) {
-                    if (friend.invited) return@PillButton
-                    scope.call({ android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_SHORT).show() }) {
+                else PillButton(
+                    if (friend.invited) "Invited" else "Invite", primary = !friend.invited, small = true,
+                    enabled = !friend.invited, busy = Working.on("friends-invite/${friend.person.id}"),
+                ) {
+                    press("friends-invite/${friend.person.id}", core, { android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_SHORT).show() }) {
                         core.friendsInvite(friend.person.id)
                     }
                 }
@@ -467,17 +483,23 @@ internal fun InviteFriends(core: Core) {
 
 /** Someone in the search or a request list, with what their standing calls for. */
 @Composable
-private fun UserLine(user: FriendUser, scope: CoroutineScope, core: Core, onToast: (String) -> Unit, onAdded: () -> Unit) {
+private fun UserLine(user: FriendUser, core: Core, onToast: (String) -> Unit, onAdded: () -> Unit) {
+    val id = user.person.id
+    val adding = Working.on("friends-add/$id")
+    val removing = Working.on("friends-remove/$id")
+    fun add() = Working.start("friends-add/$id") {
+        tell(onToast) { core.friendsAdd(user.person.username).also { onAdded() } }
+        FriendsNow.read(core)
+    }
+    fun remove(work: () -> String) = press("friends-remove/$id", core, onToast, work)
     // A request's two buttons go under the name on a narrow phone.
     WordsAndControl(Modifier.padding(vertical = 8.dp), most = 0.55f, control = {
         when (user.standing) {
-            0u -> PillButton("Add", primary = true) {
-                scope.call(onToast) { core.friendsAdd(user.person.username).also { scope.launch { onAdded() } } }
-            }
-            2u -> PillButton("Cancel") { scope.call(onToast) { core.friendsTakeBack(user.person.id).ifEmpty { null } } }
+            0u -> PillButton("Add", primary = true, busy = adding) { add() }
+            2u -> PillButton("Cancel", busy = removing) { remove { core.friendsTakeBack(id) } }
             3u -> Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                PillButton("Accept", primary = true) { scope.call(onToast) { core.friendsAdd(user.person.username) } }
-                PillButton("Decline") { scope.call(onToast) { core.friendsDecline(user.person.id).ifEmpty { null } } }
+                PillButton("Accept", primary = true, enabled = !removing, busy = adding) { add() }
+                PillButton("Decline", enabled = !adding, busy = removing) { remove { core.friendsDecline(id) } }
             }
             1u -> Dim("Friends", 14.sp)
             else -> Dim("You", 14.sp)
@@ -543,12 +565,13 @@ fun FriendsPopups(core: Core, partyUi: PartyUi, modifier: Modifier = Modifier, o
     Column(modifier.padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         popups.takeLast(2).forEach { popup ->
             PopupCard(popup, onDismiss = { scope.launch(Dispatchers.IO) { core.friendsDismiss(popup.id) } }) { yes ->
-                scope.launch {
+                Working.start("friends-${if (yes) "yes" else "no"}/${popup.id}") {
                     val answer = withContext(Dispatchers.IO) { runCatching { core.friendsAnswer(popup.id, yes) } }
                     answer.onSuccess { a ->
                         if (a.note.isNotEmpty()) onToast(a.note)
                         a.join?.let { link -> if (core.party() == null) partyUi.ask(core, link) { onToast(it) } else onToast("Leave the Party you're in first") }
                     }.onFailure { onToast(it.message ?: "That didn't work") }
+                    FriendsNow.read(core)
                 }
             }
         }
@@ -568,8 +591,10 @@ private fun PopupCard(popup: FriendPopup, onDismiss: () -> Unit, onAnswer: (Bool
                 Dim(popup.line, 13.sp)
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    PillButton(popup.yes, primary = true) { onAnswer(true) }
-                    PillButton(popup.no) { onAnswer(false) }
+                    val yes = Working.on("friends-yes/${popup.id}")
+                    val no = Working.on("friends-no/${popup.id}")
+                    PillButton(popup.yes, primary = true, enabled = !no, busy = yes) { onAnswer(true) }
+                    PillButton(popup.no, enabled = !yes, busy = no) { onAnswer(false) }
                 }
             }
         }
@@ -610,12 +635,12 @@ internal fun FriendsProfileCard(core: Core, onToast: (String) -> Unit, onSetUp: 
                 }
             }
             SwitchSetting("Listening activity", me.sharing, subtitle = "Friends see what you play, and the Party you host, while Tonearm Connect is on.") { on ->
-                scope.call(onToast) { core.friendsSetSharing(on); null }
+                scope.launch { tell(onToast) { core.friendsSetSharing(on); null } }
             }
             val lastfm = remember(Prefs.version) { core.connections().lastfmUser }
             if (lastfm.isNotEmpty()) {
                 SwitchSetting("Show my Last.fm stats", me.showLastfm, subtitle = "Friends see your scrobbles and top artists, songs and albums from $lastfm.") { on ->
-                    scope.call(onToast) { core.friendsSetLastfmShow(on); null }
+                    scope.launch { tell(onToast) { core.friendsSetLastfmShow(on); null } }
                 }
             }
         }
@@ -626,23 +651,19 @@ internal fun FriendsProfileCard(core: Core, onToast: (String) -> Unit, onSetUp: 
 /** Edit profile: the picture (changed at once), then the name and username, saved together. */
 @Composable
 private fun EditProfileDialog(core: Core, person: FriendPerson, note: String, onToast: (String) -> Unit, onDismiss: () -> Unit) {
-    val scope = rememberCoroutineScope()
     val account = rememberAccount(core)
     val photo = (account as? AccountState.SignedIn)?.account?.photo.orEmpty()
     var name by remember { mutableStateOf(person.name) }
     var username by remember { mutableStateOf(person.username) }
     var error by remember { mutableStateOf("") }
-    var busy by remember { mutableStateOf(false) }
     CardDialog(
         onDismiss, "Edit profile",
         buttons = {
             PillButton("Cancel", onClick = onDismiss)
-            PillButton(if (busy) "Saving…" else "Save", primary = true) {
-                if (busy) return@PillButton
-                busy = true
-                scope.launch {
+            PillButton("Save", primary = true, busy = Working.on("friends-profile")) {
+                Working.start("friends-profile") {
                     val result = withContext(Dispatchers.IO) { runCatching { core.friendsSaveProfile(name, username) } }
-                    busy = false
+                    FriendsNow.read(core)
                     result.onSuccess { onDismiss() }.onFailure { error = it.message ?: "Couldn't save" }
                 }
             }
@@ -652,16 +673,20 @@ private fun EditProfileDialog(core: Core, person: FriendPerson, note: String, on
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Face(person, 64.dp)
                 Column(Modifier.padding(start = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val setting = Working.on("friends-picture/set")
+                    val removing = Working.on("friends-picture/remove")
                     if (photo.isNotEmpty()) {
-                        PillButton("Use YouTube Music picture") {
-                            scope.call(onToast) {
+                        PillButton("Use YouTube Music picture", enabled = !removing, busy = setting) {
+                            press("friends-picture/set", core, onToast) {
                                 val bytes = pictureFrom(photo) ?: error("Couldn't get your YouTube Music picture")
                                 core.friendsSetPicture(bytes); null
                             }
                         }
                     }
                     if (person.picture.isNotEmpty()) {
-                        PillButton("Remove picture", danger = true) { scope.call(onToast) { core.friendsSetPicture(null); null } }
+                        PillButton("Remove picture", danger = true, enabled = !setting, busy = removing) {
+                            press("friends-picture/remove", core, onToast) { core.friendsSetPicture(null); null }
+                        }
                     }
                 }
             }

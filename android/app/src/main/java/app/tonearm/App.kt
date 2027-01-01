@@ -194,7 +194,6 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
     var searchedWords by remember { mutableStateOf<String?>(null) }
     // An invite from a link, asking Join or Decline.
     var invite by remember { mutableStateOf<Pair<CollabInvite, InviteOpened>?>(null) }
-    var inviteBusy by remember { mutableStateOf(false) }
     var sleep by remember { mutableStateOf<SleepTimer?>(null) }
     var mixEdit by remember { mutableStateOf<Pair<Item, Item>?>(null) }
     val context = LocalContext.current
@@ -997,20 +996,20 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
         }
         if (namingPlaylist) {
             NewPlaylistDialog(namingCollab, onDismiss = { namingPlaylist = false; saveIntoNew = null }) { name, privacy, collaborate ->
-                namingPlaylist = false
                 val song = saveIntoNew
-                saveIntoNew = null
-                scope.launch {
+                Working.start("playlist-create") {
                     try {
                         val id = withContext(Dispatchers.IO) {
                             if (collaborate) core.createCollaborative(name, privacy) else core.createPlaylist(name, privacy)
                         }
+                        namingPlaylist = false
+                        saveIntoNew = null
                         libraryEpoch++
                         // From Add to playlist: the song goes in, and the page stays put.
                         if (song != null) {
                             withContext(Dispatchers.IO) { PlaylistAdds.added(id, song, core.addToPlaylist(id, song)) }
                             toast = "Added to $name"
-                            return@launch
+                            return@start
                         }
                         toast = "Made $name"
                         stacks.getValue(Tab.Library).add(Route("VL$id", null, name))
@@ -1066,16 +1065,17 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
                         }
                     },
                 ) { edit ->
-                    editOpen = null
                     if (edit.newTitle == null && edit.description == null && edit.privacy == null && edit.vote == null) {
+                        editOpen = null
                         return@EditPlaylistSheet
                     }
-                    scope.launch {
+                    Working.start("playlist-save") {
                         try {
                             withContext(Dispatchers.IO) {
                                 core.editPlaylistDetails(edit.playlistId, edit.newTitle, edit.description, edit.privacy)
                                 edit.vote?.let { core.setVotePermission(edit.playlistId, it) }
                             }
+                            editOpen = null
                             toast = "Saved ${edit.title}"
                         } catch (e: Exception) {
                             toast = e.message ?: "Couldn't save the playlist"
@@ -1108,11 +1108,10 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
         }
         invite?.let { (asked, opened) ->
             InviteDialog(
-                asked, inviteBusy,
+                asked,
                 onDecline = { invite = null },
                 onJoin = {
-                    inviteBusy = true
-                    scope.launch {
+                    Working.start("collab-join") {
                         try {
                             withContext(Dispatchers.IO) { core.inviteJoin() }
                             invite = null
@@ -1123,7 +1122,6 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
                         } catch (e: Exception) {
                             toast = e.message ?: "Couldn't join"
                         }
-                        inviteBusy = false
                     }
                 },
             )
@@ -1220,16 +1218,13 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
         // stays drawn while the sheet slides away.
         val reporting = MixReport.open
         var reportShown by remember { mutableStateOf<uniffi.tonearm_android.LastMix?>(null) }
-        var reportBusy by remember { mutableStateOf(false) }
         val reportReasons = remember { core.mixReportReasons() }
         if (reporting != null) reportShown = reporting
         Sheet(reporting != null, { MixReport.open = null }) {
             reportShown?.let { mix ->
-                MixReportSheet(mix, reportReasons, reportBusy, { MixReport.open = null }) { reasons, note ->
-                    reportBusy = true
-                    scope.launch {
+                MixReportSheet(mix, reportReasons, { MixReport.open = null }) { reasons, note ->
+                    Working.start("report") {
                         val sent = runCatching { withContext(Dispatchers.IO) { core.sendMixReport(reasons, note) } }
-                        reportBusy = false
                         sent.onSuccess { MixReport.open = null; toast = "Thanks, sent" }
                             .onFailure { toast = "Couldn't send the report: ${it.message}" }
                     }
@@ -1366,7 +1361,6 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
         partyUi.asking?.let { look ->
             PartyJoinSheet(
                 look,
-                busy = partyUi.busy,
                 onJoin = { here, onError -> partyUi.join(core, context, look, here, onError) },
                 onCancel = { partyUi.asking = null },
             )

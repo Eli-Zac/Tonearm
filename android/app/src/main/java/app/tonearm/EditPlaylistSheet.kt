@@ -7,7 +7,6 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
@@ -133,7 +132,7 @@ fun EditPlaylistSheet(
                 }
                 Spacer(Modifier.weight(1f))
                 PillButton("Cancel", onClick = onCancel)
-                PillButton("Save", primary = true, modifier = Modifier.alpha(if (ready) 1f else 0.4f)) { save() }
+                PillButton("Save", primary = true, enabled = ready, busy = Working.on("playlist-save")) { save() }
             }
         }
     }

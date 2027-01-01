@@ -15,10 +15,6 @@ fn waiting() -> Vec<Waiting> {
 
 impl App {
     pub(crate) fn waiting_show(&self) {
-        self.waiting_set(false);
-    }
-
-    fn waiting_set(&self, sending: bool) {
         let all = waiting();
         let of = |lastfm: bool| all.iter().filter(move |w| w.lastfm == lastfm);
         let rows = |lastfm: bool| {
@@ -28,7 +24,7 @@ impl App {
         let more = |lastfm: bool| of(lastfm).count().saturating_sub(SHOWN) as i32;
         self.ui.set_waiting(WaitingView {
             line: outbox::waiting_line(&all).into(),
-            can_send: !all.is_empty() && !sending,
+            can_send: !all.is_empty(),
             lastfm: rows(true),
             lastfm_more: more(true),
             youtube: rows(false),
@@ -37,11 +33,12 @@ impl App {
     }
 
     pub(crate) fn waiting_send(self: &Rc<Self>) {
-        self.waiting_set(true);
+        let Some(doing) = self.begin("waiting-send") else { return };
         let (services, client) = (self.services.clone(), self.client.clone());
         self.api.run(move || {
             services.send_waiting(&client);
-            on_ui(|app| {
+            on_ui(move |app| {
+                drop(doing);
                 app.waiting_show();
                 if waiting().is_empty() {
                     app.toast_icon(ToastIcon::Done, "Sent");

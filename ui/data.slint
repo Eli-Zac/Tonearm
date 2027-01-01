@@ -559,12 +559,14 @@ export struct ConnectDevice {
 // One of the Tonearm account's devices, for its list in Settings.
 // An AI assistant connected to the Tonearm account, for Settings.
 export struct ConnectedAssistant {
+    id: string,
     name: string,
     // "Connected 3 days ago • last used 5 minutes ago"
     about: string,
 }
 
 export struct AccountDevice {
+    id: string,
     name: string,
     // "phone", "tablet" or "computer", for its icon.
     kind: string,

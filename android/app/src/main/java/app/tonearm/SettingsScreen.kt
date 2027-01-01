@@ -374,14 +374,12 @@ private fun AccountsPage(core: Core, onOpen: (String) -> Unit) {
 @Composable
 private fun AssistantsPage(core: Core, onToast: (String) -> Unit) {
     var on by remember { mutableStateOf(core.assistantsOn()) }
-    val scope = rememberCoroutineScope()
-    var refresh by remember { mutableIntStateOf(0) }
     // Run off the main thread; a failure shows as a toast and gives null.
     suspend fun <T> account(work: () -> T): T? =
         withContext(Dispatchers.IO) { runCatching(work) }.onFailure { onToast(it.message ?: "Something went wrong") }.getOrNull()
-    val connected by produceState<List<ConnectedAssistant>?>(null, refresh) {
-        value = account { core.connectedAssistants() }
-    }
+    var connected by remember { mutableStateOf<List<ConnectedAssistant>?>(null) }
+    suspend fun read() { connected = account { core.connectedAssistants() } }
+    LaunchedEffect(Unit) { read() }
     Card {
         SwitchSetting(
             "Assistant control",
@@ -405,10 +403,10 @@ private fun AssistantsPage(core: Core, onToast: (String) -> Unit) {
                             Title(a.name, size = 16.sp, lines = 2)
                             Dim(a.about, 14.sp, lines = 2)
                         }
-                        PillButton("Disconnect", danger = true) {
-                            scope.launch {
+                        PillButton("Disconnect", danger = true, busy = Working.on("assistant/${a.id}")) {
+                            Working.start("assistant/${a.id}") {
                                 if (account { core.disconnectAssistant(a.id) } != null) onToast("Disconnected")
-                                refresh++
+                                read()
                             }
                         }
                     }
@@ -512,32 +510,19 @@ private fun Updates(context: android.content.Context) {
     Dim(updateStatus(), 14.sp, lines = 4, figures = true)
     // Room for the bar always, so the buttons never move.
     UpdateBar(Modifier.padding(vertical = 6.dp))
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        when {
-            busy -> PillButton(
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (found != null) {
+            PillButton(
                 when (state) {
-                    Updater.State.Checking -> "Checking…"
-                    Updater.State.Installing -> "Installing…"
-                    else -> "Downloading…"
+                    is Updater.State.Failed -> "Try again"
+                    is Updater.State.Ready, Updater.State.Installing -> "Install now"
+                    else -> "Download update"
                 },
-            ) {}
-            found != null -> {
-                PillButton(
-                    when (state) {
-                        is Updater.State.Failed -> "Try again"
-                        is Updater.State.Ready -> "Install now"
-                        else -> "Download update"
-                    },
-                    primary = true,
-                ) {
-                    Updater.start(context)
-                }
-                if (Updater.notes.isNotBlank()) {
-                    Spacer(Modifier.width(10.dp))
-                    PillButton("What's new") { Updater.prompt = true }
-                }
-            }
-            else -> PillButton("Check for updates") {
+                primary = true, busy = busy,
+            ) { Updater.start(context) }
+            if (Updater.notes.isNotBlank()) PillButton("What's new") { Updater.prompt = true }
+        } else {
+            PillButton("Check for updates", busy = busy) {
                 Prefs.scope.launch { Updater.check(context, quiet = false) }
             }
         }
@@ -627,7 +612,6 @@ object YouTubeAsk {
 
 @Composable
 private fun AccountPage(core: Core, onOpen: (String) -> Unit) {
-    val scope = rememberCoroutineScope()
     val account = rememberAccount(core)
     val signedIn = account is AccountState.SignedIn || account is AccountState.Unknown
     Section(
@@ -675,9 +659,10 @@ private fun AccountPage(core: Core, onOpen: (String) -> Unit) {
             },
             linkText = "Sign in",
             unlinkText = "Sign out",
+            busy = Working.on("sign-out"),
             onLink = { Prefs.accountNote = ""; onOpen(SettingsPages.signIn) },
             onUnlink = {
-                scope.launch {
+                Working.start("sign-out") {
                     withContext(Dispatchers.IO) { core.signOut() }
                     forgetPages()
                     Prefs.changed()
@@ -1031,8 +1016,8 @@ private fun DownloadsPage(core: Core, onToast: (String) -> Unit) {
                 }
             }
             SettingRow("Space used", note, subtitleSkeleton = note == null) {
-                PillButton("Clear cache") {
-                    scope.launch {
+                PillButton("Clear cache", busy = Working.on("clear-cache")) {
+                    Working.start("clear-cache") {
                         withContext(Dispatchers.IO) { core.clearCache() }
                         epoch++
                         onToast("Cache cleared")
@@ -1095,21 +1080,17 @@ private const val WAITING_SHOWN = 100
  */
 @Composable
 private fun WaitingPage(core: Core, onToast: (String) -> Unit) {
-    val scope = rememberCoroutineScope()
     var epoch by remember { mutableIntStateOf(0) }
     val waiting = remember(epoch) { waitingPlays() }
-    var sending by remember { mutableStateOf(false) }
     Card {
         SettingRow(
             remember(epoch) { waitingLine() },
             "Plays from while the phone was offline, or Last.fm or YouTube Music couldn't be reached, are sent by themselves once they can be, with the time they were played. Last.fm takes plays up to 14 days old.",
             Modifier.padding(20.dp),
         ) {
-            PillButton("Send now", enabled = waiting.isNotEmpty() && !sending) {
-                sending = true
-                scope.launch {
+            PillButton("Send now", enabled = waiting.isNotEmpty(), busy = Working.on("waiting-send")) {
+                Working.start("waiting-send") {
                     withContext(Dispatchers.IO) { core.sendWaiting() }
-                    sending = false
                     epoch++
                     onToast(if (waitingPlays().isEmpty()) "Sent" else "Some couldn't be sent yet")
                 }
@@ -1190,6 +1171,7 @@ private fun ConnectionsPage(core: Core, onOpen: (String) -> Unit, spotify: Boole
             linked = linked,
             title = if (linked) "Linked as ${c.lastfmUser}" else "Not linked",
             subtitle = if (linked) "" else "Connect opens Last.fm in your browser. Approve Tonearm there and it links by itself.",
+            busy = Working.on("lastfm-link"),
             onLink = { linkLastfm(core, context, lastfmKey, lastfmSecret) { shown = core.connections() } },
             onUnlink = {
                 core.lastfmUnlink()
@@ -1315,37 +1297,32 @@ private fun DiscordPage(core: Core) {
                 },
                 linkText = if (waiting) "Open again" else "Link Discord",
                 unlinkText = "Unlink",
+                busy = Working.on("discord-link"),
                 onLink = {
-                    Prefs.servicesNote = "Opening Discord"
-                    Prefs.scope.launch {
+                    Working.start("discord-link") {
                         val url = try {
-                            core.discordLinkBegin()
+                            withContext(Dispatchers.IO) { core.discordLinkBegin() }
                         } catch (e: Exception) {
                             Prefs.servicesNote = e.message ?: "Couldn't reach the Tonearm server"
-                            return@launch
+                            return@start
                         }
-                        withContext(Dispatchers.Main) {
-                            runCatching {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                            }
-                            Prefs.servicesNote = ""
-                            waiting = true
+                        runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                         }
+                        Prefs.servicesNote = ""
+                        waiting = true
                     }
                 },
                 onUnlink = {
                     waiting = false
-                    Prefs.scope.launch {
-                        val note = try {
-                            core.discordUnlink()
+                    Working.start("discord-link") {
+                        Prefs.servicesNote = try {
+                            withContext(Dispatchers.IO) { core.discordUnlink() }
                             "Discord is unlinked from your Tonearm account"
                         } catch (e: Exception) {
                             e.message ?: "Couldn't reach the Tonearm server"
                         }
-                        withContext(Dispatchers.Main) {
-                            Prefs.servicesNote = note
-                            shown = core.connections()
-                        }
+                        shown = core.connections()
                     }
                 },
             )
@@ -1395,20 +1372,24 @@ private fun DiscordPage(core: Core) {
 /** Opens Last.fm's approval page, then asks every few seconds whether the
  *  user approved there, for three minutes, as the desktop does. */
 private fun linkLastfm(core: Core, context: android.content.Context, key: String, secret: String, refresh: () -> Unit) {
-    Prefs.servicesNote = "Opening Last.fm"
-    Prefs.scope.launch {
+    Working.start("lastfm-link") {
         val url = try {
-            core.lastfmBegin(key, secret)
+            withContext(Dispatchers.IO) { core.lastfmBegin(key, secret) }
         } catch (e: Exception) {
             Prefs.servicesNote = e.message ?: "Couldn't reach Last.fm"
-            return@launch
+            return@start
         }
-        withContext(Dispatchers.Main) {
-            runCatching {
-                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            }
-            Prefs.servicesNote = "Approve Tonearm in the browser page that opened. Tonearm connects by itself once you do."
+        runCatching {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }
+        Prefs.servicesNote = "Approve Tonearm in the browser page that opened. Tonearm connects by itself once you do."
+        awaitLastfm(core, refresh)
+    }
+}
+
+/** Asks every few seconds whether the user approved on Last.fm's page. */
+private fun awaitLastfm(core: Core, refresh: () -> Unit) {
+    Prefs.scope.launch {
         val until = System.currentTimeMillis() + 180_000
         while (System.currentTimeMillis() < until) {
             delay(3000)
@@ -1589,6 +1570,8 @@ private fun AccountRow(
     subtitle: String = "",
     linkText: String = "Connect",
     unlinkText: String = "Unlink account",
+    // The button's action, either one, is on its way.
+    busy: Boolean = false,
     // The line above it, parting it from the card's other rows. Off in a
     // card of its own.
     divider: Boolean = true,
@@ -1598,8 +1581,8 @@ private fun AccountRow(
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (divider) SheetLine()
         WordsAndControl(control = {
-            if (linked) PillButton(unlinkText, danger = true, onClick = onUnlink)
-            else PillButton(linkText, primary = true, onClick = onLink)
+            if (linked) PillButton(unlinkText, danger = true, busy = busy, onClick = onUnlink)
+            else PillButton(linkText, primary = true, busy = busy, onClick = onLink)
         }) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {

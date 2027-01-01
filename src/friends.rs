@@ -10,6 +10,7 @@
 //! requests and invites still pop up, only later.
 
 use super::*;
+use crate::working::Doing;
 use std::io::Read;
 use tonearm_core::friends::{self, Ask, AskKind, Book, Notice, Profile, Standing};
 use tonearm_core::{account, party};
@@ -45,8 +46,12 @@ pub(crate) struct Friends {
     /// Friends asked to join, and invited, since the Party started.
     asked: friends::Asked,
     invited: friends::Asked,
-    /// A fetch is under way.
+    /// A fetch is under way, and another is wanted after it: what changed
+    /// since it was sent isn't in its answer.
     fetching: bool,
+    again: bool,
+    /// Buttons waiting for the list as their press left it.
+    until_listed: Vec<Doing>,
     /// The Last.fm name whose stats the friend overlay shows.
     lastfm_user: String,
 }
@@ -157,7 +162,11 @@ impl App {
 
     /// Fetches the profile and the list again.
     pub(crate) fn friends_refresh(self: &Rc<Self>) {
-        if account::current().is_none() || std::mem::replace(&mut self.friends.borrow_mut().fetching, true) {
+        if account::current().is_none() {
+            self.friends.borrow_mut().until_listed.clear();
+            return;
+        }
+        if std::mem::replace(&mut self.friends.borrow_mut().fetching, true) {
             return;
         }
         std::thread::spawn(|| {
@@ -172,6 +181,9 @@ impl App {
                 let notices = {
                     let mut state = app.friends.borrow_mut();
                     state.fetching = false;
+                    if !state.again {
+                        state.until_listed.clear();
+                    }
                     match &me {
                         Ok(me) => state.book.me = me.clone(),
                         Err(message) => app.ui.set_friends_note(crate::plain(&message).into()),
@@ -197,8 +209,22 @@ impl App {
                 for notice in notices {
                     app.friends_notice(notice);
                 }
+                if std::mem::take(&mut app.friends.borrow_mut().again) {
+                    app.friends_refresh();
+                }
             });
         });
+    }
+
+    /// Fetches the list after a change to it. The button that made the change
+    /// stays busy until then, never back to what it said before the press.
+    fn friends_refresh_for(self: &Rc<Self>, doing: Doing) {
+        {
+            let mut state = self.friends.borrow_mut();
+            state.until_listed.push(doing);
+            state.again = state.fetching;
+        }
+        self.friends_refresh();
     }
 
     /// A live update from the account's hub.
@@ -312,24 +338,46 @@ impl App {
         self.ui.set_friends_popups(ModelRc::new(VecModel::from(rows)));
     }
 
-    /// A popup's button, in the window or on a Windows notification.
+    /// A popup's button, in the window or on a Windows notification. The
+    /// popup stays, its button busy, until the answer is through.
     pub(crate) fn friend_popup_answer(self: &Rc<Self>, id: &str, yes: bool) {
         let id = if id.starts_with("r-") { id.replacen("r-", "r:", 1) } else { id.to_string() };
+        if self.working(&format!("friends-yes/{id}")) || self.working(&format!("friends-no/{id}")) {
+            return;
+        }
+        let Some(doing) = self.begin(format!("friends-{}/{id}", if yes { "yes" } else { "no" })) else { return };
         let popup = self.friends.borrow().popups.iter().find(|p| p.id == id).cloned();
-        self.friends_drop_popup(&id);
+        #[cfg(windows)]
+        crate::notify::remove(&id);
         if let Some(account_id) = id.strip_prefix("r:") {
             let (username, name) = popup.map(|p| (p.from.username, p.from.display_name)).unwrap_or_default();
-            self.friends.borrow_mut().book.forget_request(account_id);
-            self.show_friends();
-            if yes && !username.is_empty() {
-                self.friends_add(username);
-            } else if !yes {
-                self.friends_decline(account_id.to_string(), name);
-            }
+            // The list shows the same request: its button waits along, and the
+            // row goes once the new list is in.
+            let Some(row) = self.begin(if yes { format!("friends-add/{username}") } else { format!("friends-remove/{account_id}") }) else {
+                return;
+            };
+            let account_id = account_id.to_string();
+            std::thread::spawn(move || {
+                let result = match yes {
+                    true if username.is_empty() => Ok(Standing::None),
+                    true => friends::add(&username),
+                    false => friends::decline(&account_id),
+                };
+                on_ui(move |app| {
+                    drop(doing);
+                    app.friends_drop_popup(&id);
+                    if yes {
+                        app.friends_added(&username, result);
+                    } else {
+                        app.friends_declined(&name, result);
+                    }
+                    app.friends_refresh_for(row);
+                });
+            });
             return;
         }
         let ask = popup.and_then(|p| p.ask).or_else(|| self.friends.borrow().book.ask(&id).cloned());
-        let Some(ask) = ask else { return };
+        let Some(ask) = ask else { return self.friends_drop_popup(&id) };
         self.friends.borrow_mut().book.forget_ask(&ask.id);
         if yes && ask.kind == AskKind::Invite {
             self.friends_join(&ask.party.link);
@@ -338,10 +386,14 @@ impl App {
         let kind = ask.kind;
         std::thread::spawn(move || {
             let result = friends::answer(&ask, yes);
-            on_ui(move |app| match result {
-                Ok(()) if kind == AskKind::Ask && yes => app.toast(format!("{host} can join now")),
-                Ok(()) => {}
-                Err(message) => app.toast_problem(message),
+            on_ui(move |app| {
+                drop(doing);
+                app.friends_drop_popup(&id);
+                match result {
+                    Ok(()) if kind == AskKind::Ask && yes => app.toast(format!("{host} can join now")),
+                    Ok(()) => {}
+                    Err(message) => app.toast_problem(message),
+                }
             });
         });
     }
@@ -569,7 +621,7 @@ impl App {
         let name = if name.trim().is_empty() { self.ui.get_account_name().to_string() } else { name };
         let photo = self.account_photo.borrow().clone();
         let http = self.http.clone();
-        self.ui.set_friends_busy(true);
+        let Some(doing) = self.begin("friends-create") else { return };
         self.ui.set_friends_note("".into());
         std::thread::spawn(move || {
             let mut result = friends::create(&username, &name);
@@ -581,7 +633,7 @@ impl App {
                 }
             }
             on_ui(move |app| {
-                app.ui.set_friends_busy(false);
+                drop(doing);
                 match result {
                     Ok(me) => {
                         app.friends.borrow_mut().book.me = Some(me);
@@ -628,26 +680,34 @@ impl App {
 
     /// Asks someone to be friends, or accepts their request.
     pub(crate) fn friends_add(self: &Rc<Self>, username: String) {
+        let Some(doing) = self.begin(format!("friends-add/{username}")) else { return };
         std::thread::spawn(move || {
             let result = friends::add(&username);
             on_ui(move |app| {
-                match &result {
-                    Ok(Standing::Friends) => app.toast(format!("You and @{username} are friends")),
-                    Ok(_) => app.toast_icon(crate::ToastIcon::Done, format!("Friend request sent to @{username}")),
-                    Err(message) => app.toast_problem(message.clone()),
-                }
-                if let Ok(standing) = result {
-                    for user in app.friends.borrow_mut().results.iter_mut().filter(|u| u.profile.username == username) {
-                        user.standing = standing;
-                    }
-                }
-                app.show_friends();
-                app.friends_refresh();
+                app.friends_added(&username, result);
+                app.friends_refresh_for(doing);
             });
         });
     }
 
-    /// Declines a request, takes one back, or ends a friendship.
+    /// Says how asking or accepting went, and shows it in the search.
+    fn friends_added(self: &Rc<Self>, username: &str, result: Result<Standing, String>) {
+        match result {
+            Ok(standing) => {
+                match standing {
+                    Standing::None => {}
+                    Standing::Friends => self.toast(format!("You and @{username} are friends")),
+                    _ => self.toast_icon(crate::ToastIcon::Done, format!("Friend request sent to @{username}")),
+                }
+                for user in self.friends.borrow_mut().results.iter_mut().filter(|u| u.profile.username == username) {
+                    user.standing = standing;
+                }
+            }
+            Err(message) => self.toast_problem(message),
+        }
+        self.show_friends();
+    }
+
     /// A friend's Last.fm stats, in their overlay: opens it on the period
     /// last picked there, and reads them (from the last hour's if kept).
     pub(crate) fn friends_lastfm(self: &Rc<Self>, id: String) {
@@ -683,14 +743,16 @@ impl App {
         });
     }
 
+    /// Ends a friendship.
     pub(crate) fn friends_remove(self: &Rc<Self>, account_id: String) {
+        let Some(doing) = self.begin(format!("friends-remove/{account_id}")) else { return };
         std::thread::spawn(move || {
             let result = friends::remove(&account_id);
             on_ui(move |app| {
                 if let Err(message) = result {
-                    app.toast(message);
+                    app.toast_problem(message);
                 }
-                app.friends_refresh();
+                app.friends_refresh_for(doing);
             });
         });
     }
@@ -698,6 +760,7 @@ impl App {
     /// Takes a request back, or declines one: neither ends a friendship that
     /// began meanwhile.
     pub(crate) fn friends_take_back(self: &Rc<Self>, account_id: String) {
+        let Some(doing) = self.begin(format!("friends-remove/{account_id}")) else { return };
         std::thread::spawn(move || {
             let result = friends::take_back(&account_id);
             on_ui(move |app| {
@@ -715,41 +778,38 @@ impl App {
                     Err(message) => app.toast_problem(message),
                 }
                 app.show_friends();
-                app.friends_refresh();
+                app.friends_refresh_for(doing);
             });
         });
     }
 
-    /// Decline on a request in the list: off the list at once, then declined.
+    /// Decline on a request in the list.
     pub(crate) fn friends_decline_request(self: &Rc<Self>, account_id: String) {
+        let Some(doing) = self.begin(format!("friends-remove/{account_id}")) else { return };
         let name = {
-            let mut state = self.friends.borrow_mut();
+            let state = self.friends.borrow();
             let list = state.book.list.as_ref();
-            let name = list
-                .and_then(|l| l.incoming.iter().find(|p| p.account_id == account_id))
+            list.and_then(|l| l.incoming.iter().find(|p| p.account_id == account_id))
                 .map(|p| p.display_name.clone())
-                .unwrap_or_default();
-            state.book.forget_request(&account_id);
-            name
+                .unwrap_or_default()
         };
-        self.show_friends();
-        self.friends_decline(account_id, name);
-    }
-
-    /// Declines a request, if it still waits: one accepted on another device
-    /// meanwhile stays a friendship, and the toast says so.
-    pub(crate) fn friends_decline(self: &Rc<Self>, account_id: String, name: String) {
         std::thread::spawn(move || {
             let result = friends::decline(&account_id);
             on_ui(move |app| {
-                match result {
-                    Ok(friends::Standing::Friends) if !name.is_empty() => app.toast(format!("You and {name} are already friends")),
-                    Ok(_) => {}
-                    Err(message) => app.toast_problem(message),
-                }
-                app.friends_refresh();
+                app.friends_declined(&name, result);
+                app.friends_refresh_for(doing);
             });
         });
+    }
+
+    /// Says how declining went, if not as asked: a request accepted on another
+    /// device meanwhile stays a friendship.
+    fn friends_declined(self: &Rc<Self>, name: &str, result: Result<Standing, String>) {
+        match result {
+            Ok(Standing::Friends) if !name.is_empty() => self.toast(format!("You and {name} are already friends")),
+            Ok(_) => {}
+            Err(message) => self.toast_problem(message),
+        }
     }
 
     /// A friend's song clicked: it plays here (or where this computer is a remote for).
@@ -764,10 +824,12 @@ impl App {
 
     /// Asks to join the Party a friend hosts.
     pub(crate) fn friends_ask(self: &Rc<Self>, account_id: String) {
+        let Some(doing) = self.begin(format!("friends-ask/{account_id}")) else { return };
         let name = self.friends.borrow().book.friend(&account_id).map(|f| f.profile.display_name.clone()).unwrap_or_default();
         std::thread::spawn(move || {
             let result = friends::ask_to_join(&account_id);
             on_ui(move |app| {
+                drop(doing);
                 match result {
                     Ok(()) => {
                         app.friends.borrow_mut().asked.insert(account_id);
@@ -782,10 +844,12 @@ impl App {
 
     /// Invites a friend to the Party this computer hosts.
     pub(crate) fn friends_invite(self: &Rc<Self>, account_id: String) {
+        let Some(doing) = self.begin(format!("friends-invite/{account_id}")) else { return };
         let name = self.friends.borrow().book.friend(&account_id).map(|f| f.profile.display_name.clone()).unwrap_or_default();
         std::thread::spawn(move || {
             let result = friends::invite(&account_id);
             on_ui(move |app| {
+                drop(doing);
                 match result {
                     Ok(()) => {
                         app.friends.borrow_mut().invited.insert(account_id);
@@ -863,12 +927,12 @@ impl App {
             self.ui.set_profile_edit_open(false);
             return;
         }
-        self.ui.set_profile_edit_busy(true);
+        let Some(doing) = self.begin("friends-profile") else { return };
         self.ui.set_profile_edit_error("".into());
         std::thread::spawn(move || {
             let result = friends::change(serde_json::Value::Object(changes));
             on_ui(move |app| {
-                app.ui.set_profile_edit_busy(false);
+                drop(doing);
                 match result {
                     Ok(me) => {
                         app.friends.borrow_mut().book.me = Some(me);
@@ -907,6 +971,7 @@ impl App {
 
     /// The YouTube Music picture on the profile again, or none.
     pub(crate) fn friends_set_picture(self: &Rc<Self>, use_ytm: bool) {
+        let Some(doing) = self.begin(if use_ytm { "friends-picture/set" } else { "friends-picture/remove" }) else { return };
         let photo = self.account_photo.borrow().clone();
         let http = self.http.clone();
         std::thread::spawn(move || {
@@ -918,12 +983,15 @@ impl App {
             } else {
                 friends::clear_picture()
             };
-            on_ui(move |app| match result {
-                Ok(me) => {
-                    app.friends.borrow_mut().book.me = Some(me);
-                    app.show_friends();
+            on_ui(move |app| {
+                drop(doing);
+                match result {
+                    Ok(me) => {
+                        app.friends.borrow_mut().book.me = Some(me);
+                        app.show_friends();
+                    }
+                    Err(message) => app.toast_problem(message),
                 }
-                Err(message) => app.toast_problem(message),
             });
         });
     }

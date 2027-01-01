@@ -228,13 +228,12 @@ private fun MemberRow(member: CollabMember, onOpen: () -> Unit, onAction: (Int) 
  * with the owner's avatar, the invite's words, Join and Decline.
  */
 @Composable
-fun InviteDialog(invite: CollabInvite, busy: Boolean, onDecline: () -> Unit, onJoin: () -> Unit) {
+fun InviteDialog(invite: CollabInvite, onDecline: () -> Unit, onJoin: () -> Unit) {
     CardDialog(
         onDecline, invite.headline, invite.message,
         buttons = {
             PillButton(invite.declineLabel, onClick = onDecline)
-            // Stays in place while joining, greyed, so nothing moves.
-            PillButton(invite.joinLabel, primary = true, enabled = !busy && invite.canJoin, onClick = onJoin)
+            PillButton(invite.joinLabel, primary = true, enabled = invite.canJoin, busy = Working.on("collab-join"), onClick = onJoin)
         },
         content = invite.avatar?.let { avatar -> { Art(avatar, 56.dp, CircleShape) } },
     )

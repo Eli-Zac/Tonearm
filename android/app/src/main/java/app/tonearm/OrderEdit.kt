@@ -162,13 +162,9 @@ fun OrderBar(edit: OrderEdit, bottom: Dp, modifier: Modifier = Modifier, onDisca
             step = edit::step,
         )
         Spacer(Modifier.width(4.dp))
-        PillButton(if (edit.moved == 0) "Close" else "Discard", modifier = Modifier.alpha(if (edit.saving) 0.35f else 1f)) {
-            if (!edit.saving) onDiscard()
-        }
+        PillButton(if (edit.moved == 0) "Close" else "Discard", enabled = !edit.saving, onClick = onDiscard)
         Spacer(Modifier.width(8.dp))
-        PillButton("Save", primary = true, modifier = Modifier.alpha(if (edit.moved > 0 && !edit.saving) 1f else 0.35f)) {
-            if (!edit.saving && edit.moved > 0) onSave()
-        }
+        PillButton("Save", primary = true, enabled = edit.moved > 0, busy = edit.saving, onClick = onSave)
     }
 }
 

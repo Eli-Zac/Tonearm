@@ -55,6 +55,7 @@ impl Here {
 
     fn set_members(&mut self, mut members: Vec<Member>) {
         self.people.follow(&mut members, self.adders.values());
+        self.removing.retain(|(id, _)| members.iter().any(|m| m.id == *id));
         self.members = members;
     }
 
@@ -103,6 +104,9 @@ pub(crate) struct Here {
     live: Live,
     /// By the names `people` has them under.
     members: Vec<Member>,
+    /// Members the host removed who are still listed, each one's Remove busy
+    /// until they go.
+    removing: Vec<(String, crate::working::Doing)>,
     people: People,
     /// When the host sends its state.
     pacer: Pacer,
@@ -251,16 +255,16 @@ impl App {
     }
 
     pub(crate) fn party_start(self: &Rc<Self>) {
-        if self.party.borrow().is_some() {
+        if self.party.borrow().is_some() || self.working("party-look") {
             return;
         }
-        self.ui.set_party_busy(true);
+        let Some(doing) = self.begin("party-start") else { return };
         self.ui.set_party_note("".into());
         let name = self.party_display_name();
         std::thread::spawn(move || {
             let result = party::start(&name);
             on_ui(move |app| {
-                app.ui.set_party_busy(false);
+                drop(doing);
                 match result {
                     Ok(ticket) => app.party_enter(ticket, false),
                     Err(e) => app.ui.set_party_note(crate::plain(&e).into()),
@@ -292,12 +296,12 @@ impl App {
             return failed(self, "That isn't a Party code or link".into());
         };
         // Looked at first, not joined: the card asks where to listen.
-        self.ui.set_party_busy(true);
+        let Some(doing) = self.begin("party-look") else { return };
         self.ui.set_party_note("".into());
         std::thread::spawn(move || {
             let result = party::summary(&code);
             on_ui(move |app| {
-                app.ui.set_party_busy(false);
+                drop(doing);
                 match result {
                     Ok(summary) => app.party_ask(summary),
                     Err(e) => failed(app, crate::plain(&e)),
@@ -340,13 +344,13 @@ impl App {
             return;
         }
         let code = self.ui.get_party_ask_code().to_string();
-        self.ui.set_party_busy(true);
+        let Some(doing) = self.begin("party-join-card") else { return };
         self.ui.set_party_ask_error("".into());
         let name = self.party_display_name();
         std::thread::spawn(move || {
             let result = party::join(&code, &name);
             on_ui(move |app| {
-                app.ui.set_party_busy(false);
+                drop(doing);
                 match result {
                     Ok(ticket) => {
                         app.ui.set_party_ask_open(false);
@@ -390,6 +394,7 @@ impl App {
             ticket,
             live,
             members: Vec::new(),
+            removing: Vec::new(),
             people: People::default(),
             pacer: Pacer::default(),
             adders: HashMap::new(),
@@ -888,10 +893,20 @@ impl App {
 
     /// The host removes someone, and is asked about the songs they queued.
     pub(crate) fn party_remove(self: &Rc<Self>, id: String) {
+        let Some(doing) = self.begin(format!("party-remove/{id}")) else { return };
+        // Not reached, Remove can be pressed again.
+        let (weak, gone) = (Rc::downgrade(self), id.clone());
+        Timer::single_shot(Duration::from_secs(8), move || {
+            let Some(app) = weak.upgrade() else { return };
+            if let Some(party) = app.party.borrow_mut().as_mut() {
+                party.removing.retain(|(id, _)| *id != gone);
+            };
+        });
         let here = self.party_hosts_here();
         let (question, options) = {
             let mut party = self.party.borrow_mut();
             let Some(party) = party.as_mut() else { return };
+            party.removing.push((id.clone(), doing));
             party.live.send(json!({ "type": "remove", "member": id }));
             let Some(who) = party.members.iter().find(|m| m.id == id).map(Member::adder) else {
                 return;

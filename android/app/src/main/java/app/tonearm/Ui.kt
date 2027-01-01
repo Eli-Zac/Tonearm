@@ -93,6 +93,7 @@ import coil3.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -2831,6 +2832,8 @@ fun PillButton(
     primary: Boolean = false,
     /** A soft red, or with [primary], a dialog's last word on it, a solid one. */
     danger: Boolean = false,
+    /** Filled with the accent, as a Party's Join. */
+    accent: Boolean = false,
     modifier: Modifier = Modifier,
     small: Boolean = false,
     /** Over a picture: the see-through grey of the buttons on a video. */
@@ -2841,6 +2844,9 @@ fun PillButton(
     tall: Boolean = false,
     /** Greyed and not pressable, as Continue before a sign in is done. */
     enabled: Boolean = true,
+    /** What it does is on its way ([Working]): a spinner in the middle where
+     *  its words were, the button as wide as before and not pressable. */
+    busy: Boolean = false,
     /** The icon over the words, as a menu's big buttons. */
     stacked: Boolean = false,
     /** Read out in place of [text], where that is cut short. */
@@ -2851,45 +2857,59 @@ fun PillButton(
     val pressed by press.collectIsPressedAsState()
     val background = when {
         !enabled -> Color(0x0AFFFFFF)
+        accent -> if (pressed) Tonearm.accent.copy(alpha = 0.8f) else Tonearm.accent
         primary && danger -> if (pressed) Color(0xFFC8102A) else Color(0xFFE91429)
         primary -> if (pressed) Color.White else Color(0xFFF0F0F3)
         danger -> if (pressed) Color(0x33FF4F6D) else Color(0x1AFF4F6D)
         overPicture -> if (pressed) Color(0xB3747474) else Color(0x995C5C5C)
         else -> if (pressed) Color(0x24FFFFFF) else Color(0x14FFFFFF)
     }
+    val colour = when {
+        !enabled -> Tonearm.faint
+        accent || primary && danger -> Color.White
+        primary -> Color(0xFF08080A)
+        danger -> Color(0xFFFF8095)
+        else -> Tonearm.text
+    }
+    val shown by animateFloatAsState(if (busy) 0f else 1f, tween(120), label = "words")
     // Words made much larger may need a second row.
     val lines = if (!stacked && LocalDensity.current.fontScale > 1.25f) 2 else 1
     val words = @Composable {
         Text(
             text,
             modifier = if (says == text) Modifier else Modifier.semantics { contentDescription = says },
-            color = when {
-                !enabled -> Tonearm.faint
-                primary && danger -> Color.White
-                primary -> Color(0xFF08080A)
-                danger -> Color(0xFFFF8095)
-                else -> Tonearm.text
-            },
+            color = colour,
             fontFamily = Tonearm.font, fontWeight = FontWeight.SemiBold,
             fontSize = if (small || stacked) 13.sp else if (tall) 16.sp else 14.sp, maxLines = lines, textAlign = TextAlign.Center,
         )
     }
     val box = modifier.then(if (stacked) Modifier.height(STACKED) else Modifier.heightIn(min = if (small) 30.dp else if (tall) 48.dp else BUTTON))
         .clip(Tonearm.iconShape).coming().background(background)
-        .clickable(enabled = enabled, interactionSource = press, indication = null, onClick = onClick)
+        .clickable(enabled = enabled && !busy, interactionSource = press, indication = null, onClick = onClick)
+        .semantics { if (busy) stateDescription = "Working" }
         .padding(horizontal = if (stacked) 4.dp else if (small) 12.dp else 18.dp)
-    if (stacked) {
-        Column(box, Arrangement.spacedBy(7.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
-            icon?.invoke()
-            words()
+    // Centred when the button is made wider than its words.
+    Box(box, contentAlignment = Alignment.Center) {
+        val fading = Modifier.graphicsLayer { alpha = shown }
+        if (stacked) {
+            Column(fading, Arrangement.spacedBy(7.dp), Alignment.CenterHorizontally) {
+                icon?.invoke()
+                words()
+            }
+        } else {
+            Row(fading, Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+                icon?.invoke()
+                words()
+            }
         }
-    } else {
-        // Centred when the button is made wider than its words.
-        Row(box, Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
-            icon?.invoke()
-            words()
-        }
+        if (busy || shown < 1f) Spinner(colour, Modifier.graphicsLayer { alpha = 1f - shown })
     }
+}
+
+/** A small arc going round, for a button whose action is on its way. */
+@Composable
+fun Spinner(tint: Color = Tonearm.text, modifier: Modifier = Modifier) {
+    CircularProgressIndicator(modifier.size(16.dp), color = tint, strokeWidth = 2.dp)
 }
 
 /** The height of a stacked [PillButton], for its bone too. */
@@ -3779,7 +3799,7 @@ private fun PageViewBody(
                     item(contentType = "refresh") {
                         Box(Modifier.fillMaxWidth().padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
                             // Waits while the songs load, as the desktop's.
-                            PillButton(if (picks == null) "Finding songs…" else "Refresh") {
+                            PillButton("Refresh", busy = picks == null) {
                                 if (recommended != null) recommendRefresh++
                             }
                         }

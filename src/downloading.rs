@@ -228,9 +228,11 @@ impl crate::App {
     }
 
     pub fn clear_cache(self: &Rc<Self>) {
-        self.disk.run(|| {
+        let Some(doing) = self.begin("clear-cache") else { return };
+        self.disk.run(move || {
             offline::clear_cache();
-            crate::on_ui(|app| {
+            crate::on_ui(move |app| {
+                drop(doing);
                 app.show_storage();
                 app.toast_icon(crate::ToastIcon::Done, "Cache cleared");
             });

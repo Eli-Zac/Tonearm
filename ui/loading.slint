@@ -42,6 +42,18 @@ export global BarHeights {
     }
 }
 
+// What is on its way, each thing by a name of its own, as
+// "friends-invite/<account>": the button for it shows it as its `busy`. Rust
+// keeps the names (src/working.rs), and counts `turn` up at each change so
+// `on` is asked again.
+export global Working {
+    in property <int> turn;
+    pure callback has(string, int) -> bool;
+    public pure function on(name: string) -> bool {
+        return self.has(name, self.turn);
+    }
+}
+
 export global Now {
     // The video id of the current song.
     in property <string> song;
@@ -289,28 +301,7 @@ export component PlayFace inherits Rectangle {
     }
 }
 
-// The one loading indicator. Three dots that rise and brighten in turn.
-// It only animates while it is on screen, so an idle app stays idle.
-export component Loader inherits Rectangle {
-    in property <length> dot: 7px;
-    in property <color> tint: Theme.dim;
-    property <float> t: animation-tick() / 1ms;
-    width: dot * 5;
-    height: dot * 3;
-    for i in 3: Rectangle {
-        // Each dot runs the same wave, a third of a cycle behind the last.
-        property <float> wave: (sin((t * 0.3 - i * 120) * 1deg) + 1) / 2;
-        x: i * dot * 2;
-        y: (root.height - dot) / 2 - wave * dot * 0.6;
-        width: dot;
-        height: dot;
-        border-radius: dot / 2;
-        background: root.tint;
-        opacity: 0.3 + wave * 0.7;
-    }
-}
-
-// Stands in for something on its way: Loader is for an action in progress,
+// Stands in for something on its way: a Spinner is for an action in progress,
 // a Bone for a picture, words (`Words`) or a card still loading. A band of light sweeps
 // left to right across the window, and each bone shows the part of it
 // over where the bone sits, so one wave passes over the whole skeleton.

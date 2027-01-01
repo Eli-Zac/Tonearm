@@ -39,7 +39,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import uniffi.tonearm_android.LinesPicked
@@ -69,10 +68,8 @@ private const val PIXELS_PER_DP = 3f
 @Composable
 fun LyricsShareSheet(song: LyricsToShare, onToast: (String) -> Unit, onClose: () -> Unit) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val picture = rememberGraphicsLayer()
     var picked by remember(song) { mutableStateOf(LinesPicked(song.first.toUInt(), song.first.toUInt() + 1u)) }
-    var sharing by remember(song) { mutableStateOf(false) }
     // A small phone, or one on its side, has room for less of each.
     val screen = LocalConfiguration.current.screenHeightDp
     val low = screen < 480
@@ -103,9 +100,8 @@ fun LyricsShareSheet(song: LyricsToShare, onToast: (String) -> Unit, onClose: ()
                 }
             }
         }
-        PillButton("Share", primary = true, tall = true, enabled = !sharing, modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
-            sharing = true
-            scope.launch {
+        PillButton("Share", primary = true, tall = true, busy = Working.on("lyrics-share"), modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
+            Working.start("lyrics-share") {
                 try {
                     val bitmap = picture.toImageBitmap().asAndroidBitmap()
                     TransitionShare.sendPicture(context, withContext(Dispatchers.IO) { save(context, bitmap) }, "Share lyrics")
@@ -114,7 +110,6 @@ fun LyricsShareSheet(song: LyricsToShare, onToast: (String) -> Unit, onClose: ()
                     android.util.Log.w("Tonearm", "lyrics not shared", e)
                     onToast("Couldn't make the picture")
                 }
-                sharing = false
             }
         }
     }

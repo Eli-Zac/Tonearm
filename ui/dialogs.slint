@@ -13,7 +13,7 @@ import {
 } from "data.slint";
 import { Scroller } from "dragging.slint";
 import { Icons } from "icons.slint";
-import { Blank, ProgressBar } from "loading.slint";
+import { Blank, ProgressBar, Working } from "loading.slint";
 import { CoverRows, Edge, Fade, Scroll, Theme } from "look.slint";
 import { Choice } from "menus.slint";
 import { Overlay, OverlayField, OverlayLinkRow, OverlayRow } from "overlays.slint";
@@ -47,7 +47,6 @@ export component EditProfile inherits Overlay {
     in-out property <string> username;
     in property <string> error;
     in property <string> username-note;
-    in property <bool> busy;
     callback set-picture(bool);
     callback save-profile(string, string);
     title: "Edit profile";
@@ -57,12 +56,9 @@ export component EditProfile inherits Overlay {
     spacing: 18px;
     secondary-text: "Cancel";
     secondary => { root.closed(); }
-    primary-text: root.busy ? "Saving…" : "Save";
-    primary => {
-        if !root.busy {
-            root.save-profile(root.name, root.username);
-        }
-    }
+    primary-text: "Save";
+    primary-busy: Working.on("friends-profile");
+    primary => { root.save-profile(root.name, root.username); }
     HorizontalLayout {
         spacing: 16px;
         Face {
@@ -78,11 +74,15 @@ export component EditProfile inherits Overlay {
                 alignment: start;
                 PillButton {
                     text: "Use my YouTube Music picture";
+                    busy: Working.on("friends-picture/set");
+                    enabled: !Working.on("friends-picture/remove");
                     clicked => { root.set-picture(true); }
                 }
                 if root.has-picture: PillButton {
                     text: "Remove";
                     danger: true;
+                    busy: Working.on("friends-picture/remove");
+                    enabled: !Working.on("friends-picture/set");
                     clicked => { root.set-picture(false); }
                 }
             }
@@ -227,7 +227,6 @@ export component ReportMix inherits Overlay {
     in property <image> to-art;
     in property <[ReportReason]> reasons;
     in-out property <string> note;
-    in property <bool> busy;
     callback toggle(int);
     callback send();
     title: "Report last mix";
@@ -235,8 +234,9 @@ export component ReportMix inherits Overlay {
     spacing: 16px;
     secondary-text: "Cancel";
     secondary => { root.closed(); }
-    primary-text: root.busy ? "Sending…" : "Send";
-    primary => { if !root.busy { root.send(); } }
+    primary-text: "Send";
+    primary-busy: Working.on("report");
+    primary => { root.send(); }
     Rectangle {
         height: 64px;
         border-radius: 10px;
@@ -296,7 +296,7 @@ export component ReportMix inherits Overlay {
     OverlayField {
         placeholder: "Anything else? (optional)";
         text <=> root.note;
-        accepted(text) => { if !root.busy { root.send(); } }
+        accepted(text) => { root.send(); }
     }
 }
 
@@ -308,7 +308,6 @@ export component JoinParty inherits Overlay {
     in property <string> host;
     in-out property <bool> here;
     in property <string> error;
-    in property <bool> busy;
     callback join(bool);
     // The members, overlapping, centred.
     Rectangle {
@@ -371,26 +370,11 @@ export component JoinParty inherits Overlay {
         horizontal-alignment: center;
         overflow: elide;
     }
-    // Accent filled, as the app's accent, not a white pill.
-    Rectangle {
-        height: 44px;
-        border-radius: self.height / 4;
-        background: join-touch.has-hover ? #ff6b85 : Theme.accent;
-        animate background { duration: Fade.hover; }
-        Text {
-            text: root.busy ? "Joining…" : "Join";
-            color: #ffffff;
-            font-size: 16px;
-            font-weight: 700;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-        }
-        join-touch := TouchArea {
-            mouse-cursor: Scroll.active ? default : pointer;
-            clicked => {
-                if !root.busy { root.join(root.here); }
-            }
-        }
+    WideButton {
+        text: "Join";
+        accent: true;
+        busy: Working.on("party-join-card");
+        clicked => { root.join(root.here); }
     }
     Rectangle { height: 4px; }
     Rectangle {
@@ -637,17 +621,14 @@ export component NewPlaylist inherits Overlay {
     secondary => { root.closed(); }
     primary-text: "Create";
     primary-enabled: root.ready;
-    primary => {
-        root.closed();
-        root.create(root.name, root.privacy, root.collab);
-    }
+    primary-busy: Working.on("playlist-create");
+    primary => { root.create(root.name, root.privacy, root.collab); }
     OverlayField {
         placeholder: "Title";
         text <=> root.name;
         init => { self.take-focus(); }
         accepted(text) => {
             if root.ready {
-                root.closed();
                 root.create(root.name, root.privacy, root.collab);
             }
         }
@@ -707,10 +688,8 @@ export component EditPlaylist inherits Overlay {
     secondary => { root.closed(); }
     primary-text: "Save";
     primary-enabled: root.ready;
-    primary => {
-        root.closed();
-        root.save(root.name, root.description, root.privacy, root.vote);
-    }
+    primary-busy: Working.on("playlist-save");
+    primary => { root.save(root.name, root.description, root.privacy, root.vote); }
     aside-text: "Delete";
     aside-clicked => {
         root.closed();
@@ -910,18 +889,14 @@ export component CollabInvite inherits Overlay {
     in property <bool> has-avatar;
     in property <image> avatar;
     in property <string> decline-label;
-    in property <bool> busy;
     in property <string> join-label;
     callback join();
     spacing: 18px;
     secondary-text: root.decline-label;
-    primary-text: root.busy ? "Joining…" : root.join-label;
+    primary-text: root.join-label;
+    primary-busy: Working.on("collab-join");
     secondary => { root.closed(); }
-    primary => {
-        if !root.busy {
-            root.join();
-        }
-    }
+    primary => { root.join(); }
     if root.has-avatar: HorizontalLayout {
         alignment: start;
         Rectangle {

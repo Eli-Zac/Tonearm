@@ -157,7 +157,6 @@ fun ProfileScreen(
 /** The picture, who it is, and the buttons for the account. */
 @Composable
 private fun ProfileHeader(account: AccountState, you: AccountState, core: Core, onOpenSettings: (String) -> Unit) {
-    val scope = rememberCoroutineScope()
     Column(Modifier.padding(horizontal = 16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             AccountPhoto(you, 96.dp)
@@ -196,8 +195,8 @@ private fun ProfileHeader(account: AccountState, you: AccountState, core: Core, 
                 is AccountState.SignedIn, AccountState.Unknown -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     // Every account (Tonearm, YouTube Music, Spotify, ...), not only this one.
                     PillButton("Account settings") { onOpenSettings(SettingsPages.accounts) }
-                    PillButton("Sign out", danger = true) {
-                        scope.launch {
+                    PillButton("Sign out", danger = true, busy = Working.on("sign-out")) {
+                        Working.start("sign-out") {
                             withContext(Dispatchers.IO) { core.signOut() }
                             forgetPages()
                             Prefs.changed()

@@ -3,8 +3,8 @@
 import { IconRole, IconSize, IconTone } from "icons.slint";
 import { FriendRow, PinRow } from "data.slint";
 import { Edge, Fade, Lift, Scroll, SideMenu, Theme } from "look.slint";
-import { Bars, IconBeside } from "loading.slint";
-import { MoreButton, TipSource } from "controls.slint";
+import { Bars, IconBeside, Spinner, Working } from "loading.slint";
+import { MoreButton, PillButton, TipSource } from "controls.slint";
 import { DragTouch, SongDrag, SongDrop } from "dragging.slint";
 import { ButtonMenu } from "menus.slint";
 import { ArtRow } from "rows.slint";
@@ -195,6 +195,7 @@ export component FriendActivityLine inherits Rectangle {
     // A third line for a Party: theirs to ask to join, or this computer's
     // to invite them to.
     property <bool> party-line: root.friend.party != "" || root.hosting;
+    property <bool> removing: Working.on("friends-remove/" + root.friend.id);
     height: party-line ? 96px : 70px;
     border-radius: Theme.radius;
     background: (touch.has-hover && !Scroll.active) ? Theme.hover : transparent;
@@ -231,13 +232,13 @@ export component FriendActivityLine inherits Rectangle {
         }
         // On the right: bars while they listen, else how long ago. The
         // menu takes their place under the mouse.
-        if !touch.has-hover && root.friend.playing: Bars {
+        if !root.removing && !touch.has-hover && root.friend.playing: Bars {
             x: parent.width - self.width - 14px;
             y: 15px;
             height: 12px;
             running: false;
         }
-        if !touch.has-hover && !root.friend.playing: Text {
+        if !root.removing && !touch.has-hover && !root.friend.playing: Text {
             x: parent.width - 84px - 12px;
             y: 13px;
             width: 84px;
@@ -247,7 +248,11 @@ export component FriendActivityLine inherits Rectangle {
             font-weight: 600;
             horizontal-alignment: right;
         }
-        if touch.has-hover: MoreButton {
+        if root.removing: Spinner {
+            x: parent.width - self.width - 14px;
+            y: 14px;
+        }
+        if !root.removing && touch.has-hover: MoreButton {
             x: parent.width - self.width - 4px;
             y: 2px;
             bare: true;
@@ -257,7 +262,7 @@ export component FriendActivityLine inherits Rectangle {
         if root.party-line: Text {
             x: 62px;
             y: 54px;
-            height: 28px;
+            height: 32px;
             width: parent.width - 62px - party-button.width - 20px;
             text: root.friend.party != "" ? "Hosting " + root.friend.party : root.friend.beside ? "In your Party" : "Not in your Party";
             color: Theme.dim;
@@ -265,33 +270,23 @@ export component FriendActivityLine inherits Rectangle {
             vertical-alignment: center;
             overflow: elide;
         }
-        party-button := Rectangle {
+        party-button := PillButton {
             visible: root.party-line && !root.friend.beside;
             x: parent.width - self.width - 10px;
             y: 54px;
-            height: 28px;
-            width: party-label.preferred-width + 24px;
-            border-radius: self.height / 4;
+            small: true;
             property <bool> done: root.friend.party != "" ? root.friend.asked : root.friend.invited;
-            background: self.done ? #ffffff14
-                : (party-touch.has-hover && !Scroll.active) ? #ffffff : #f0f0f3;
-            animate background { duration: Fade.hover; }
-            party-label := Text {
-                text: root.friend.party != ""
-                    ? (root.friend.asked ? "Asked" : "Ask to join")
-                    : (root.friend.invited ? "Invited" : "Invite");
-                color: parent.done ? Theme.text : #08080a;
-                font-size: 12px;
-                font-weight: 700;
-            }
-            party-touch := TouchArea {
-                mouse-cursor: parent.done ? default : (Scroll.active ? default : pointer);
-                clicked => {
-                    if root.friend.party != "" {
-                        root.ask();
-                    } else {
-                        root.invite();
-                    }
+            text: root.friend.party != ""
+                ? (self.done ? "Asked" : "Ask to join")
+                : (self.done ? "Invited" : "Invite");
+            primary: !self.done;
+            enabled: !self.done;
+            busy: Working.on((root.friend.party != "" ? "friends-ask/" : "friends-invite/") + root.friend.id);
+            clicked => {
+                if root.friend.party != "" {
+                    root.ask();
+                } else {
+                    root.invite();
                 }
             }
         }

@@ -28,7 +28,7 @@ object MixReport {
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun MixReportSheet(mix: LastMix, reasons: List<ReportReason>, busy: Boolean, onCancel: () -> Unit, onSend: (List<String>, String) -> Unit) {
+fun MixReportSheet(mix: LastMix, reasons: List<ReportReason>, onCancel: () -> Unit, onSend: (List<String>, String) -> Unit) {
     var picked by remember(mix) { mutableStateOf(setOf<String>()) }
     var note by remember(mix) { mutableStateOf("") }
     SheetFrame {
@@ -58,8 +58,8 @@ fun MixReportSheet(mix: LastMix, reasons: List<ReportReason>, busy: Boolean, onC
                 TextBox("Anything else?", "Anything else? (optional)", note) { note = it.take(200) }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
                     PillButton("Cancel", onClick = onCancel)
-                    PillButton(if (busy) "Sending…" else "Send", primary = true) {
-                        if (!busy) onSend(reasons.map { it.key }.filter { it in picked }, note)
+                    PillButton("Send", primary = true, busy = Working.on("report")) {
+                        onSend(reasons.map { it.key }.filter { it in picked }, note)
                     }
                 }
             }

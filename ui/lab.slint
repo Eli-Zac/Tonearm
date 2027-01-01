@@ -367,8 +367,9 @@ export component SyncRowView inherits Rectangle {
             VerticalLayout {
                 alignment: center;
                 PillButton {
-                    text: root.pair.busy ? "Syncing…" : "Sync now";
-                    primary: !root.pair.busy;
+                    text: "Sync now";
+                    primary: true;
+                    busy: root.pair.busy;
                     clicked => { root.act(0); }
                 }
             }

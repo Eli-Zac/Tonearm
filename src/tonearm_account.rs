@@ -4,6 +4,7 @@
 //! page is updated from the event loop when it answers.
 
 use super::*;
+use crate::working::Doing;
 use tonearm_core::account;
 
 use tonearm_core::words::ago;
@@ -118,30 +119,40 @@ impl App {
     }
 
     fn tonearm_refresh_devices(self: &Rc<Self>) {
-        std::thread::spawn(|| {
+        self.tonearm_refresh_devices_for(None);
+    }
+
+    /// Fetches the devices, and the button that changed them stays busy until
+    /// then.
+    fn tonearm_refresh_devices_for(self: &Rc<Self>, doing: Option<Doing>) {
+        std::thread::spawn(move || {
             let result = account::devices();
-            on_ui(move |app| match result {
-                Ok(list) => {
-                    *app.tonearm_devices.borrow_mut() = list.iter().map(|d| d.id.clone()).collect();
-                    let rows: Vec<AccountDevice> = list
-                        .into_iter()
-                        .map(|d| AccountDevice {
-                            name: d.name.into(),
-                            kind: d.kind.into(),
-                            model: d.model.into(),
-                            seen: ago(d.last_seen).into(),
-                            current: d.current,
-                        })
-                        .collect();
-                    app.ui.set_tonearm_devices(ModelRc::new(VecModel::from(rows)));
-                }
-                Err(message) => {
-                    // A 401 signed this computer out; show that.
-                    app.show_tonearm_account();
-                    if tonearm_core::account::current().is_none() {
-                        app.connect_end();
+            on_ui(move |app| {
+                drop(doing);
+                match result {
+                    Ok(list) => {
+                        *app.tonearm_devices.borrow_mut() = list.iter().map(|d| d.id.clone()).collect();
+                        let rows: Vec<AccountDevice> = list
+                            .into_iter()
+                            .map(|d| AccountDevice {
+                                id: d.id.into(),
+                                name: d.name.into(),
+                                kind: d.kind.into(),
+                                model: d.model.into(),
+                                seen: ago(d.last_seen).into(),
+                                current: d.current,
+                            })
+                            .collect();
+                        app.ui.set_tonearm_devices(ModelRc::new(VecModel::from(rows)));
                     }
-                    app.ui.set_tonearm_note(crate::plain(&message).into());
+                    Err(message) => {
+                        // A 401 signed this computer out; show that.
+                        app.show_tonearm_account();
+                        if tonearm_core::account::current().is_none() {
+                            app.connect_end();
+                        }
+                        app.ui.set_tonearm_note(crate::plain(&message).into());
+                    }
                 }
             });
         });
@@ -149,15 +160,16 @@ impl App {
 
     /// Emails a sign in code.
     pub(crate) fn tonearm_request_code(self: &Rc<Self>, email: String) {
-        if self.ui.get_tonearm_busy() || email.trim().is_empty() {
+        if self.working("tonearm-") || email.trim().is_empty() {
             return;
         }
-        self.ui.set_tonearm_busy(true);
+        let again = self.ui.get_tonearm_code_sent();
+        let Some(doing) = self.begin(if again { "tonearm-code-again" } else { "tonearm-code" }) else { return };
         self.ui.set_tonearm_note("".into());
         std::thread::spawn(move || {
             let result = account::request_code(&email);
             on_ui(move |app| {
-                app.ui.set_tonearm_busy(false);
+                drop(doing);
                 match result {
                     Ok(()) => {
                         app.ui.set_tonearm_code_sent(true);
@@ -183,27 +195,28 @@ impl App {
 
     /// Signs in with the emailed code.
     pub(crate) fn tonearm_sign_in(self: &Rc<Self>, email: String, code: String) {
-        self.tonearm_join(move || account::sign_in(&email, &code, ""));
+        self.tonearm_join("tonearm-sign-in", move || account::sign_in(&email, &code, ""));
     }
 
     /// Joins with a pairing code another device made.
     pub(crate) fn tonearm_pair_claim(self: &Rc<Self>, code: String) {
-        self.tonearm_join(move || account::pair_claim(&code, ""));
+        self.tonearm_join("tonearm-pair-join", move || account::pair_claim(&code, ""));
     }
 
     fn tonearm_join(
         self: &Rc<Self>,
+        button: &str,
         work: impl FnOnce() -> Result<account::Account, String> + Send + 'static,
     ) {
-        if self.ui.get_tonearm_busy() {
+        if self.working("tonearm-") {
             return;
         }
-        self.ui.set_tonearm_busy(true);
+        let Some(doing) = self.begin(button) else { return };
         self.ui.set_tonearm_note("".into());
         std::thread::spawn(move || {
             let result = work();
             on_ui(move |app| {
-                app.ui.set_tonearm_busy(false);
+                drop(doing);
                 match result {
                     Ok(_) => {
                         app.ui.set_tonearm_code_sent(false);
@@ -355,8 +368,10 @@ impl App {
 
     /// Makes a pairing code for another device. It is shown until it runs out.
     pub(crate) fn tonearm_pair_start(self: &Rc<Self>) {
-        std::thread::spawn(|| {
+        let Some(doing) = self.begin("tonearm-pair-code") else { return };
+        std::thread::spawn(move || {
             let result = account::pair_start();
+            drop(doing);
             on_ui(move |app| match result {
                 Ok(made) => {
                     let generation = app.tonearm_pair.get() + 1;
@@ -387,6 +402,7 @@ impl App {
     }
 
     pub(crate) fn tonearm_sign_out(self: &Rc<Self>) {
+        let Some(doing) = self.begin("tonearm-sign-out") else { return };
         let services = self.services.clone();
         std::thread::spawn(move || {
             // A status this computer set through the account would stay on
@@ -400,7 +416,8 @@ impl App {
             account::sign_out();
             tonearm_core::settings::set_assistants_on(assistants);
             services.send(services::Event::DiscordLinkChanged);
-            on_ui(|app| {
+            on_ui(move |app| {
+                drop(doing);
                 app.assistants_follow();
                 app.show_services();
                 app.ui.set_tonearm_note("".into());
@@ -417,13 +434,14 @@ impl App {
     /// Signs the device at `index` in the list out of the account.
     pub(crate) fn tonearm_remove_device(self: &Rc<Self>, index: usize) {
         let Some(id) = self.tonearm_devices.borrow().get(index).cloned() else { return };
+        let Some(doing) = self.begin(format!("tonearm-device/{id}")) else { return };
         std::thread::spawn(move || {
             let result = account::remove_device(&id);
             on_ui(move |app| {
                 if let Err(message) = result {
                     app.ui.set_tonearm_note(crate::plain(&message).into());
                 }
-                app.tonearm_refresh_devices();
+                app.tonearm_refresh_devices_for(Some(doing));
             });
         });
     }

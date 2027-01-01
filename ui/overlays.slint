@@ -341,6 +341,7 @@ export component Overlay inherits Rectangle {
     // Done). Either left empty has no button. `aside-text` is one apart from
     // them on the left, for taking away what the overlay is about.
     in property <string> primary-text;
+    in property <bool> primary-busy;
     in property <bool> primary-danger;
     in property <bool> primary-enabled: true;
     in property <string> secondary-text;
@@ -586,6 +587,7 @@ export component Overlay inherits Rectangle {
                     primary: true;
                     danger: root.primary-danger;
                     enabled: root.primary-enabled;
+                    busy: root.primary-busy;
                     clicked => { root.primary(); }
                 }
             }

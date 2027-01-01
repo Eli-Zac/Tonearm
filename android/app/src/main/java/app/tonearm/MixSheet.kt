@@ -376,13 +376,13 @@ fun MixSheet(
                 // the editor stays open.
                 fun save(act: Int) {
                     val current = settings ?: return
-                    scope.launch {
+                    Working.start("mix-save") {
                         try {
                             if (act == 2 || act == 3) {
                                 withContext(Dispatchers.IO) { core.verifyMix(from, to, act == 2) }
                                 MixSaves.count++
                                 show(current)
-                                return@launch
+                                return@start
                             }
                             withContext(Dispatchers.IO) { core.setTransition(from, to, current, act == 1) }
                             if (act == 1) {
@@ -407,7 +407,7 @@ fun MixSheet(
                 // White when there is something to save or verify, and only
                 // then does the menu beside it open, as Save does.
                 val lit = data?.changed == true || (menu != null && menu.primary != 0)
-                PillButton(menu?.label ?: "Save", primary = lit, enabled = lit) {
+                PillButton(menu?.label ?: "Save", primary = lit, enabled = lit, busy = Working.on("mix-save")) {
                     save(menu?.primary ?: 0)
                 }
                 if (menu != null) {

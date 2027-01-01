@@ -135,7 +135,7 @@ fun NewPlaylistDialog(
         onDismiss, "New playlist",
         buttons = {
             PillButton("Cancel", onClick = onDismiss)
-            PillButton("Create", primary = true, enabled = name.isNotBlank() && !refused) { onCreate(name.trim(), visibility.value, collaborate) }
+            PillButton("Create", primary = true, enabled = name.isNotBlank() && !refused, busy = Working.on("playlist-create")) { onCreate(name.trim(), visibility.value, collaborate) }
         },
     ) {
         TitleField(name) { name = it }

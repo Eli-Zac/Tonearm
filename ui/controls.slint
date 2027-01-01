@@ -478,6 +478,11 @@ export component PillButton inherits Rectangle {
     in property <bool> on;
     // Greyed out and not pressable, as Continue before a sign in is done.
     in property <bool> enabled: true;
+    // What it does is on its way (`Working.on`): a spinner in the middle
+    // where its words were, the button as wide as before and not pressable.
+    in property <bool> busy;
+    property <float> words: root.busy ? 0 : 1;
+    animate words { duration: Fade.hover; }
     out property <bool> has-hover: touch.has-hover;
     callback clicked;
     // A chevron after the label for a menu of more choices, which is the
@@ -510,6 +515,7 @@ export component PillButton inherits Rectangle {
     border-color: #ffffff1a;
     animate background { duration: Fade.hover; }
     if root.icon != "": Path {
+        opacity: root.words;
         x: root.slack + (root.small ? 14px : 18px);
         y: (parent.height - self.height) / 2;
         width: 16px;
@@ -524,6 +530,7 @@ export component PillButton inherits Rectangle {
         stroke-line-join: round;
     }
     if root.stacked: Icon {
+        opacity: root.words;
         x: 0;
         y: 9px;
         width: parent.width;
@@ -533,6 +540,7 @@ export component PillButton inherits Rectangle {
         tone: !root.enabled ? IconTone.off : root.on ? IconTone.on : IconTone.strong;
     }
     if root.bare: Icon {
+        opacity: root.words;
         text: root.glyph;
         role: IconRole.small;
         tone: !root.enabled ? IconTone.off : root.primary ? IconTone.dark : IconTone.strong;
@@ -543,6 +551,7 @@ export component PillButton inherits Rectangle {
         pressed: touch.pressed;
     }
     if root.glyph != "" && !root.stacked && !root.bare: IconBeside {
+        opacity: root.words;
         x: root.slack + (root.small ? 12px : 16px);
         label-size: root.small ? 13px : 14px;
         text: root.glyph;
@@ -551,6 +560,7 @@ export component PillButton inherits Rectangle {
         tone: root.primary ? IconTone.dark : IconTone.strong;
     }
     if root.bars: Bars {
+        opacity: root.words;
         x: root.slack + 16px;
         y: (parent.height - self.height) / 2;
         height: 12px;
@@ -558,6 +568,7 @@ export component PillButton inherits Rectangle {
         tint: root.primary ? #08080a : Theme.text;
     }
     label := Text {
+        opacity: root.words;
         x: root.stacked ? 0px : root.slack + root.start;
         y: root.stacked ? 32px : 0px;
         width: root.stacked ? root.width : self.preferred-width;
@@ -570,6 +581,12 @@ export component PillButton inherits Rectangle {
         overflow: root.stacked ? elide : clip;
         horizontal-alignment: center;
         vertical-alignment: center;
+    }
+    if root.words < 1: Spinner {
+        opacity: 1 - root.words;
+        x: (root.width - root.chevron - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        tint: label.color;
     }
     // The chevron's own part, parted from the label by a line.
     if root.split: Rectangle {
@@ -592,8 +609,8 @@ export component PillButton inherits Rectangle {
         y: 0;
         width: parent.width - root.chevron;
         height: parent.height;
-        enabled: root.enabled;
-        mouse-cursor: Scroll.active || !root.enabled ? default : pointer;
+        enabled: root.enabled && !root.busy;
+        mouse-cursor: Scroll.active || !self.enabled ? default : pointer;
         clicked => { root.clicked(); }
     }
     chevron-touch := TouchArea {
@@ -760,26 +777,41 @@ export component UpdatePill inherits Rectangle {
 }
 
 // A button as wide as its column, 44 pixels tall: the new-version dialog's
-// Download now (`primary`, white) and Remind me later.
+// Download now (`primary`, white) and Remind me later, or a Party's Join
+// (`accent`).
 export component WideButton inherits Rectangle {
     in property <string> text;
     in property <bool> primary;
+    in property <bool> accent;
+    // As a PillButton's.
+    in property <bool> busy;
+    property <float> words: root.busy ? 0 : 1;
+    animate words { duration: Fade.hover; }
     callback clicked;
     height: 44px;
     border-radius: self.height / 4;
-    background: primary ? ((touch.has-hover && !Scroll.active) ? #ffffff : #f0f0f3)
+    background: accent ? ((touch.has-hover && !Scroll.active) ? #ff6b85 : Theme.accent)
+        : primary ? ((touch.has-hover && !Scroll.active) ? #ffffff : #f0f0f3)
         : ((touch.has-hover && !Scroll.active) ? #ffffff24 : #ffffff14);
     animate background { duration: Fade.hover; }
-    Text {
+    label := Text {
+        opacity: root.words;
         text: root.text;
-        color: root.primary ? #08080a : Theme.text;
+        color: root.accent ? #ffffff : root.primary ? #08080a : Theme.text;
         font-size: 15px;
         font-weight: 600;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
+    if root.words < 1: Spinner {
+        opacity: 1 - root.words;
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        tint: label.color;
+    }
     touch := TouchArea {
-        mouse-cursor: Scroll.active ? default : pointer;
+        enabled: !root.busy;
+        mouse-cursor: Scroll.active || !self.enabled ? default : pointer;
         clicked => { root.clicked(); }
     }
 }

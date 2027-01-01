@@ -91,6 +91,7 @@ mod update;
 mod overscroll;
 mod page_keep;
 mod save_to;
+mod working;
 mod sound_sync_page;
 mod waiting_page;
 mod wheel;
@@ -1323,6 +1324,8 @@ struct App {
     /// Friends (src/friends.rs), and its fetch while nothing comes live.
     friends: RefCell<friends::Friends>,
     friends_timer: Timer,
+    /// What is on its way, for the buttons that wait on it (src/working.rs).
+    working: RefCell<HashSet<String>>,
     lab_timer: Timer,
     studio_timer: Timer,
     party_swap_timer: Timer,
@@ -9536,6 +9539,7 @@ impl App {
         let attempt = self.discord_link_try.get() + 1;
         self.discord_link_try.set(attempt);
         self.ui.set_services_note("Opening Discord".into());
+        let doing = self.begin("discord-link");
         let services = self.services.clone();
         std::thread::spawn(move || {
             let url = match tonearm_core::discord_link::begin() {
@@ -9546,6 +9550,7 @@ impl App {
                 }
             };
             services::open_browser(&url);
+            drop(doing);
             on_ui(move |app| {
                 if app.discord_link_try.get() == attempt {
                     app.ui.set_discord_account_waiting(true);
@@ -9580,6 +9585,7 @@ impl App {
 
     /// Unlinks Discord from the Tonearm account, for every device.
     fn discord_account_unlink(self: &Rc<Self>) {
+        let Some(doing) = self.begin("discord-link") else { return };
         self.discord_link_try.set(self.discord_link_try.get() + 1);
         self.ui.set_discord_account_waiting(false);
         let services = self.services.clone();
@@ -9589,6 +9595,7 @@ impl App {
                 services.send(services::Event::DiscordLinkChanged);
             }
             on_ui(move |app| {
+                drop(doing);
                 app.show_services();
                 app.ui.set_services_note(match result {
                     Ok(()) => "Discord is unlinked from your Tonearm account".into(),
@@ -9664,6 +9671,7 @@ impl App {
                 .set_services_note("Enter your Last.fm API key and shared secret first.".into());
             return;
         }
+        let Some(doing) = self.begin("lastfm-link") else { return };
         self.ui.set_services_note("Opening Last.fm".into());
         std::thread::spawn(move || {
             let (token, url) = match services::lastfm_begin(&key, &secret) {
@@ -9674,6 +9682,7 @@ impl App {
                 }
             };
             services::open_browser(&url);
+            drop(doing);
             {
                 let token = token.clone();
                 on_ui(move |app| {
@@ -9739,7 +9748,7 @@ impl App {
         // Signed in, but not yet known as whom: finding out opens the page
         // again as well.
         if self.client.signed_in() && self.ui.get_account_name().is_empty() {
-            self.check_account();
+            self.check_account(false);
         } else if !self.ui.get_page_failed().title.is_empty() {
             self.retry_page();
         }
@@ -9758,14 +9767,15 @@ impl App {
         }
     }
 
-    fn check_account(self: &Rc<Self>) {
+    /// Asks YouTube Music who is signed in. `fresh`: just now, by a button
+    /// that waits for it, rather than a sign in kept from before.
+    fn check_account(self: &Rc<Self>, fresh: bool) {
         let client = self.client.clone();
-        // Just signed in (`sign_in_with` says "Checking"), rather than
-        // checking a sign in kept from before.
-        let fresh = self.ui.get_settings_note() == "Checking";
+        let doing = if fresh { self.begin("sign-in") } else { None };
         self.api.run(move || {
             let result = client.account();
             let news = matches!(&result, Ok(Some(account)) if tonearm_core::youtube_account::arrived(account));
+            drop(doing);
             on_ui(move |app| match result {
                 Ok(Some(account)) => {
                     app.ui.set_signed_in(true);
@@ -9853,8 +9863,8 @@ impl App {
             store::clear(OWN_SESSION);
         }
         self.ui.set_cookie_paste_open(false);
-        self.ui.set_settings_note("Checking".into());
-        self.check_account();
+        self.ui.set_settings_note("".into());
+        self.check_account(true);
     }
 
     #[cfg(any(windows, target_os = "macos"))]
@@ -11830,6 +11840,7 @@ translate: Cell::new(load_translate()),
         connect_timer: Timer::default(),
         friends: RefCell::default(),
         friends_timer: Timer::default(),
+        working: RefCell::default(),
         lab_timer: Timer::default(),
         studio_timer: Timer::default(),
         party_swap_timer: Timer::default(),
@@ -11904,6 +11915,12 @@ translate: Cell::new(load_translate()),
     on!(on_sound_sync_open, |app| app.sound_sync_show());
     on!(on_sound_sync_moved, |app, index, step| app.sound_sync_moved(index, step));
     on!(on_waiting_open, |app| app.waiting_show());
+    {
+        let weak = Rc::downgrade(&app);
+        app.ui.global::<Working>().on_has(move |name, _| {
+            weak.upgrade().is_some_and(|app| app.working.borrow().contains(name.as_str()))
+        });
+    }
     on!(on_waiting_send, |app| app.waiting_send());
     on!(on_logs_export, |app| app.export_logs());
     on!(on_report_problem, |_app| services::open_browser(&crate::releases::report_link(update::VERSION)));
@@ -12377,7 +12394,7 @@ translate: Cell::new(load_translate()),
     online::watch(|online| on_ui(move |app| app.online_changed(online)));
     app.open(Route::Home, true);
     if signed_in {
-        app.check_account();
+        app.check_account(false);
     }
     app.ui
         .set_up_next(ModelRc::from(app.player.borrow().up_next.clone()));

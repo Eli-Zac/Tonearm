@@ -253,36 +253,47 @@ pub(crate) fn refresh() {
     }
     // Shown again, without the last failure while this fetch is under way.
     bump();
-    std::thread::spawn(|| {
-        let me = friends::me();
-        let list = match &me {
-            Ok(Some(_)) => Some(friends::list()),
-            _ => None,
-        };
-        FETCHING.store(false, Ordering::SeqCst);
-        let notices = with(|state| {
-            match &me {
-                Ok(me) => {
-                    state.book.me = me.clone();
-                    state.loaded = true;
-                    state.note.clear();
-                }
-                Err(message) => state.note = tonearm_core::plain::plain(message),
+    std::thread::spawn(fetch);
+}
+
+/// Fetches the profile and the list, here and now: after a change, so its
+/// button waits until the list has it. Blocks.
+fn fetch() {
+    static SENT: AtomicU64 = AtomicU64::new(0);
+    static SHOWN: AtomicU64 = AtomicU64::new(0);
+    let turn = SENT.fetch_add(1, Ordering::SeqCst) + 1;
+    let me = friends::me();
+    let list = match &me {
+        Ok(Some(_)) => Some(friends::list()),
+        _ => None,
+    };
+    FETCHING.store(false, Ordering::SeqCst);
+    // One sent after this has come in already: this is older news.
+    if SHOWN.fetch_max(turn, Ordering::SeqCst) > turn {
+        return;
+    }
+    let notices = with(|state| {
+        match &me {
+            Ok(me) => {
+                state.book.me = me.clone();
+                state.loaded = true;
+                state.note.clear();
             }
-            match list {
-                Some(Ok(list)) => state.book.set_list(list),
-                Some(Err(message)) => {
-                    state.note = tonearm_core::plain::plain(&message);
-                    Vec::new()
-                }
-                None => Vec::new(),
-            }
-        });
-        for notice in notices {
-            notice_of(notice);
+            Err(message) => state.note = tonearm_core::plain::plain(message),
         }
-        bump();
+        match list {
+            Some(Ok(list)) => state.book.set_list(list),
+            Some(Err(message)) => {
+                state.note = tonearm_core::plain::plain(&message);
+                Vec::new()
+            }
+            None => Vec::new(),
+        }
     });
+    for notice in notices {
+        notice_of(notice);
+    }
+    bump();
 }
 
 /// A live update from the account's hub (connect.rs).
@@ -449,7 +460,7 @@ impl Tonearm {
             state.loaded = true;
         });
         bump();
-        refresh();
+        fetch();
         Ok(())
     }
 
@@ -561,7 +572,7 @@ impl Tonearm {
         with(|state| {
             state.popups.retain(|p| p.from.username != username || p.ask.is_some());
         });
-        refresh();
+        fetch();
         Ok(match now {
             Standing::Friends => format!("You and @{username} are friends"),
             _ => format!("Friend request sent to @{username}"),
@@ -582,7 +593,7 @@ impl Tonearm {
             state.popups.retain(|p| p.id != format!("r:{id}"));
         });
         bump();
-        refresh();
+        fetch();
         Ok(match (now, name) {
             (Standing::Friends, Some(name)) => format!("You and {name} are already friends"),
             _ => String::new(),
@@ -603,7 +614,7 @@ impl Tonearm {
             state.popups.retain(|p| p.id != format!("r:{id}"));
         });
         bump();
-        refresh();
+        fetch();
         Ok(())
     }
 
@@ -611,7 +622,7 @@ impl Tonearm {
     /// What to tell the user, if anything. Blocks.
     pub fn friends_take_back(&self, id: String) -> Result<String, TonearmError> {
         let standing = friends::take_back(&id).map_err(failed)?;
-        refresh();
+        fetch();
         Ok(if standing == Standing::Friends { "You're already friends".into() } else { String::new() })
     }
 
@@ -635,29 +646,10 @@ impl Tonearm {
 
     /// A popup's button, in the app or on a notification. Blocks.
     pub fn friends_answer(&self, id: String, yes: bool) -> Result<FriendAnswer, TonearmError> {
-        let popup = with(|state| {
-            let at = state.popups.iter().position(|p| p.id == id);
-            at.map(|at| state.popups.remove(at))
-        });
+        let answer = self.answer(&id, yes);
+        with(|state| state.popups.retain(|p| p.id != id));
         bump();
-        if let Some(account_id) = id.strip_prefix("r:") {
-            let username = popup.map(|p| p.from.username).unwrap_or_default();
-            let note = if yes && !username.is_empty() {
-                self.friends_add(username)?
-            } else {
-                self.friends_decline(account_id.to_string())?
-            };
-            return Ok(FriendAnswer { join: None, note });
-        }
-        let ask = popup.and_then(|p| p.ask).or_else(|| with(|state| state.book.ask(&id).cloned()));
-        let Some(ask) = ask else { return Ok(FriendAnswer { join: None, note: String::new() }) };
-        with(|state| state.book.forget_ask(&ask.id));
-        friends::answer(&ask, yes).map_err(failed)?;
-        Ok(match (ask.kind, yes) {
-            (AskKind::Invite, true) => FriendAnswer { join: Some(ask.party.link.clone()), note: String::new() },
-            (AskKind::Ask, true) => FriendAnswer { join: None, note: format!("{} can join now", ask.from.display_name) },
-            _ => FriendAnswer { join: None, note: String::new() },
-        })
+        answer
     }
 
     /// A popup put away without an answer (its ×): it stays in the list.
@@ -681,5 +673,30 @@ impl Tonearm {
     /// Why a username can't be one, before asking the server, or None.
     pub fn friends_username_problem(&self, username: String) -> Option<String> {
         friends::username_problem(&username).map(str::to_string)
+    }
+}
+
+impl Tonearm {
+    /// The answer itself. The popup stays until it is through, its button busy.
+    fn answer(&self, id: &str, yes: bool) -> Result<FriendAnswer, TonearmError> {
+        let popup = with(|state| state.popups.iter().find(|p| p.id == id).map(|p| (p.from.username.clone(), p.ask.clone())));
+        if let Some(account_id) = id.strip_prefix("r:") {
+            let username = popup.map(|(username, _)| username).unwrap_or_default();
+            let note = if yes && !username.is_empty() {
+                self.friends_add(username)?
+            } else {
+                self.friends_decline(account_id.to_string())?
+            };
+            return Ok(FriendAnswer { join: None, note });
+        }
+        let ask = popup.and_then(|(_, ask)| ask).or_else(|| with(|state| state.book.ask(id).cloned()));
+        let Some(ask) = ask else { return Ok(FriendAnswer { join: None, note: String::new() }) };
+        with(|state| state.book.forget_ask(&ask.id));
+        friends::answer(&ask, yes).map_err(failed)?;
+        Ok(match (ask.kind, yes) {
+            (AskKind::Invite, true) => FriendAnswer { join: Some(ask.party.link.clone()), note: String::new() },
+            (AskKind::Ask, true) => FriendAnswer { join: None, note: format!("{} can join now", ask.from.display_name) },
+            _ => FriendAnswer { join: None, note: String::new() },
+        })
     }
 }

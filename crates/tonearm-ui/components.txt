@@ -20,7 +20,7 @@ BarGrip: What the window is moved by, as a title bar: dragged, double clicked to
 BarHeader: The play button and title at the top of a page: what a page's header scrolls into, and all the header one with no cover has (`PageHeader.slim`).
 Bars: What plays shows these: four bars swelling and sinking one after another, as the core's `playing_bars` has them, on both apps.
 BlurText: A line of text that can be drawn out of focus.
-Bone: Stands in for something on its way: Loader is for an action in progress, a Bone for a picture, words (`Words`) or a card still loading.
+Bone: Stands in for something on its way: a Spinner is for an action in progress, a Bone for a picture, words (`Words`) or a card still loading.
 Bullet: An icon beside a label of `label-size`, centred in the same height: its glyph's middle meets the middle of the label's capitals on the pixel grid, which two boxes merely centred alike miss by up to a pixel.
 ButtonMenu: A button's menu: `show` opens it, and `picked` says which line was clicked.
 Card: An album, playlist or artist as a square card, on a carousel or in a grid.
@@ -111,7 +111,6 @@ LinkLine: The line under a link while the mouse is on it, just below its letters
 LinkText: Text that opens a page when it carries a browse id, such as an artist name in a subtitle.
 ListTools: A list page's search and sort, at the right of its header's actions.
 LiveTag: A Tag whose words change while it shows: it grows or shrinks to the new ones as they take the old ones' place.
-Loader: The one loading indicator.
 LogoTile: One group of settings on a card: a title, an optional status beside it, a line about what it does, then whatever controls the group needs.
 LyricsFinding: Stands in for lyrics being looked for: "Finding lyrics" where the first line goes, light passing over it, on a faint glow in the cover's colour, and blurred lines where the next ones go.
 LyricsGhost: A blurred line standing in for one of the lyrics.
@@ -154,7 +153,7 @@ PartyListenChoice: A choice of where a Party is heard: icon, title and a line.
 PartyViewLabel: A section's small grey heading in the Party's view, 12 pixels in, as an Overlay row's text sits.
 PeriodChips: The time some stats are over, as `Period::from_index` numbers them.
 PickMenu: A button's menu, opened by its `ButtonMenu`.
-PillButton: Every button with words: plain, `primary`, `small` or `danger`.
+PillButton: Every button with words: plain, `primary`, `small` or `danger`; `busy` while what it does is on its way, a spinner where its words were.
 PinnedItem: An entry in Quick access in the side menu: a shared ArtRow, its art and, while the menu is open, its name over a line saying what it is.
 PlayDisc: The round play button at the top of a page.
 PlayFace: Every play sign's face: 0 play, 1 a spinner while it starts, 2 the playing bars while it is heard, 3 pause.
@@ -258,5 +257,5 @@ WaitingSection: One service's plays on the Unsent plays page.
 Wash: The playing song's flowing colours behind a panel.
 WashFade: The same colours, fading out towards an edge.
 WaveIcon: A small sound wave, as five bars, for a transition set by hand.
-WideButton: A button as wide as its column, 44 pixels tall: the new-version dialog's Download now (`primary`, white) and Remind me later.
+WideButton: A button as wide as its column, 44 pixels tall: the new-version dialog's Download now (`primary`, white) and Remind me later, or a Party's Join (`accent`); `busy` as a `PillButton`.
 Words: Text that may still be on its way.

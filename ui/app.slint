@@ -42,7 +42,7 @@ import {
     Arriving, ArtGlyph, CoverRows, Edge, Fade, Glide, Icon, Lift, ListColumns, Menu, Opener, Pointer,
     Scroll, SideMenu, SongColumns, Theme,
 } from "look.slint";
-import { Blank, Bone, IconBeside, Loader, Now, ProgressBar, Pulse, Spinner, Words } from "loading.slint";
+import { Blank, Bone, IconBeside, Now, ProgressBar, Pulse, Spinner, Words, Working } from "loading.slint";
 import { LinkText, RunLine, SongName } from "words.slint";
 import {
     CardHeader, Chip, CloseButton, EdgeHandle, Field, FloatingButton, FullButton, Heading,
@@ -103,7 +103,7 @@ export {
     FriendPopup, SyncRowData, MenuEntry, MenuList, SuggestData, SyllableData, LyricRow, MiniLyric, CoverSlot,
 } from "data.slint";
 export { Fade, Arriving, Theme, CoverRows, Scroll, Pointer } from "look.slint";
-export { BarsData, Now } from "loading.slint";
+export { BarsData, Now, Working } from "loading.slint";
 export { Presses } from "controls.slint";
 export { SongDrag } from "dragging.slint";
 export { HomeSky, HelloFrame, HomeTop, Opening, Season } from "home.slint";
@@ -493,7 +493,6 @@ export component AppWindow inherits Window {
     in property <string> report-when;
     in property <[ReportReason]> report-reasons;
     in-out property <string> report-note;
-    in property <bool> report-busy;
     callback report-toggle(int);
     callback report-send();
 
@@ -658,7 +657,6 @@ export component AppWindow inherits Window {
     in property <bool> invite-has-avatar;
     in property <string> invite-join-label: "Join";
     in property <string> invite-decline-label: "Decline";
-    in property <bool> invite-busy;
     callback invite-join();
     // A song's vote on a collaborative playlist: the row, and up or down.
     callback vote(int, bool);
@@ -1556,7 +1554,6 @@ export component AppWindow inherits Window {
     // The Tonearm account (settings page 6). The email is empty while signed out.
     in property <string> tonearm-email;
     in property <string> tonearm-note;
-    in property <bool> tonearm-busy;
     // A sign in code was emailed, so the code box shows.
     in property <bool> tonearm-code-sent;
     // A pairing code for another device, with how long it has left.
@@ -1570,7 +1567,6 @@ export component AppWindow inherits Window {
     in property <bool> party-on;
     in property <bool> party-host;
     // Starting or joining, waiting for the server.
-    in property <bool> party-busy;
     in property <string> party-name;
     in property <string> party-code;
     // Why starting or joining failed, or "Reconnecting…".
@@ -1705,7 +1701,6 @@ export component AppWindow inherits Window {
     // This computer hosts a Party: friends can be invited.
     in property <bool> friends-hosting;
     in-out property <string> friends-note;
-    in property <bool> friends-busy;
     // The panel shows Add friend: the search and this account's link.
     in-out property <bool> friends-adding;
     // The Start a Party card at the top was closed.
@@ -1780,7 +1775,6 @@ export component AppWindow inherits Window {
     in-out property <string> profile-edit-name;
     in-out property <string> profile-edit-username;
     in-out property <string> profile-edit-error;
-    in property <bool> profile-edit-busy;
     in property <string> me-username-note;
     // Saves both at once; Rust closes the dialog once the server took them.
     callback friends-save-profile(string, string);
@@ -3313,8 +3307,8 @@ export component AppWindow inherits Window {
                                     x: parent.width - Edge.page - self.width;
                                     y: 16px;
                                     small: true;
-                                    enabled: !row.more;
-                                    text: row.more ? "Finding songs…" : "Refresh";
+                                    busy: row.more;
+                                    text: "Refresh";
                                     clicked => { root.recommend-refresh(); }
                                 }
                                 if row.kind == 6: TrackColumns {
@@ -3648,30 +3642,18 @@ export component AppWindow inherits Window {
                                     alignment: center;
                                     PillButton {
                                         text: root.ro-moved == 0 ? "Close" : "Discard";
-                                        opacity: root.ro-saving ? 0.35 : 1;
-                                        clicked => {
-                                            if !root.ro-saving {
-                                                root.ro-discard();
-                                            }
-                                        }
+                                        enabled: !root.ro-saving;
+                                        clicked => { root.ro-discard(); }
                                     }
                                 }
                                 VerticalLayout {
                                     alignment: center;
-                                    Rectangle {
-                                        // As wide as "Save order", saving or not.
-                                        width: save.width;
-                                        height: save.height;
-                                        save := PillButton {
-                                            text: "Save order";
-                                            primary: true;
-                                            opacity: root.ro-moved > 0 && !root.ro-saving ? 1 : 0.35;
-                                            clicked => {
-                                                if root.ro-moved > 0 && !root.ro-saving {
-                                                    root.ro-save();
-                                                }
-                                            }
-                                        }
+                                    PillButton {
+                                        text: "Save order";
+                                        primary: true;
+                                        enabled: root.ro-moved > 0;
+                                        busy: root.ro-saving;
+                                        clicked => { root.ro-save(); }
                                     }
                                 }
                             }
@@ -4998,20 +4980,17 @@ export component AppWindow inherits Window {
                                     wrap: word-wrap;
                                 }
                             }
-                            if root.update-busy: VerticalLayout {
-                                alignment: center;
-                                Loader { }
-                            }
-                            if !root.update-busy && root.update-available: VerticalLayout {
+                            if root.update-available: VerticalLayout {
                                 alignment: center;
                                 PillButton {
                                     text: "What's new";
                                     clicked => { root.show-update(); }
                                 }
                             }
-                            if !root.update-busy: VerticalLayout {
+                            VerticalLayout {
                                 alignment: center;
                                 PillButton {
+                                    busy: root.update-busy;
                                     text: root.update-ready ? "Update and restart" : root.update-available ? "Download update" : "Check for updates";
                                     primary: root.update-available;
                                     clicked => {
@@ -5216,6 +5195,7 @@ export component AppWindow inherits Window {
                                 subtitle: root.storage-note;
                                 PillButton {
                                     text: "Clear cache";
+                                    busy: Working.on("clear-cache");
                                     clicked => { root.clear-cache(); }
                                 }
                             }
@@ -5252,12 +5232,9 @@ export component AppWindow inherits Window {
                                     clicked => { root.local-unmatched-open(); }
                                 }
                                 PillButton {
-                                    text: root.local-scanning ? "Scanning…" : "Scan again";
-                                    clicked => {
-                                        if !root.local-scanning {
-                                            root.local-scan();
-                                        }
-                                    }
+                                    text: "Scan again";
+                                    busy: root.local-scanning;
+                                    clicked => { root.local-scan(); }
                                 }
                             }
                         }
@@ -5429,6 +5406,7 @@ export component AppWindow inherits Window {
                             PillButton {
                                 text: "Send now";
                                 enabled: root.waiting.can-send;
+                                busy: Working.on("waiting-send");
                                 clicked => { root.waiting-send(); }
                             }
                         }
@@ -5573,7 +5551,8 @@ export component AppWindow inherits Window {
                         if !root.tonearm-code-sent: HorizontalLayout {
                             alignment: start;
                             PillButton {
-                                text: root.tonearm-busy ? "Sending…" : "Email me a code";
+                                text: "Email me a code";
+                                busy: Working.on("tonearm-code");
                                 primary: true;
                                 clicked => { root.tonearm-request-code(tonearm-mail.text); }
                             }
@@ -5589,12 +5568,14 @@ export component AppWindow inherits Window {
                                 spacing: 10px;
                                 alignment: start;
                                 PillButton {
-                                    text: root.tonearm-busy ? "Signing in…" : "Sign in";
+                                    text: "Sign in";
+                                    busy: Working.on("tonearm-sign-in");
                                     primary: true;
                                     clicked => { root.tonearm-sign-in(tonearm-mail.text, tonearm-code.text); }
                                 }
                                 PillButton {
                                     text: "Send again";
+                                    busy: Working.on("tonearm-code-again");
                                     clicked => { root.tonearm-request-code(tonearm-mail.text); }
                                 }
                             }
@@ -5610,7 +5591,8 @@ export component AppWindow inherits Window {
                         HorizontalLayout {
                             alignment: start;
                             PillButton {
-                                text: root.tonearm-busy ? "Joining…" : "Join";
+                                text: "Join";
+                                busy: Working.on("tonearm-pair-join");
                                 clicked => { root.tonearm-pair-claim(tonearm-pair.text); }
                             }
                         }
@@ -5624,6 +5606,7 @@ export component AppWindow inherits Window {
                             linked: true;
                             title: root.tonearm-email;
                             unlink-text: "Sign out";
+                            busy: Working.on("tonearm-sign-out");
                             unlink => { root.tonearm-sign-out(); }
                         }
                     }
@@ -5731,6 +5714,7 @@ export component AppWindow inherits Window {
                             PillButton {
                                 text: root.tonearm-pair-code == "" ? "Show a code" : "New code";
                                 primary: root.tonearm-pair-code == "";
+                                busy: Working.on("tonearm-pair-code");
                                 clicked => { root.tonearm-pair-start(); }
                             }
                         }
@@ -5761,6 +5745,7 @@ export component AppWindow inherits Window {
                                 y: (device-row.height - self.height) / 2;
                                 text: "Remove";
                                 danger: true;
+                                busy: Working.on("tonearm-device/" + device.id);
                                 clicked => { root.tonearm-remove-device(i); }
                             }
                         }
@@ -5818,6 +5803,7 @@ export component AppWindow inherits Window {
                             PillButton {
                                 text: root.signed-in ? "Switch account" : "Sign in";
                                 primary: true;
+                                busy: Working.on("sign-in");
                                 clicked => { root.open-sign-in(); }
                             }
                         }
@@ -6038,6 +6024,7 @@ export component AppWindow inherits Window {
                             linked: root.lastfm-user != "";
                             title: root.lastfm-user != "" ? "Linked as " + root.lastfm-user : "Not linked";
                             subtitle: root.lastfm-user != "" ? "" : "Connect opens Last.fm in your browser. Approve Tonearm there and it links by itself.";
+                            busy: Working.on("lastfm-link");
                             link => { root.lastfm-connect(); }
                             unlink => { root.lastfm-connect(); }
                         }
@@ -6173,6 +6160,7 @@ export component AppWindow inherits Window {
                             PillButton {
                                 text: "Disconnect";
                                 danger: true;
+                                busy: Working.on("assistant/" + assistant.id);
                                 clicked => { root.assistants-disconnect(i); }
                             }
                         }
@@ -6313,6 +6301,7 @@ export component AppWindow inherits Window {
                                 : "Link Discord to your Tonearm account. Your status then shows from your phone and computers alike, with no Discord app needed.";
                             link-text: root.discord-account-waiting ? "Open again" : "Link Discord";
                             unlink-text: "Unlink";
+                            busy: Working.on("discord-link");
                             link => { root.discord-account-link(); }
                             unlink => { root.discord-account-unlink(); }
                         }
@@ -7326,11 +7315,10 @@ export component AppWindow inherits Window {
         }
         Rectangle { height: 18px; }
         if !root.party-joining: PartyChoiceRow {
-            title: root.party-busy ? "Starting…" : "Start a Party";
+            title: "Start a Party";
             subtitle: "Friends join with a code or link";
-            picked => {
-                if !root.party-busy { root.party-start(); }
-            }
+            busy: Working.on("party-start");
+            picked => { root.party-start(); }
         }
         if !root.party-joining: Rectangle { height: 8px; }
         if !root.party-joining: PartyChoiceRow {
@@ -7344,7 +7332,7 @@ export component AppWindow inherits Window {
             chooser-field := Field {
                 placeholder: "Party code or link";
                 accepted(text) => {
-                    if !root.party-busy && text != "" { root.party-join(text); }
+                    if text != "" { root.party-join(text); }
                 }
             }
             if root.party-note != "": Rectangle { height: 10px; }
@@ -7356,24 +7344,12 @@ export component AppWindow inherits Window {
                 horizontal-alignment: center;
             }
             Rectangle { height: 18px; }
-            Rectangle {
-                height: 44px;
-                border-radius: self.height / 4;
-                background: chooser-join.has-hover ? #ff6b85 : Theme.accent;
-                animate background { duration: Fade.hover; }
-                Text {
-                    text: root.party-busy ? "Joining…" : "Join";
-                    color: #ffffff;
-                    font-size: 16px;
-                    font-weight: 700;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
-                chooser-join := TouchArea {
-                    mouse-cursor: Scroll.active ? default : pointer;
-                    clicked => {
-                        if !root.party-busy && chooser-field.text != "" { root.party-join(chooser-field.text); }
-                    }
+            WideButton {
+                text: "Join";
+                accent: true;
+                busy: Working.on("party-look");
+                clicked => {
+                    if chooser-field.text != "" { root.party-join(chooser-field.text); }
                 }
             }
             Rectangle { height: 4px; }
@@ -7633,9 +7609,9 @@ export component AppWindow inherits Window {
                                         y: (parent.height - self.height) / 2;
                                         text: friend.invited ? "Invited" : "Invite";
                                         primary: !friend.invited;
-                                        clicked => {
-                                            if !friend.invited { root.friends-invite(friend.id); }
-                                        }
+                                        enabled: !friend.invited;
+                                        busy: Working.on("friends-invite/" + friend.id);
+                                        clicked => { root.friends-invite(friend.id); }
                                     }
                                 }
                             }
@@ -7685,6 +7661,7 @@ export component AppWindow inherits Window {
                                         x: parent.width - self.width;
                                         y: (parent.height - self.height) / 2;
                                         text: "Remove";
+                                        busy: Working.on("party-remove/" + member.id);
                                         clicked => { root.party-remove(member.id); }
                                     }
                                 }
@@ -7871,13 +7848,10 @@ export component AppWindow inherits Window {
                         HorizontalLayout {
                             alignment: start;
                             PillButton {
-                                text: root.friends-busy ? "Saving…" : "Save";
+                                text: "Save";
                                 primary: true;
-                                clicked => {
-                                    if !root.friends-busy {
-                                        root.friends-create(setup-username.text, setup-name.text);
-                                    }
-                                }
+                                busy: Working.on("friends-create");
+                                clicked => { root.friends-create(setup-username.text, setup-name.text); }
                             }
                         }
                     }
@@ -8004,13 +7978,10 @@ export component AppWindow inherits Window {
                             PillButton {
                                 x: 16px;
                                 y: parent.height - self.height - 14px;
-                                text: root.party-busy ? "Starting…" : "Start a Party";
+                                text: "Start a Party";
                                 primary: true;
-                                clicked => {
-                                    if !root.party-busy {
-                                        root.party-start();
-                                    }
-                                }
+                                busy: Working.on("party-start");
+                                clicked => { root.party-start(); }
                             }
                         }
                         if !root.party-on && !root.friends-card-closed: Rectangle { height: 8px; }
@@ -8036,16 +8007,8 @@ export component AppWindow inherits Window {
                             friend: friend;
                             hosting: root.friends-hosting;
                             play => { root.friends-play(friend.id); }
-                            ask => {
-                                if !friend.asked {
-                                    root.friends-ask(friend.id);
-                                }
-                            }
-                            invite => {
-                                if !friend.invited {
-                                    root.friends-invite(friend.id);
-                                }
-                            }
+                            ask => { root.friends-ask(friend.id); }
+                            invite => { root.friends-invite(friend.id); }
                             remove => { root.friends-remove(friend.id); }
                             lastfm => { root.friends-lastfm(friend.id); }
                         }
@@ -10730,10 +10693,14 @@ export component AppWindow inherits Window {
                 PillButton {
                     text: popup.yes;
                     primary: true;
+                    busy: Working.on("friends-yes/" + popup.id);
+                    enabled: !Working.on("friends-no/" + popup.id);
                     clicked => { root.friends-popup-answer(popup.id, true); }
                 }
                 PillButton {
                     text: popup.no;
+                    busy: Working.on("friends-no/" + popup.id);
+                    enabled: !Working.on("friends-yes/" + popup.id);
                     clicked => { root.friends-popup-answer(popup.id, false); }
                 }
             }
@@ -11143,7 +11110,6 @@ export component AppWindow inherits Window {
         username <=> root.profile-edit-username;
         error: root.profile-edit-error;
         username-note: root.me-username-note;
-        busy: root.profile-edit-busy;
         closed => { root.profile-edit-open = false; }
     }
 
@@ -11179,7 +11145,6 @@ export component AppWindow inherits Window {
         reasons: root.report-reasons;
         toggle(i) => { root.report-toggle(i); }
         note <=> root.report-note;
-        busy: root.report-busy;
         send => { root.report-send(); }
         closed => { root.report-open = false; }
     }
@@ -11189,7 +11154,6 @@ export component AppWindow inherits Window {
         host: root.party-ask-host;
         here <=> root.party-ask-here;
         error: root.party-ask-error;
-        busy: root.party-busy;
         join(on) => { root.party-ask-join(on); }
         closed => { root.party-ask-open = false; }
     }
@@ -11668,17 +11632,12 @@ export component AppWindow inherits Window {
                         clicked => { root.artist-mix-adjusting = !root.artist-mix-adjusting; }
                     }
                 }
-                // Stays in place while the mix is made, faded.
                 WideButton {
                     width: min(560px, mix-page.width - 2 * Edge.page - 56px);
                     text: "Done";
                     primary: true;
-                    opacity: root.artist-mix-making ? 0.5 : 1;
-                    clicked => {
-                        if !root.artist-mix-making {
-                            root.artist-mix-play();
-                        }
-                    }
+                    busy: root.artist-mix-making;
+                    clicked => { root.artist-mix-play(); }
                 }
             }
         }
@@ -11774,7 +11733,6 @@ export component AppWindow inherits Window {
         has-avatar: root.invite-has-avatar;
         avatar: root.invite-avatar;
         decline-label: root.invite-decline-label;
-        busy: root.invite-busy;
         join-label: root.invite-join-label;
         join => { root.invite-join(); }
         closed => { root.invite-open = false; }
@@ -11938,7 +11896,8 @@ export component AppWindow inherits Window {
                                             if !root.tonearm-code-sent: HorizontalLayout {
                                                 alignment: start;
                                                 PillButton {
-                                                    text: root.tonearm-busy ? "Sending…" : "Email me a code";
+                                                    text: "Email me a code";
+                                                    busy: Working.on("tonearm-code");
                                                     primary: true;
                                                     clicked => { root.tonearm-request-code(setup-mail.text); }
                                                 }
@@ -11954,12 +11913,14 @@ export component AppWindow inherits Window {
                                                     spacing: 10px;
                                                     alignment: start;
                                                     PillButton {
-                                                        text: root.tonearm-busy ? "Signing in…" : "Sign in";
+                                                        text: "Sign in";
+                                                        busy: Working.on("tonearm-sign-in");
                                                         primary: true;
                                                         clicked => { root.tonearm-sign-in(setup-mail.text, setup-code.text); }
                                                     }
                                                     PillButton {
                                                         text: "Send again";
+                                                        busy: Working.on("tonearm-code-again");
                                                         clicked => { root.tonearm-request-code(setup-mail.text); }
                                                     }
                                                 }
@@ -11986,12 +11947,13 @@ export component AppWindow inherits Window {
                                                     accepted(text) => { root.tonearm-pair-claim(text); }
                                                 }
                                                 PillButton {
-                                                    text: root.tonearm-busy ? "Joining…" : "Join";
+                                                    text: "Join";
+                                                    busy: Working.on("tonearm-pair-join");
                                                     clicked => { root.tonearm-pair-claim(setup-pair.text); }
                                                 }
                                             }
                                         }
-                                        if root.onboarding-step == 2 && root.settings-note != "" && root.settings-note != "Checking": Text {
+                                        if root.onboarding-step == 2 && root.settings-note != "": Text {
                                             text: root.settings-note;
                                             color: Theme.accent;
                                             font-size: 14px;
@@ -12006,8 +11968,9 @@ export component AppWindow inherits Window {
                                         if root.onboarding-step == 2: HorizontalLayout {
                                             alignment: start;
                                             PillButton {
-                                                text: root.settings-note == "Checking" ? "Checking…" : "Sign in with Google";
+                                                text: "Sign in with Google";
                                                 primary: true;
+                                                busy: Working.on("sign-in");
                                                 clicked => { root.open-sign-in(); }
                                             }
                                         }

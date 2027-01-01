@@ -1372,15 +1372,23 @@ impl App {
     /// The assistants connected to the account through the cloud, for the
     /// page's list. None signed out.
     pub(crate) fn assistants_list(self: &Rc<Self>) {
+        self.assistants_list_for(None);
+    }
+
+    /// Fetches the list, and the button that changed it stays busy until then.
+    fn assistants_list_for(self: &Rc<Self>, doing: Option<crate::working::Doing>) {
         if tonearm_core::account::current().is_none() {
             self.show_assistants(Vec::new());
             return;
         }
-        self.api.run(|| {
+        self.api.run(move || {
             let list = tonearm_core::account::assistants();
-            on_ui(move |app| match list {
-                Ok(list) => app.show_assistants(list),
-                Err(message) => app.toast_problem(message),
+            on_ui(move |app| {
+                drop(doing);
+                match list {
+                    Ok(list) => app.show_assistants(list),
+                    Err(message) => app.toast_problem(message),
+                }
             });
         });
     }
@@ -1392,6 +1400,7 @@ impl App {
         let rows: Vec<crate::ConnectedAssistant> = list
             .into_iter()
             .map(|a| crate::ConnectedAssistant {
+                id: a.id.into(),
                 name: a.name.into(),
                 about: format!("Connected {} • last used {}", ago(a.created), ago(a.last_used)).into(),
             })
@@ -1402,6 +1411,7 @@ impl App {
     /// Disconnect: the assistant at `index` in the list has to sign in again.
     pub(crate) fn assistants_disconnect(self: &Rc<Self>, index: usize) {
         let Some(id) = self.assistants_connected.borrow().get(index).cloned() else { return };
+        let Some(doing) = self.begin(format!("assistant/{id}")) else { return };
         self.api.run(move || {
             let result = tonearm_core::account::disconnect_assistant(&id);
             on_ui(move |app| {
@@ -1409,7 +1419,7 @@ impl App {
                     Ok(()) => app.toast("Disconnected"),
                     Err(message) => app.toast_problem(message),
                 }
-                app.assistants_list();
+                app.assistants_list_for(Some(doing));
             });
         });
     }

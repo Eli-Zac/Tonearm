@@ -33,6 +33,7 @@ pub struct CollabUi {
 }
 
 /// A playlist as Edit playlist found it.
+#[derive(Clone)]
 pub struct EditStart {
     pub playlist_id: String,
     pub title: String,
@@ -266,7 +267,8 @@ impl App {
             2 => Privacy::Private,
             _ => Privacy::Public,
         };
-        let with = self.collab.borrow_mut().new_with.take();
+        let with = self.collab.borrow().new_with.clone();
+        let Some(doing) = self.begin("playlist-create") else { return };
         let client = self.client.clone();
         self.api.run(move || {
             let songs: Vec<String> = with.iter().filter_map(|i| i.video_id.clone()).collect();
@@ -285,14 +287,17 @@ impl App {
                 };
                 client.create_seen_by(&title, "", status, &songs)
             };
+            drop(doing);
             on_ui(move |app| match result {
                 // A collaborative playlist opens, ready to invite people to,
                 // as YouTube Music does.
                 Ok(id) if collaborate => {
+                    app.ui.set_np_open(false);
                     app.toast_icon(crate::ToastIcon::Playlist, format!("Made {title}"));
                     app.open(Route::Browse { id: format!("VL{id}"), params: None }, true);
                 }
                 Ok(_) => {
+                    app.ui.set_np_open(false);
                     app.toast(match &with {
                         Some(song) => format!("Added {} to {title}", song.title),
                         None => format!("Made {title}"),
@@ -571,7 +576,7 @@ impl App {
     /// Edit playlist's Save: `privacy` 0 public, 1 unlisted, 2 private;
     /// `vote` 0 everyone, 1 collaborators only, 2 no one, -1 none.
     pub(crate) fn edit_playlist_save(self: &Rc<Self>, title: String, description: String, privacy: i32, vote: i32) {
-        let Some(start) = self.collab.borrow_mut().edit.take() else { return };
+        let Some(start) = self.collab.borrow().edit.clone() else { return };
         let title = title.trim().to_string();
         if title.is_empty() {
             return;
@@ -585,8 +590,9 @@ impl App {
         let vote = (vote >= 0).then(|| vote as u8 + 1);
         let new_vote = vote.filter(|v| Some(*v) != start.vote);
         if new_title.is_none() && new_description.is_none() && new_privacy.is_none() && new_vote.is_none() {
-            return;
+            return self.ui.set_ep_open(false);
         }
+        let Some(doing) = self.begin("playlist-save") else { return };
         let client = self.client.clone();
         self.api.run(move || {
             let result = client
@@ -595,8 +601,10 @@ impl App {
                     Some(v) => client.set_vote_permission(&start.playlist_id, v),
                     None => Ok(()),
                 });
+            drop(doing);
             on_ui(move |app| match result {
                 Ok(()) => {
+                    app.ui.set_ep_open(false);
                     app.toast_icon(crate::ToastIcon::Done, format!("Saved {title}"));
                     app.reload_page();
                 }
@@ -633,7 +641,6 @@ impl App {
         ui.set_invite_message(invite.message.as_str().into());
         ui.set_invite_join_label(invite.join_label.as_str().into());
         ui.set_invite_decline_label(invite.decline_label.as_str().into());
-        ui.set_invite_busy(false);
         ui.set_invite_has_avatar(false);
         if let Some(url) = invite.avatars.first() {
             if let Some(image) = self.thumb(url, 56, Target::Invite) {
@@ -649,12 +656,12 @@ impl App {
         let invite = self.collab.borrow().invite.clone();
         let Some(invite) = invite else { return };
         let Some(command) = invite.join.clone() else { return };
-        self.ui.set_invite_busy(true);
+        let Some(doing) = self.begin("collab-join") else { return };
         let client = self.client.clone();
         self.api.run(move || {
             let result = client.run(&command);
             on_ui(move |app| {
-                app.ui.set_invite_busy(false);
+                drop(doing);
                 match result {
                     Ok(ran) if ran.needs_channel => app.toast(
                         "Joining needs a YouTube channel. Make one on youtube.com, then open the link again.".to_string(),
