@@ -17,6 +17,12 @@ pub(super) fn left() -> u64 {
     super::downloads_dir().and_then(|dir| dir.ancestors().find_map(free)).map_or(u64::MAX, |free| free.saturating_sub(super::waiting::ROOM))
 }
 
+/// How big the cache, now `used` bytes, may be with `left` more to take on its
+/// drive: its `limit`, but over 5 GB only as far as the drive has room.
+pub(super) fn cache_room(limit: u64, used: u64, left: u64) -> u64 {
+    limit.min(used.saturating_add(left).max(5 << 30))
+}
+
 /// What to ask before downloading `songs` when they, with those already on
 /// their way, are about more than there is room for. None when they fit.
 pub(super) fn too_big(songs: &[Item]) -> Option<String> {
@@ -75,6 +81,16 @@ pub(super) fn free(dir: &Path) -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_big_cache_stops_where_the_drive_is_full() {
+        const GB: u64 = 1 << 30;
+        assert_eq!(super::cache_room(50 * GB, 8 * GB, 100 * GB), 50 * GB);
+        assert_eq!(super::cache_room(50 * GB, 8 * GB, 2 * GB), 10 * GB);
+        assert_eq!(super::cache_room(50 * GB, 8 * GB, 0), 8 * GB);
+        assert_eq!(super::cache_room(5 * GB, 4 * GB, 0), 5 * GB);
+        assert_eq!(super::cache_room(GB, GB, u64::MAX), GB);
+    }
+
     #[test]
     fn it_asks_only_when_they_wont_fit() {
         const GB: u64 = 1 << 30;

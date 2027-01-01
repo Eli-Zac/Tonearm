@@ -92,9 +92,6 @@ pub struct Connections {
     pub tonearm_signed_in: bool,
 }
 
-/// The song cache sizes Settings offers, as the desktop's dropdown.
-const CACHE_NAMES: [&str; 5] = ["Off", "512 MB", "1 GB", "2 GB", "5 GB"];
-
 #[uniffi::export]
 impl Tonearm {
     // ------------------------------------------------------------- account
@@ -384,7 +381,7 @@ impl Tonearm {
     // ------------------------------------------------- storage and history
 
     pub fn cache_choices(&self) -> Choices {
-        choices(&CACHE_NAMES, offline::cache_choice())
+        choices(&offline::CACHE_NAMES, offline::cache_choice())
     }
 
     /// The choice turning the cache on brings back.

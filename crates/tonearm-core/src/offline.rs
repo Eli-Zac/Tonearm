@@ -59,7 +59,8 @@ pub fn listen(listener: impl Fn(Event) + Send + Sync + 'static) {
 /// Cache size when the user has not picked one.
 pub const DEFAULT_CACHE_MB: u64 = 1024;
 /// The sizes Settings offers, in MB. Zero turns the cache off.
-pub const CACHE_CHOICES: [u64; 5] = [0, 512, 1024, 2048, 5120];
+pub const CACHE_CHOICES: [u64; 8] = [0, 512, 1024, 2048, 5120, 10240, 25600, 51200];
+pub const CACHE_NAMES: [&str; 8] = ["Off", "512 MB", "1 GB", "2 GB", "5 GB", "10 GB", "25 GB", "50 GB"];
 
 const AUDIO: &str = "m4a";
 const COVER: &str = "jpg";
@@ -526,9 +527,9 @@ fn cached() -> Vec<(PathBuf, u64, SystemTime)> {
 
 /// Drops the least recently played tracks until the cache fits its limit.
 fn trim_cache() {
-    let limit = cache_limit_mb() * 1024 * 1024;
     let files = cached();
     let mut total: u64 = files.iter().map(|f| f.1).sum();
+    let limit = space::cache_room(cache_limit_mb() * 1024 * 1024, total, space::left());
     for (path, size, _) in files {
         if total <= limit {
             break;
@@ -1096,6 +1097,11 @@ pub fn choice_mb(choice: i32) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_cache_size_has_its_name() {
+        assert!(CACHE_CHOICES.iter().zip(CACHE_NAMES).skip(1).all(|(mb, name)| size_text(mb * 1024 * 1024) == name));
+    }
 
     #[test]
     fn a_song_fetched_ahead_is_no_download() {

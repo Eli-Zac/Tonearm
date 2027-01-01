@@ -12,8 +12,9 @@ use std::sync::{Mutex, PoisonError};
 /// The page they open as.
 pub const ID: &str = "tonearm:smart-downloads";
 /// How many songs Settings offers, after Off.
-const SIZES: [usize; 6] = [25, 50, 100, 200, 500, 1000];
-pub const NAMES: [&str; 7] = ["Off", "25 songs", "50 songs", "100 songs", "200 songs", "500 songs", "1000 songs"];
+const SIZES: [usize; 8] = [25, 50, 100, 200, 500, 1000, 2000, 5000];
+pub const NAMES: [&str; 9] =
+    ["Off", "25 songs", "50 songs", "100 songs", "200 songs", "500 songs", "1000 songs", "2000 songs", "5000 songs"];
 /// The choice of `NAMES` that turning them on for the first time makes.
 const USUAL: usize = 3;
 /// A song played in this many days counts for how lately it was.

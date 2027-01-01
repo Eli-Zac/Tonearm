@@ -1477,7 +1477,7 @@ export component AppWindow inherits Window {
 
     // storage: the offline cache and downloads
     in property <string> storage-note;
-    // Index into the cache sizes: off, 512 MB, 1 GB, 2 GB, 5 GB.
+    // The cache's size, off or one of the core's `CACHE_NAMES`.
     in-out property <int> cache-choice: 2;
     // The size turning the cache on brings back.
     in-out property <int> cache-last: 2;
@@ -5158,7 +5158,7 @@ export component AppWindow inherits Window {
                             SwitchedSlider {
                                 title: "Smart downloads";
                                 subtitle: "Keeps the songs you play most and like on this computer, picked again each day. They never take the place of songs you downloaded yourself.";
-                                amounts: ["25 songs", "50 songs", "100 songs", "200 songs", "500 songs", "1000 songs"];
+                                amounts: ["25 songs", "50 songs", "100 songs", "200 songs", "500 songs", "1000 songs", "2000 songs", "5000 songs"];
                                 last <=> root.smart-last;
                                 selected <=> root.smart-choice;
                                 changed(i) => { root.smart-choice-changed(i); }
@@ -5200,7 +5200,7 @@ export component AppWindow inherits Window {
                             spacing: 12px;
                             SwitchedSlider {
                                 title: "Song cache";
-                                amounts: ["512 MB", "1 GB", "2 GB", "5 GB"];
+                                amounts: ["512 MB", "1 GB", "2 GB", "5 GB", "10 GB", "25 GB", "50 GB"];
                                 last <=> root.cache-last;
                                 selected <=> root.cache-choice;
                                 changed(i) => { root.cache-choice-changed(i); }
