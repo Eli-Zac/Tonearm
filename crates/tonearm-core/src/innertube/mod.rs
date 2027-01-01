@@ -672,6 +672,21 @@ pub fn normalize_cookie(raw: &str) -> Option<String> {
     Some(cookie)
 }
 
+/// Gives a page whose header names no kind we know the one its id says: a
+/// podcast's has only its author, and a playlist of YouTube's own can be
+/// called anything, as "Chart".
+fn kind_by_id(header: &mut Header, id: &str) {
+    if header.kind != PageKind::Other {
+        return;
+    }
+    if id.starts_with("MPSP") {
+        header.kind = PageKind::Podcast;
+        header.label = "Podcast".into();
+    } else if id.starts_with("VL") {
+        header.kind = PageKind::Playlist;
+    }
+}
+
 impl Client {
     pub fn new() -> Self {
         Client {
@@ -1019,12 +1034,8 @@ impl Client {
             body["params"] = json!(p);
         }
         let mut page = parse::page(&self.post_browse(body)?);
-        // A podcast's header names no type, only its author. Its id does.
-        if let Some(h) = page.header.as_mut().filter(|h| h.kind == PageKind::Other) {
-            if id.starts_with("MPSP") {
-                h.kind = PageKind::Podcast;
-                h.label = "Podcast".into();
-            }
+        if let Some(h) = page.header.as_mut() {
+            kind_by_id(h, id);
         }
         // The user's own playlists have no save button to name their
         // playlist. The browse id is the playlist id with "VL" in front.
@@ -2053,6 +2064,19 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_page_of_no_known_kind_goes_by_its_id() {
+        let kind = |label: &str, kind: PageKind, id: &str| {
+            let mut header = Header { label: label.into(), kind, ..Header::default() };
+            kind_by_id(&mut header, id);
+            (header.kind, header.label)
+        };
+        assert_eq!(kind("Chart", PageKind::Other, "VLPL4f"), (PageKind::Playlist, "Chart".to_string()));
+        assert_eq!(kind("Ann", PageKind::Other, "MPSP1"), (PageKind::Podcast, "Podcast".to_string()));
+        assert_eq!(kind("Album", PageKind::Album, "VLOLAK1"), (PageKind::Album, "Album".to_string()));
+        assert_eq!(kind("Talk", PageKind::Other, "MPED1").0, PageKind::Other);
+    }
 
     #[test]
     #[ignore = "asks YouTube Music"]

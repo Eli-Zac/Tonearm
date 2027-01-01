@@ -79,8 +79,9 @@ export global Hero {
     // stands under the words (on a wide one, at the header's right).
     public pure function top(data: PageHeader, compact: bool) -> length {
         return data.banner ? max(compact ? 280px : 340px, root.window * 0.4)
-            // No art: the label, the title at its largest and the meta line.
-            : data.kind == 7 ? (compact ? 152px : 224px)
+            // No art: the label, the title at its largest, the description if any
+            // and the meta line, with Edge.page over and under them.
+            : data.kind == 7 ? (compact ? 165px : 219px) + (data.description != "" ? 25px : 0px)
             : art(compact) + Edge.page * 2 + (data.countdown-day != "" && compact ? 106px : 0px);
     }
     out property <length> band: disc + Edge.page * 2;
