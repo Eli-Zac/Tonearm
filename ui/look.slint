@@ -112,6 +112,12 @@ export global Edge {
     public pure function row-width(page: length) -> length {
         return page - self.row-x - self.page;
     }
+    // How wide a page of cards is laid out, edges and all. The cards' own
+    // cap comes too late: their words are measured at the page's full
+    // width, and a line that wraps in the card then has no room.
+    public pure function cards(page: length) -> length {
+        return min(page, 880px + 2 * self.page);
+    }
     // The room inside a filled box (a field, a row's hover) before its
     // words and pictures.
     out property <length> box: 12px;

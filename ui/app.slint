@@ -3976,6 +3976,8 @@ export component AppWindow inherits Window {
                 horizontal-stretch: 1;
                 content-height: appearance-page.preferred-height;
                 appearance-page := VerticalLayout {
+                    x: 0;
+                    width: Edge.cards(appearance-flick.width);
                     padding: Edge.page;
                     padding-top: Edge.page-top;
                     spacing: 14px;
@@ -4105,6 +4107,8 @@ export component AppWindow inherits Window {
                 horizontal-stretch: 1;
                 content-height: playback-page.preferred-height;
                 playback-page := VerticalLayout {
+                    x: 0;
+                    width: Edge.cards(playback-flick.width);
                     padding: Edge.page;
                     padding-top: Edge.page-top;
                     spacing: 14px;
@@ -4232,6 +4236,8 @@ export component AppWindow inherits Window {
                 horizontal-stretch: 1;
                 content-height: tv-page.preferred-height;
                 tv-page := VerticalLayout {
+                    x: 0;
+                    width: Edge.cards(tv-flick.width);
                     padding: Edge.page;
                     padding-top: Edge.page-top;
                     spacing: 14px;
@@ -4307,6 +4313,8 @@ export component AppWindow inherits Window {
                 horizontal-stretch: 1;
                 content-height: lyrics-page.preferred-height;
                 lyrics-page := VerticalLayout {
+                    x: 0;
+                    width: Edge.cards(lyrics-flick.width);
                     padding: Edge.page;
                     padding-top: Edge.page-top;
                     spacing: 14px;
@@ -4371,6 +4379,8 @@ export component AppWindow inherits Window {
                 content-height: equaliser-page.preferred-height;
                 // A drag moves a band.
                 equaliser-page := VerticalLayout {
+                    x: 0;
+                    width: Edge.cards(equaliser-flick.width);
                     padding: Edge.page;
                     padding-top: Edge.page-top;
                     spacing: 14px;
@@ -4440,7 +4450,7 @@ export component AppWindow inherits Window {
                 property <bool> narrow: self.width < 700px;
                 listening-page := VerticalLayout {
                     x: 0;
-                    width: listening-flick.width;
+                    width: Edge.cards(listening-flick.width);
                     padding: Edge.page;
                     padding-top: Edge.page-top;
                     spacing: 28px;
@@ -4526,7 +4536,7 @@ export component AppWindow inherits Window {
                 content-height: lab-page.preferred-height;
                 lab-page := VerticalLayout {
                     x: 0;
-                    width: lab-flick.width;
+                    width: Edge.cards(lab-flick.width);
                     padding: Edge.page;
                     padding-top: Edge.page-top;
                     spacing: 28px;
@@ -4737,6 +4747,8 @@ export component AppWindow inherits Window {
                 horizontal-stretch: 1;
                 content-height: fix-page.preferred-height;
                 fix-page := VerticalLayout {
+                    x: 0;
+                    width: Edge.cards(fix-flick.width);
                     padding: Edge.page;
                     padding-top: Edge.page-top;
                     spacing: 28px;
@@ -4855,6 +4867,8 @@ export component AppWindow inherits Window {
                 horizontal-stretch: 1;
                 content-height: stealth.preferred-height;
                 stealth := VerticalLayout {
+                    x: 0;
+                    width: Edge.cards(stealth-flick.width);
                     padding: Edge.page;
                     padding-top: Edge.page-top;
                     spacing: 14px;
@@ -4947,6 +4961,8 @@ export component AppWindow inherits Window {
                 horizontal-stretch: 1;
                 content-height: help-page.preferred-height;
                 help-page := VerticalLayout {
+                    x: 0;
+                    width: Edge.cards(help-flick.width);
                     padding: Edge.page;
                     padding-top: Edge.page-top;
                     spacing: 14px;
@@ -5077,6 +5093,8 @@ export component AppWindow inherits Window {
                 horizontal-stretch: 1;
                 content-height: status-line-page.preferred-height;
                 status-line-page := VerticalLayout {
+                    x: 0;
+                    width: Edge.cards(status-line-flick.width);
                     padding: Edge.page;
                     padding-top: Edge.page-top;
                     spacing: 14px;
@@ -5122,6 +5140,8 @@ export component AppWindow inherits Window {
                 horizontal-stretch: 1;
                 content-height: downloads-page.preferred-height;
                 downloads-page := VerticalLayout {
+                    x: 0;
+                    width: Edge.cards(downloads-flick.width);
                     padding: Edge.page;
                     padding-top: Edge.page-top;
                     spacing: 14px;
@@ -5282,6 +5302,8 @@ export component AppWindow inherits Window {
                 horizontal-stretch: 1;
                 content-height: privacy-page.preferred-height;
                 privacy-page := VerticalLayout {
+                    x: 0;
+                    width: Edge.cards(privacy-flick.width);
                     padding: Edge.page;
                     padding-top: Edge.page-top;
                     spacing: 14px;
@@ -5340,6 +5362,8 @@ export component AppWindow inherits Window {
                 content-height: sound-page.preferred-height;
                 // A drag moves a slider.
                 sound-page := VerticalLayout {
+                    x: 0;
+                    width: Edge.cards(sound-flick.width);
                     padding: Edge.page;
                     padding-top: Edge.page-top;
                     spacing: 14px;
@@ -5389,6 +5413,8 @@ export component AppWindow inherits Window {
                 horizontal-stretch: 1;
                 content-height: waiting-page.preferred-height;
                 waiting-page := VerticalLayout {
+                    x: 0;
+                    width: Edge.cards(waiting-flick.width);
                     padding: Edge.page;
                     padding-top: Edge.page-top;
                     spacing: 14px;
@@ -5443,6 +5469,8 @@ export component AppWindow inherits Window {
                 horizontal-stretch: 1;
                 content-height: accounts-page.preferred-height;
                 accounts-page := VerticalLayout {
+                    x: 0;
+                    width: Edge.cards(accounts-flick.width);
                     padding: Edge.page;
                     padding-top: Edge.page-top;
                     spacing: 14px;
@@ -5519,6 +5547,8 @@ export component AppWindow inherits Window {
                 horizontal-stretch: 1;
                 content-height: tonearm-account.preferred-height;
                 tonearm-account := VerticalLayout {
+                    x: 0;
+                    width: Edge.cards(tonearm-flick.width);
                     padding: Edge.page;
                     padding-top: Edge.page-top;
                     spacing: 14px;
@@ -5769,6 +5799,8 @@ export component AppWindow inherits Window {
                 horizontal-stretch: 1;
                 content-height: account.preferred-height;
                 account := VerticalLayout {
+                    x: 0;
+                    width: Edge.cards(account-flick.width);
                     padding: Edge.page;
                     padding-top: Edge.page-top;
                     spacing: 14px;
@@ -5874,6 +5906,8 @@ export component AppWindow inherits Window {
                 horizontal-stretch: 1;
                 content-height: spotify-page.preferred-height;
                 spotify-page := VerticalLayout {
+                    x: 0;
+                    width: Edge.cards(spotify-flick.width);
                     padding: Edge.page;
                     padding-top: Edge.page-top;
                     spacing: 14px;
@@ -5987,6 +6021,8 @@ export component AppWindow inherits Window {
                 horizontal-stretch: 1;
                 content-height: lastfm-page.preferred-height;
                 lastfm-page := VerticalLayout {
+                    x: 0;
+                    width: Edge.cards(lastfm-flick.width);
                     padding: Edge.page;
                     padding-top: Edge.page-top;
                     spacing: 14px;
@@ -6060,6 +6096,8 @@ export component AppWindow inherits Window {
                 horizontal-stretch: 1;
                 content-height: deck-page.preferred-height;
                 deck-page := VerticalLayout {
+                    x: 0;
+                    width: Edge.cards(deck-flick.width);
                     padding: Edge.page;
                     padding-top: Edge.page-top;
                     spacing: 14px;
@@ -6115,6 +6153,8 @@ export component AppWindow inherits Window {
                 horizontal-stretch: 1;
                 content-height: assistants-page.preferred-height;
                 assistants-page := VerticalLayout {
+                    x: 0;
+                    width: Edge.cards(assistants-flick.width);
                     padding: Edge.page;
                     padding-top: Edge.page-top;
                     spacing: 14px;
@@ -6217,6 +6257,8 @@ export component AppWindow inherits Window {
                 horizontal-stretch: 1;
                 content-height: discord-page.preferred-height;
                 discord-page := VerticalLayout {
+                    x: 0;
+                    width: Edge.cards(discord-flick.width);
                     padding: Edge.page;
                     padding-top: Edge.page-top;
                     spacing: 14px;
