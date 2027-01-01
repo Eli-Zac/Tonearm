@@ -5,8 +5,7 @@ import { PageHeader } from "data.slint";
 import { Edge, Fade, Theme } from "look.slint";
 
 // Counting down to a release not out yet, as Apple Music's pre-release
-// pages do: the day in small capitals over four tiles, whose digits each
-// keep a fixed width so nothing shifts as they tick.
+// pages do: the day in small capitals over four tiles.
 export component Countdown inherits Rectangle {
     in property <string> day;
     in property <[string]> values;
@@ -40,6 +39,7 @@ export component Countdown inherits Rectangle {
                     width: 58px;
                     Text {
                         text: value;
+                        font-family: Theme.figures;
                         color: #ffffff;
                         font-size: 30px;
                         font-weight: 800;

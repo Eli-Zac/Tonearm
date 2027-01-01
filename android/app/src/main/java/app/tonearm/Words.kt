@@ -21,6 +21,7 @@ import androidx.compose.material3.Text as PlainText
  * (`onEdge`), so lines of any size under each other line up. The build
  * refuses Material's own, but for icons and lyrics (checkWords in
  * build.gradle.kts). [bone]: a bone runs along its lines while it loads.
+ * [figures]: every digit as wide (`Tonearm.figures`).
  */
 @Composable
 fun Text(
@@ -41,13 +42,15 @@ fun Text(
     onTextLayout: (TextLayoutResult) -> Unit = {},
     style: TextStyle = LocalTextStyle.current,
     bone: Boolean = false,
+    figures: Boolean = false,
 ) {
     val laid = remember { Laid() }
     PlainText(
         text, modifier.onEdge(laid).then(if (bone) Modifier.coming(laid) else Modifier), color,
         fontSize = fontSize, fontStyle = fontStyle, fontWeight = fontWeight, fontFamily = fontFamily, letterSpacing = letterSpacing,
         textAlign = textAlign, lineHeight = lineHeight, overflow = overflow, softWrap = softWrap, maxLines = maxLines, minLines = minLines,
-        onTextLayout = { laid.text = it; onTextLayout(it) }, style = style,
+        onTextLayout = { laid.text = it; onTextLayout(it) },
+        style = if (figures) style.copy(fontFeatureSettings = Tonearm.figures) else style,
     )
 }
 
@@ -70,7 +73,8 @@ fun Text(
     onTextLayout: (TextLayoutResult) -> Unit = {},
     style: TextStyle = LocalTextStyle.current,
     bone: Boolean = false,
+    figures: Boolean = false,
 ) = Text(
     remember(text) { AnnotatedString(text) }, modifier, color, fontSize, fontStyle, fontWeight, fontFamily, letterSpacing, textAlign,
-    lineHeight, overflow, softWrap, maxLines, minLines, onTextLayout, style, bone,
+    lineHeight, overflow, softWrap, maxLines, minLines, onTextLayout, style, bone, figures,
 )

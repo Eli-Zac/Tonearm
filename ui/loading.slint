@@ -451,6 +451,7 @@ export component AnalysisPill inherits Rectangle {
         width: parent.width;
         height: parent.height;
         text: root.fetching ? "Analysing" : "Analysing " + round(clamp(root.progress, 0, 1) * 100) + "%";
+        font-family: Theme.figures;
         color: Theme.text;
         font-size: 12px;
         font-weight: 600;

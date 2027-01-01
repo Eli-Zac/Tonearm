@@ -317,6 +317,7 @@ export component Tag inherits Rectangle {
         width: self.preferred-width;
         height: parent.height;
         text: root.text;
+        font-family: Theme.figures;
         color: root.ink;
         opacity: root.said;
         font-size: 12px;
@@ -372,12 +373,14 @@ export component LiveTag inherits Tag {
     next := Text {
         visible: false;
         text: root.says;
+        font-family: Theme.figures;
         font-size: 12px;
         font-weight: 700;
     }
     kept := Text {
         visible: false;
         text: root.text;
+        font-family: Theme.figures;
         font-size: 12px;
         font-weight: 700;
     }
@@ -1226,6 +1229,7 @@ export component StepSlider inherits HorizontalLayout {
     Text {
         width: 80px;
         text: root.labels[root.shown];
+        font-family: Theme.figures;
         color: Theme.text;
         font-size: 14px;
         font-weight: 600;

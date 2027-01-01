@@ -146,12 +146,12 @@ fun UpdateDialog() {
                 Spacer(Modifier.height(20.dp))
                 if (state.busy || state is Updater.State.Failed) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Dim(updateStatus(), 14.sp, lines = 3, modifier = Modifier.weight(1f))
+                        Dim(updateStatus(), 14.sp, lines = 3, modifier = Modifier.weight(1f), figures = true)
                         // How much of it is here, as it comes.
                         val at = Updater.progress
                         if (state is Updater.State.Downloading && at >= 0f && Updater.size > 0) {
                             Dim("${megabytes((Updater.size * at).toLong())} of ${megabytes(Updater.size)}", 13.sp,
-                                modifier = Modifier.padding(start = 8.dp))
+                                modifier = Modifier.padding(start = 8.dp), figures = true)
                         }
                     }
                     Spacer(Modifier.height(10.dp))

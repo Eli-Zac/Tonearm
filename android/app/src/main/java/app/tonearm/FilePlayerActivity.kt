@@ -228,8 +228,8 @@ private fun FilePopup(player: ExoPlayer, fileName: String, onClose: () -> Unit) 
             )
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 val shown = dragging?.let { (it * duration).toLong() } ?: position
-                Text(fileClock(shown), color = Tonearm.dim, fontSize = 12.sp)
-                Text(if (duration > 0) fileClock(duration) else "", color = Tonearm.dim, fontSize = 12.sp)
+                Text(fileClock(shown), color = Tonearm.dim, fontSize = 12.sp, figures = true)
+                Text(if (duration > 0) fileClock(duration) else "", color = Tonearm.dim, fontSize = 12.sp, figures = true)
             }
         }
     }

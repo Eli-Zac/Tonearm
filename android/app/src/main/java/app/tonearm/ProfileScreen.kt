@@ -271,7 +271,7 @@ private fun LastfmTop(title: String, rows: List<LastfmRow>?, result: Result<Last
                                 Title(row.name, size = 15.sp)
                                 if (row.detail.isNotEmpty()) Dim(row.detail, 13.sp)
                             }
-                            Dim(row.plays, 13.sp, modifier = Modifier.padding(start = 10.dp))
+                            Dim(row.plays, 13.sp, modifier = Modifier.padding(start = 10.dp), figures = true)
                         }
                     }
                 } }
@@ -318,7 +318,7 @@ internal fun ListPlace(place: Int) {
     Text(
         place.toString(), modifier = Modifier.width(32.dp),
         color = if (place <= 3) Tonearm.accent else Tonearm.dim,
-        fontFamily = Tonearm.font, fontWeight = FontWeight.Bold, fontSize = 16.sp, maxLines = 1,
+        fontFamily = Tonearm.font, fontWeight = FontWeight.Bold, fontSize = 16.sp, maxLines = 1, figures = true,
     )
 }
 

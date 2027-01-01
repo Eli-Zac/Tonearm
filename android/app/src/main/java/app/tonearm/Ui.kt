@@ -270,14 +270,14 @@ fun Actions.tap(item: Item) {
 // ------------------------------------------------------------------ text
 
 @Composable
-fun Title(text: String, size: TextUnit = 16.sp, color: Color = Tonearm.text, weight: FontWeight = FontWeight.SemiBold, lines: Int = 1, align: TextAlign? = null, modifier: Modifier = Modifier) {
-    Text(text, modifier = modifier, bone = true, color = color, textAlign = align, fontFamily = Tonearm.font, fontWeight = weight,
+fun Title(text: String, size: TextUnit = 16.sp, color: Color = Tonearm.text, weight: FontWeight = FontWeight.SemiBold, lines: Int = 1, align: TextAlign? = null, modifier: Modifier = Modifier, figures: Boolean = false) {
+    Text(text, modifier = modifier, bone = true, figures = figures, color = color, textAlign = align, fontFamily = Tonearm.font, fontWeight = weight,
         fontSize = size, maxLines = linesFor(lines), overflow = TextOverflow.Ellipsis, lineHeight = size * 1.25f)
 }
 
 @Composable
-fun Dim(text: String, size: TextUnit = 14.sp, lines: Int = 1, modifier: Modifier = Modifier) {
-    Text(text, modifier = modifier, bone = true, color = Tonearm.dim, fontFamily = Tonearm.font, fontSize = size,
+fun Dim(text: String, size: TextUnit = 14.sp, lines: Int = 1, modifier: Modifier = Modifier, figures: Boolean = false) {
+    Text(text, modifier = modifier, bone = true, figures = figures, color = Tonearm.dim, fontFamily = Tonearm.font, fontSize = size,
         maxLines = linesFor(lines), overflow = TextOverflow.Ellipsis, lineHeight = size * 1.3f)
 }
 
@@ -399,7 +399,7 @@ fun Countdown(releaseAt: Long) {
                         if (i == 0) value.toString() else "%02d".format(value),
                         color = Tonearm.text, fontFamily = Tonearm.font, fontSize = 30.sp,
                         fontWeight = FontWeight.ExtraBold, maxLines = 1,
-                        style = TextStyle(fontFeatureSettings = "tnum"),
+                        style = TextStyle(fontFeatureSettings = Tonearm.figures),
                     )
                     Text(
                         unit, color = Tonearm.dim, fontFamily = Tonearm.font, fontSize = 10.sp,
@@ -711,7 +711,7 @@ fun Rank(rank: Int, trend: Trend, playing: Boolean) {
         val laid = remember { Laid(16.dp) }
         Text(
             rank.toString(), modifier = Modifier.weight(1f).coming(laid), onTextLayout = { laid.text = it }, color = if (playing) Tonearm.accent else Tonearm.dim,
-            fontFamily = Tonearm.font, fontSize = 16.sp, textAlign = TextAlign.Center, maxLines = 1,
+            fontFamily = Tonearm.font, fontSize = 16.sp, textAlign = TextAlign.Center, maxLines = 1, figures = true,
         )
     }
     Spacer(Modifier.width(12.dp))
@@ -2159,7 +2159,7 @@ private fun MixRowEnd(row: MixRow) {
                 }
             }
         } else {
-            if (row.bpm.isNotEmpty()) Dim("${row.bpm} BPM", 12.sp)
+            if (row.bpm.isNotEmpty()) Dim("${row.bpm} BPM", 12.sp, figures = true)
             Spacer(Modifier.width(10.dp))
             if (row.key.isNotEmpty()) {
                 KeyChip(row.key, row.keyColor)
@@ -2172,7 +2172,7 @@ private fun MixRowEnd(row: MixRow) {
 @Composable
 fun Tag(text: String, fill: Color, modifier: Modifier = Modifier) {
     Box(modifier.clip(Tonearm.tagShape).background(fill).padding(horizontal = 5.dp, vertical = 1.dp)) {
-        Title(text, size = 11.sp, color = Color(0xFF101014), weight = FontWeight.Bold)
+        Title(text, size = 11.sp, color = Color(0xFF101014), weight = FontWeight.Bold, figures = true)
     }
 }
 
@@ -4173,7 +4173,7 @@ fun RollingText(text: String, color: Color, size: androidx.compose.ui.unit.TextU
                     },
                     label = "roll",
                 ) { shown ->
-                    Text(shown.toString(), color = color, fontFamily = Tonearm.font, fontSize = size, fontWeight = weight, maxLines = 1)
+                    Text(shown.toString(), color = color, fontFamily = Tonearm.font, fontSize = size, fontWeight = weight, maxLines = 1, figures = true)
                 }
             }
         }
@@ -4182,8 +4182,7 @@ fun RollingText(text: String, color: Color, size: androidx.compose.ui.unit.TextU
 
 /** A number whose digits turn as an odometer's do. Each wheel eases to
  *  where the number puts it, and shows at most one turn of a long way:
- *  a jump of many steps rolls its last ten and settles, never a blur.
- *  Every digit is as wide as the widest, so what follows holds still. */
+ *  a jump of many steps rolls its last ten and settles, never a blur. */
 @Composable
 fun Odometer(value: Float, decimals: Int, color: Color, size: androidx.compose.ui.unit.TextUnit, weight: FontWeight) {
     val style = androidx.compose.ui.text.TextStyle(
@@ -4191,6 +4190,7 @@ fun Odometer(value: Float, decimals: Int, color: Color, size: androidx.compose.u
         fontFamily = Tonearm.font,
         fontSize = size,
         fontWeight = weight,
+        fontFeatureSettings = Tonearm.figures,
     )
     // In steps of the last digit: 120.4 is 1204 tenths.
     val steps = kotlin.math.round(value * 10f.pow(decimals)).toLong()
@@ -4216,9 +4216,7 @@ private fun OdometerWheel(turns: Long, style: androidx.compose.ui.text.TextStyle
     val digit = { (kotlin.math.floor(pos()).toLong() % 10 + 10) % 10 }
     val along = { pos() - kotlin.math.floor(pos()) }
     Box(Modifier.rollBand(style.fontSize).clipToBounds()) {
-        Text("0", style = style, modifier = Modifier.graphicsLayer { alpha = 0f })
-        val face = Modifier.matchParentSize()
-        Text("${digit()}", style = style, modifier = face.graphicsLayer { translationY = -along() * ROLL_BAND * style.fontSize.toPx() }.wrapContentWidth(unbounded = true))
-        Text("${(digit() + 1) % 10}", style = style, modifier = face.graphicsLayer { translationY = (1f - along()) * ROLL_BAND * style.fontSize.toPx() }.wrapContentWidth(unbounded = true))
+        Text("${digit()}", style = style, modifier = Modifier.graphicsLayer { translationY = -along() * ROLL_BAND * style.fontSize.toPx() })
+        Text("${(digit() + 1) % 10}", style = style, modifier = Modifier.graphicsLayer { translationY = (1f - along()) * ROLL_BAND * style.fontSize.toPx() })
     }
 }

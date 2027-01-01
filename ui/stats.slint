@@ -68,6 +68,7 @@ export component LastfmTop inherits VerticalLayout {
                     Text {
                         width: 18px;
                         text: i + 1;
+                        font-family: Theme.figures;
                         color: i < 3 ? Theme.accent : Theme.dim;
                         font-size: 14px;
                         font-weight: 700;
@@ -94,6 +95,7 @@ export component LastfmTop inherits VerticalLayout {
                     }
                     Text {
                         text: row.plays;
+                        font-family: Theme.figures;
                         color: Theme.dim;
                         font-size: 12px;
                         vertical-alignment: center;
@@ -147,6 +149,7 @@ export component StatsChart inherits Rectangle {
         y: 0;
         width: parent.width;
         text: root.at >= 0 && root.at < root.bars.length ? root.bars[root.at].time : root.average;
+        font-family: Theme.figures;
         color: Theme.text;
         font-size: 16px;
         font-weight: 600;
@@ -298,6 +301,7 @@ export component ArtistRank inherits Rectangle {
         Text {
             width: 22px;
             text: root.rank;
+            font-family: Theme.figures;
             color: root.rank <= 3 ? Theme.accent : Theme.dim;
             font-size: 16px;
             font-weight: 700;
@@ -365,6 +369,7 @@ export component StatRow inherits ArtRow {
         width: 22px;
         height: root.height;
         text: root.rank;
+        font-family: Theme.figures;
         color: root.rank <= 3 ? Theme.accent : Theme.dim;
         font-size: 14px;
         font-weight: 700;
@@ -375,6 +380,7 @@ export component StatRow inherits ArtRow {
         y: 0;
         height: root.height;
         text: root.item.plays;
+        font-family: Theme.figures;
         color: Theme.dim;
         font-size: 13px;
         vertical-alignment: center;

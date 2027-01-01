@@ -1107,6 +1107,7 @@ export component UpdateDialog inherits Overlay {
                     text: root.error != "" ? root.error
                         : root.progress >= 0 ? "Downloading Tonearm " + root.version + "… " + floor(root.progress * 100) + "%"
                         : "Downloading Tonearm " + root.version + "…";
+                    font-family: Theme.figures;
                     color: Theme.dim;
                     font-size: 14px;
                     wrap: word-wrap;
@@ -1114,6 +1115,7 @@ export component UpdateDialog inherits Overlay {
                 }
                 if root.downloading && root.progress >= 0: Text {
                     text: root.downloaded;
+                    font-family: Theme.figures;
                     color: Theme.dim;
                     font-size: 13px;
                 }

@@ -21,6 +21,9 @@ export global Arriving {
 
 export global Theme {
     in property <string> font: "Figtree Edge";
+    // The same with every digit as wide: for a number that changes where it
+    // stands or has others under it. Numbers among words keep their own widths.
+    out property <string> figures: "Figtree Figures";
     out property <color> bg: Palette.bg;
     out property <color> island: #131316;
     out property <color> raised: #1c1c21;

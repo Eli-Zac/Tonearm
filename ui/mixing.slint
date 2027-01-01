@@ -81,6 +81,7 @@ export component MixSongLine inherits HorizontalLayout {
             }
             Text {
                 text: root.song.bpm;
+                font-family: Theme.figures;
                 color: root.song.warning != "" ? #f5a524 : Theme.dim;
                 font-size: 13px;
                 font-weight: root.song.warning != "" ? 600 : 400;

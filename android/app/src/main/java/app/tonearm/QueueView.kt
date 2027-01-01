@@ -414,7 +414,7 @@ private fun VoteButton(votes: PartySongVotes, onClick: () -> Unit) {
         Text(
             "${votes.count}",
             color = if (votes.mine) Tonearm.accent else Tonearm.text,
-            fontFamily = Tonearm.font, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1,
+            fontFamily = Tonearm.font, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1, figures = true,
         )
     }
 }
@@ -489,7 +489,7 @@ internal fun QueueRow(
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 if (tempo.key.isNotEmpty()) KeyChip(tempo.key, tempo.keyColor)
-                if (tempo.bpm.isNotEmpty()) Dim("${tempo.bpm} BPM", 12.sp)
+                if (tempo.bpm.isNotEmpty()) Dim("${tempo.bpm} BPM", 12.sp, figures = true)
             }
         }
         // The room the tempo leaves after a long title.

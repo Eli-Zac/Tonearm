@@ -99,7 +99,7 @@ fun NumberWheel(label: String, count: Int, value: Int, onPick: (Int) -> Unit, mo
                     ) { scope.launch { list.animateScrollToItem(at) } },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Title("${at % count}".padStart(2, '0'), size = 44.sp, weight = FontWeight.SemiBold)
+                    Title("${at % count}".padStart(2, '0'), size = 44.sp, weight = FontWeight.SemiBold, figures = true)
                 }
             }
         }

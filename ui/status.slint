@@ -60,6 +60,7 @@ export component RollChar inherits Rectangle {
         y: (root.up ? -1 : 1) * root.along * root.step + root.rest;
         height: root.height;
         text: root.old;
+        font-family: Theme.figures;
         opacity: 1 - root.along;
         visible: root.along < 1;
         font-size: root.font-size;
@@ -73,6 +74,7 @@ export component RollChar inherits Rectangle {
         y: (root.up ? 1 : -1) * (1 - root.along) * root.step + root.rest;
         height: root.height;
         text: root.now;
+        font-family: Theme.figures;
         opacity: root.along;
         font-size: root.font-size;
         font-weight: root.font-weight;
@@ -115,25 +117,15 @@ export component OdoDigit inherits Rectangle {
     // Puts the resting baseline on a whole pixel, as the still text beside is.
     property <length> baseline: RollBand.baseline(root.font-size, root.height);
     property <length> rest: round(root.baseline / 1phx) * 1phx - root.baseline;
-    // Every digit as wide as the widest, so what follows holds still.
-    preferred-width: zero.preferred-width;
-    min-width: zero.preferred-width;
+    preferred-width: now.preferred-width;
+    min-width: now.preferred-width;
     clip: true;
-    zero := Text {
+    now := Text {
         x: 0;
-        y: 0;
-        height: root.height;
-        text: "0";
-        font-size: root.font-size;
-        font-weight: 500;
-        opacity: 0;
-        vertical-alignment: center;
-    }
-    Text {
-        x: (root.width - self.width) / 2;
         y: -root.along * root.step + root.rest;
         height: root.height;
         text: root.digit;
+        font-family: Theme.figures;
         font-size: root.font-size;
         font-weight: 500;
         color: RollBand.seen(root.tint, root.font-size, root.height, self.y - root.rest);
@@ -141,10 +133,11 @@ export component OdoDigit inherits Rectangle {
         transform-rotation: Glide.turn;
     }
     Text {
-        x: (root.width - self.width) / 2;
+        x: 0;
         y: (1 - root.along) * root.step + root.rest;
         height: root.height;
         text: mod(root.digit + 1, 10);
+        font-family: Theme.figures;
         font-size: root.font-size;
         font-weight: 500;
         color: RollBand.seen(root.tint, root.font-size, root.height, self.y - root.rest);
@@ -182,6 +175,7 @@ export component StatusText inherits Text {
     in property <length> light;
     in property <length> reach;
     in property <float> glow;
+    font-family: Theme.figures;
     font-size: 12px;
     font-weight: 500;
     overflow: elide;
@@ -290,6 +284,7 @@ export component StatusPlace inherits HorizontalLayout {
         so-far := Text {
             visible: false;
             text: root.part.so-far;
+            font-family: Theme.figures;
             font-size: 12px;
             font-weight: 500;
         }

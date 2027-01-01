@@ -126,7 +126,7 @@ private fun StatsChart(bars: List<StatBar>, average: String, modifier: Modifier)
     val style = TextStyle(color = Tonearm.dim, fontFamily = Tonearm.font, fontSize = 12.sp)
     Column(modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth().height(lineHeight(28)), verticalAlignment = Alignment.CenterVertically) {
-            Title(picked?.time ?: average)
+            Title(picked?.time ?: average, figures = true)
             Dim(picked?.name.orEmpty(), 14.sp, modifier = Modifier.weight(1f).wrapContentWidth(Alignment.End).padding(start = 12.dp))
         }
         Canvas(
@@ -204,7 +204,7 @@ private fun StatList(title: String, rows: List<StatRow>, actions: Actions, onPic
                     )
                     .padding(horizontal = 16.dp, vertical = 7.dp),
                 current = playing,
-                end = { Dim(plays, 13.sp, modifier = Modifier.padding(start = 8.dp)) },
+                end = { Dim(plays, 13.sp, modifier = Modifier.padding(start = 8.dp), figures = true) },
             )
         }
     }

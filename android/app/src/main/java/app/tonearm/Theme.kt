@@ -97,6 +97,11 @@ object Tonearm {
         },
     )
 
+    /** Font features that make every digit as wide: for a number that changes
+     *  where it stands or has others under it. `figures` on a `Text` sets it;
+     *  numbers among words keep their own widths. */
+    const val figures = "tnum"
+
     val font = FontFamily(
         Font(R.font.figtree_regular, FontWeight.Normal),
         Font(R.font.figtree_medium, FontWeight.Medium),

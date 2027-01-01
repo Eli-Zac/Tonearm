@@ -492,6 +492,7 @@ export component Rank inherits Rectangle {
         x: root.marked ? 14px : 0px;
         width: parent.width - self.x;
         text: root.blank ? "" : root.number;
+        font-family: Theme.figures;
         tone: root.tone;
         font-size: 16px;
         horizontal-alignment: center;
@@ -795,6 +796,7 @@ export component SongRow inherits SongSource {
                     bones: root.item.bones;
                     width: ListColumns.tempo;
                     text: root.bpm;
+                    font-family: Theme.figures;
                     tone: Theme.dim;
                     font-size: 14px;
                     vertical-alignment: center;
@@ -878,6 +880,7 @@ export component SongRow inherits SongSource {
                 width: 22px;
                 visible: item.can-vote;
                 text: item.votes;
+                font-family: Theme.figures;
                 color: item.vote-mine != 0 ? Theme.text : Theme.dim;
                 font-size: 13px;
                 horizontal-alignment: center;
@@ -903,6 +906,7 @@ export component SongRow inherits SongSource {
             bones: root.item.bones;
             width: ListColumns.plays-wide(root.width, root.columns, root.dense);
             text: item.plays;
+            font-family: Theme.figures;
             tone: Theme.dim;
             font-size: 14px;
             vertical-alignment: center;
@@ -987,6 +991,7 @@ export component SongRow inherits SongSource {
                 x: parent.width - self.width;
                 y: (parent.height - self.height) / 2;
                 text: item.duration;
+                font-family: Theme.figures;
                 tone: Theme.dim;
                 font-size: 14px;
             }
@@ -1606,6 +1611,7 @@ export component VoteButton inherits Rectangle {
         width: 16px;
         height: parent.height;
         text: root.votes;
+        font-family: Theme.figures;
         color: root.voted ? Theme.accent : Theme.text;
         animate color { duration: Fade.hover; }
         font-size: 13px;
@@ -1672,6 +1678,7 @@ export component QueueRow inherits ArtRow {
         }
         if root.item.bpm != "": Text {
             text: root.item.bpm + " BPM";
+            font-family: Theme.figures;
             color: Theme.dim;
             font-size: 12px;
             horizontal-alignment: right;

@@ -175,7 +175,7 @@ private fun EqualiserBands(
 private fun BandText(text: String, size: TextUnit, color: Color, weight: FontWeight? = null) {
     BasicText(
         text,
-        style = TextStyle(color = color, fontFamily = Tonearm.font, fontWeight = weight),
+        style = TextStyle(color = color, fontFamily = Tonearm.font, fontWeight = weight, fontFeatureSettings = Tonearm.figures),
         maxLines = 1,
         autoSize = TextAutoSize.StepBased(minFontSize = 6.sp, maxFontSize = size, stepSize = 0.5.sp),
     )

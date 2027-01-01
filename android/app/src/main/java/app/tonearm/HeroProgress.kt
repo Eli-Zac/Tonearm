@@ -57,7 +57,7 @@ fun HeroProgress(
     val density = LocalDensity.current
     // Sized by the pill, not the system's text size, which would outgrow it.
     val style = with(density) {
-        TextStyle(color = Tonearm.text, fontFamily = Tonearm.font, fontSize = 11.5.dp.toSp(), fontWeight = FontWeight.Medium)
+        TextStyle(color = Tonearm.text, fontFamily = Tonearm.font, fontSize = 11.5.dp.toSp(), fontWeight = FontWeight.Medium, fontFeatureSettings = Tonearm.figures)
     }
     val measurer = rememberTextMeasurer()
     val number = if (percent == null) "" else if (percent < 10) "0%" else "00%"

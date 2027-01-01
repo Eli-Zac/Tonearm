@@ -601,7 +601,7 @@ private fun TempoKey(tempo: uniffi.tonearm_android.SongTempo?) {
     ) {
         Row(Modifier.padding(start = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             shown?.let {
-                if (it.bpm.isNotEmpty()) Dim("${it.bpm} BPM", 13.sp)
+                if (it.bpm.isNotEmpty()) Dim("${it.bpm} BPM", 13.sp, figures = true)
                 if (it.key.isNotEmpty()) {
                     Spacer(Modifier.width(8.dp))
                     KeyChip(it.key, it.keyColor)
@@ -776,9 +776,9 @@ fun SeekBar(now: NowPlaying, controller: MediaController) {
         )
         Box(Modifier.fillMaxWidth()) {
             val at = dragging?.let { (it * duration).toLong() } ?: position
-            Dim(clock(at), 12.sp, modifier = Modifier.align(Alignment.CenterStart))
+            Dim(clock(at), 12.sp, modifier = Modifier.align(Alignment.CenterStart), figures = true)
             StatusWords(status.line, Modifier.align(Alignment.Center).padding(horizontal = lineHeight(40)).shone(shine, 0), status.heard)
-            Dim(if (duration > 0) clock(duration) else "", 12.sp, modifier = Modifier.align(Alignment.CenterEnd))
+            Dim(if (duration > 0) clock(duration) else "", 12.sp, modifier = Modifier.align(Alignment.CenterEnd), figures = true)
         }
         // What the Status line page adds about where the song comes from. Its
         // room is there for as long as any of them is on.
@@ -1066,6 +1066,7 @@ private fun StatusText(text: String) {
         fontWeight = FontWeight.Medium,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
+        figures = true,
     )
 }
 

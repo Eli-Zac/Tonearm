@@ -332,7 +332,7 @@ private fun FullscreenControls(
                     Icon(Icons.fastForward, role = IconRole.Control, tone = if (canNext) IconTone.Art else IconTone.Off, filled = true)
                 }
                 val at = dragging?.let { (it * duration).toLong() } ?: position
-                Text(clock(at), color = Color.White, fontSize = 13.sp)
+                Text(clock(at), color = Color.White, fontSize = 13.sp, figures = true)
                 SeekTrack(
                     dragging ?: if (duration > 0) position.toFloat() / duration else 0f,
                     Modifier.weight(1f),
@@ -342,7 +342,7 @@ private fun FullscreenControls(
                     onDrag = { shown.poke(); dragging = it },
                     onSeek = { shown.poke(); controller?.seekTo((it * duration).toLong()) },
                 )
-                Text(clock(duration), color = Color.White, fontSize = 13.sp)
+                Text(clock(duration), color = Color.White, fontSize = 13.sp, figures = true)
                 // The sung line over the video, on or off; greyed when no
                 // lyrics are timed to this video.
                 OverButton(onClick = { shown.poke(); if (lyricsTimed) onLyrics() }) {

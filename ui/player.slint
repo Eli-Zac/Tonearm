@@ -119,12 +119,14 @@ export component HeroProgress inherits HeroIcon {
     label-measure := Text {
         visible: false;
         text: root.label + (root.label != "" && root.percent >= 0 ? " " : "") + root.widest;
+        font-family: Theme.figures;
         font-size: root.font;
         font-weight: 500;
     }
     short-measure := Text {
         visible: false;
         text: root.short + (root.short != "" && root.percent >= 0 ? " " : "") + root.widest;
+        font-family: Theme.figures;
         font-size: root.font;
         font-weight: 500;
     }

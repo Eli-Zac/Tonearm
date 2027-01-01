@@ -102,7 +102,7 @@ fun AnalysisPill(fetching: Boolean, fraction: Float, modifier: Modifier = Modifi
                 Box(Modifier.fillMaxHeight().fillMaxWidth(done).background(Tonearm.accent))
             }
         }
-        Title(if (fetching) "Analysing" else "Analysing ${(done * 100).toInt()}%", size = 12.sp, weight = FontWeight.SemiBold)
+        Title(if (fetching) "Analysing" else "Analysing ${(done * 100).toInt()}%", size = 12.sp, weight = FontWeight.SemiBold, figures = true)
     }
 }
 

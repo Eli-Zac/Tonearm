@@ -509,7 +509,7 @@ private fun Updates(context: android.content.Context) {
     val state = Updater.state
     val found = Updater.available
     val busy = state.busy
-    Dim(updateStatus(), 14.sp, lines = 4)
+    Dim(updateStatus(), 14.sp, lines = 4, figures = true)
     // Room for the bar always, so the buttons never move.
     UpdateBar(Modifier.padding(vertical = 6.dp))
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1782,7 +1782,10 @@ internal fun StepSlider(labels: List<String>, value: Int, modifier: Modifier = M
     }
     val shown = near ?: value
     val accent = Tonearm.accent
-    val words = TextStyle(color = Tonearm.text, fontFamily = Tonearm.font, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, textAlign = TextAlign.End)
+    val words = TextStyle(
+        color = Tonearm.text, fontFamily = Tonearm.font, fontWeight = FontWeight.SemiBold, fontSize = 14.sp,
+        textAlign = TextAlign.End, fontFeatureSettings = Tonearm.figures,
+    )
     // As wide as the widest, so the track keeps its length from stop to stop.
     val measurer = rememberTextMeasurer()
     val widest = remember(labels, measurer) { labels.maxOfOrNull { measurer.measure(it, words).size.width } ?: 0 }
