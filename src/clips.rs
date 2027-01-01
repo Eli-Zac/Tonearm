@@ -146,6 +146,7 @@ impl App {
     }
 
     pub(crate) fn show_plan(self: &Rc<Self>, plan: Plan) {
+        self.ui.set_track_canvas(plan[0].as_ref().is_some_and(|shown| shown.canvas));
         for (slot, shown) in [&self.canvas, &self.wide].into_iter().zip(plan) {
             let Some(shown) = shown else { continue };
             let (floor, most) = if shown.canvas { (canvas::WIDTH, 720) } else { (animated_art::WIDTH, animated_art::MAX_SIDE) };

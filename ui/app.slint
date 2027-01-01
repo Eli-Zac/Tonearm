@@ -812,6 +812,9 @@ export component AppWindow inherits Window {
     // a frame or two behind can't be told from the wash beside it.
     in property <image> fade-backdrop;
     in property <bool> track-motion-on;
+    // It is a Canvas, which the mix animation leaves out: its covers show
+    // the expanded view's moving cover instead, or stay still.
+    in property <bool> track-canvas;
     // A music video plays in the cover's place. It keeps its own shape
     // (16:9): the cover gives up height from the bottom, its top and width
     // where they were, and what sits under it moves up.
@@ -946,6 +949,9 @@ export component AppWindow inherits Window {
     // Its Canvas or moving cover, which keeps playing as it fades out.
     in property <image> fade-motion;
     in property <bool> fade-motion-on;
+    // The last of its Canvas, which fades off its cover as a mix starts.
+    in property <image> fade-canvas;
+    in property <bool> fade-canvas-on;
     property <duration> xfade-start;
     // Zero when no crossfade is under way.
     property <duration> xfade-length;
@@ -1013,10 +1019,13 @@ export component AppWindow inherits Window {
     in property <float> fade-from: 1;
     // Where that mix ends, as a share of the song.
     in property <float> fade-to: 1;
-    property <float> motion-t: track-motion-on ? 1 : 0;
+    property <float> motion-t: track-motion-on && !(root.mix-anim && root.track-canvas) ? 1 : 0;
     animate motion-t { duration: 450ms; easing: ease-in-out; }
     property <float> wide-motion-t: wide-motion-on ? 1 : 0;
     animate wide-motion-t { duration: 450ms; easing: ease-in-out; }
+    // What the mix animation shows moving of the song coming in.
+    property <image> pair-motion: root.track-canvas ? root.wide-motion : root.track-motion;
+    property <float> pair-motion-t: root.track-canvas ? root.wide-motion-t : root.motion-t;
     in property <bool> playing;
     in property <bool> shuffle;
     // Shuffle that mixes in suggested songs. Only on with shuffle.
@@ -6464,13 +6473,20 @@ export component AppWindow inherits Window {
                         fade-motion-on: root.fade-motion-on;
                         track-art: root.track-art;
                         track-has-art: root.track-has-art;
-                        track-motion: root.track-motion;
-                        motion-t: root.motion-t;
+                        track-motion: root.pair-motion;
+                        motion-t: root.pair-motion-t;
                         oe: root.mix-out-e;
                         ol: root.mix-out-l;
                         ie: root.mix-in-e;
                         il: root.mix-in-l;
                         t: root.xfade-elapsed / 1s;
+                    }
+                    if root.mix-anim && root.fade-canvas-on && root.xfade-elapsed < 450ms: Image {
+                        width: 100%;
+                        height: 100%;
+                        source: root.fade-canvas;
+                        image-fit: cover;
+                        opacity: 1 - root.xfade-elapsed / 450ms;
                     }
                     // The song going out, fading off the new one's cover.
                     // Its Canvas keeps playing until it has gone.
@@ -9247,8 +9263,8 @@ export component AppWindow inherits Window {
                 fade-motion-on: root.fade-motion-on;
                 track-art: root.track-art;
                 track-has-art: root.track-has-art;
-                track-motion: root.track-motion;
-                motion-t: root.motion-t;
+                track-motion: root.pair-motion;
+                motion-t: root.pair-motion-t;
                 oe: root.mix-out-e;
                 ol: root.mix-out-l;
                 ie: root.mix-in-e;
@@ -12202,8 +12218,8 @@ export component AppWindow inherits Window {
             fade-motion-on: root.fade-motion-on;
             track-art: root.track-art;
             track-has-art: root.track-has-art;
-            track-motion: root.track-motion;
-            motion-t: root.motion-t;
+            track-motion: root.pair-motion;
+            motion-t: root.pair-motion-t;
             oe: root.mix-out-e;
             ol: root.mix-out-l;
             ie: root.mix-in-e;
