@@ -7320,26 +7320,25 @@ impl App {
         let swaps = pair && ui.get_track_canvas() && ui.get_track_motion_on();
         ui.set_fade_canvas(if swaps { ui.get_track_motion() } else { Image::default() });
         ui.set_fade_canvas_on(swaps);
-        // Fullscreen draws only the expanded view's picture.
-        ui.set_fade_motion(if swaps || ui.get_video_full() { ui.get_wide_motion() } else { ui.get_track_motion() });
-        let motion_on = if swaps { ui.get_wide_motion_on() } else { ui.get_track_motion_on() };
+        // Fullscreen draws only the expanded view's picture. Where that has a
+        // clip of its own, only that one may draw the cover going out.
+        let wide_shows = (swaps || ui.get_video_full()) && !self.canvas.borrow().as_ref().is_some_and(|m| m.wide);
+        ui.set_fade_motion(if wide_shows { ui.get_wide_motion() } else { ui.get_track_motion() });
+        let motion_on = if wide_shows { ui.get_wide_motion_on() } else { ui.get_track_motion_on() };
         let cover = self.cover.borrow_mut().take();
         let next = self.player.borrow().queue.items().iter().find(|i| i.video_id.as_deref() == Some(songs[1].as_str())).cloned();
         let [canvas_stays, wide_stays] = self.clips_kept(next.and_then(|next| self.clip_plan(&next)).as_ref());
-        let mut canvas = None;
+        let (mut panel, mut wide) = (None, None);
         if !canvas_stays {
-            canvas = self.canvas.borrow_mut().take();
+            panel = self.canvas.borrow_mut().take();
             ui.set_track_canvas(false);
         }
-        // The expanded view's own clip ends with its song, unless the next
-        // has it too, or the mix animation shows it.
         if !wide_stays {
-            let wide = self.wide.borrow_mut().take();
+            wide = self.wide.borrow_mut().take();
             ui.set_wide_motion_on(canvas_stays && ui.get_wide_motion_on());
-            if swaps {
-                canvas = wide;
-            }
         }
+        // The one not on show ends with its song.
+        let (canvas, shared) = if wide_shows { (wide, wide_stays) } else { (panel, canvas_stays) };
         if let Some(clip) = canvas.as_ref().filter(|_| swaps) {
             clip.clip.paused.store(false, Ordering::SeqCst);
         }
@@ -7359,7 +7358,7 @@ impl App {
         *self.outgoing.borrow_mut() = Some(Outgoing {
             cover,
             canvas,
-            shared: canvas_stays || wide_stays,
+            shared,
             video_id,
             started: Instant::now(),
             until: Instant::now() + Duration::from_secs_f32(seconds),
@@ -7613,6 +7612,7 @@ impl App {
                         let shared = app.outgoing.borrow().as_ref().is_some_and(|o| o.shared);
                         if shared && if app.ui.get_video_full() || app.ui.get_fade_canvas_on() { wide } else { panel } {
                             app.ui.set_fade_motion(image.clone());
+                            app.ui.set_fade_motion_on(true);
                         }
                         if panel {
                             app.ui.set_track_motion(image.clone());
@@ -8869,7 +8869,7 @@ impl App {
         let remote_plays = self.remote_time.lock().unwrap().is_some_and(|r| r.playing);
         let plays = state == audio::PLAYING || remote_plays;
         // The mix animation shows it in place of a Canvas.
-        let pair = self.outgoing.borrow().as_ref().is_some_and(|o| o.mix) && self.ui.get_track_canvas();
+        let pair = self.outgoing.borrow().as_ref().is_some_and(|o| o.mix) && (self.ui.get_track_canvas() || self.ui.get_fade_canvas_on());
         for slot in [&self.canvas, &self.wide] {
             if let Some(m) = slot.borrow().as_ref() {
                 let shown = cover_seen && ((m.panel && !expanded) || (m.wide && (expanded || pair)));
