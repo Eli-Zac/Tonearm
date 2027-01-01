@@ -121,6 +121,7 @@ use steps::Mover;
 use slint::{ComponentHandle, FilterModel, Image, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -612,12 +613,12 @@ struct PageState {
     /// Tracks numbered so far, so a playlist's next page counts on.
     numbered: usize,
     /// What the track list is sorted by, from its column titles or its sort
-    /// menu: 0 its own order, 1 title, 2 album, 5 length, 6 artist, 7 the
-    /// order that mixes best; and whether it runs backwards.
+    /// menu: 0 its own order, 1 title, 2 album, 5 length, 6 artist, or one of
+    /// `song_sort`'s own; and whether it runs backwards.
     sort: (i32, bool),
-    /// The songs' places in the order that mixes best, once worked out for
-    /// the songs the list has now (`song_sort::MIX`).
-    mix_places: Option<Vec<usize>>,
+    /// The songs' places in a sort that reads their analyses, and the sort,
+    /// once worked out for the songs the list has now (`song_sort::worked_out`).
+    mix_places: Option<((i32, bool), Vec<usize>)>,
     /// That order is being worked out, so it isn't asked for again.
     mix_busy: bool,
     /// Play was pressed before that order was ready: starts once it is.
@@ -808,16 +809,19 @@ fn same_item(a: &Item, b: &Item) -> bool {
 
 pub use session::Repeat;
 use tonearm_core::dj::live;
+use tonearm_core::karaoke::clean;
 use tonearm_core::queue::{Added, Part, Queue, Step};
 
 /// The row of "Next up" that stands for Tonearm DJ's picks.
 const DJ_ROW: i32 = -2;
 
-/// A row's or line's timed syllables for the view.
-fn syllable_data(syllables: &[lyrics::Syllable]) -> ModelRc<SyllableData> {
+/// A row's or line's timed syllables for the view. `clean` marks those that
+/// Clean takes out.
+fn syllable_data(syllables: &[lyrics::Syllable], clean: bool) -> ModelRc<SyllableData> {
     // No space after a row's last word, so it lines up with the rows' edge
     // as the rest do.
     let last = syllables.len().saturating_sub(1);
+    let cut = if clean { clean::cut(syllables) } else { Vec::new() };
     // A word starts after a space.
     let mut word_start = syllables.first().map_or(0, |s| s.start as i32);
     let data: Vec<SyllableData> = syllables
@@ -833,10 +837,26 @@ fn syllable_data(syllables: &[lyrics::Syllable]) -> ModelRc<SyllableData> {
                 end: s.end as i32,
                 space: s.text.ends_with(' ') && n < last,
                 word_start,
+                cut: cut.get(n).is_some_and(|&cut| cut),
             }
         })
         .collect();
     ModelRc::new(VecModel::from(data))
+}
+
+/// Where in `row`'s text the words Clean takes out are.
+fn cut_ranges(row: &LyricRow) -> Vec<Range<usize>> {
+    let mut from = 0;
+    let mut cuts = Vec::new();
+    for s in row.syllables.iter() {
+        let Some(at) = row.text[from..].find(s.text.as_str()) else { continue };
+        let start = from + at;
+        from = start + s.text.len();
+        if s.cut {
+            cuts.push(start..from);
+        }
+    }
+    cuts
 }
 
 #[derive(Default)]
@@ -1217,6 +1237,8 @@ struct App {
 /// The language lyrics are translated into: an index into
     /// `TRANSLATE_CHOICES`, zero for off.
     translate: Cell<usize>,
+    /// The lyrics show what Clean takes out of the song dimmed.
+    dims_cuts: Cell<bool>,
     /// The next song, being opened ahead for a crossfade.
     fade_next: RefCell<Option<FadeNext>>,
     /// The stretch of the song mixed into last that its mix takes (by its
@@ -4084,13 +4106,14 @@ impl App {
     /// list's own order. "#" just turns the list's own order around. In
     /// the List view the title goes on to the artist (6) before the list's
     /// own order, as Spotify's does; the Compact view has the artist's own
-    /// column.
+    /// column. Plays go the other way round, the most first.
     fn sort_by(self: &Rc<Self>, column: i32) {
         if self.sort_locked() {
             return;
         }
         let (current, descending) = self.page.borrow().sort;
         let title_pair = !self.ui.get_list_dense();
+        let first = tonearm_core::song_sort::falls_first(column);
         let next = match (column, current == column, descending) {
             (1, ..) if title_pair => match (current, descending) {
                 (1, false) => (1, true),
@@ -4100,9 +4123,10 @@ impl App {
                 _ => (1, false),
             },
             (0, true, false) => (0, true),
-            (0, ..) | (_, true, true) => (0, false),
-            (_, true, false) => (column, true),
-            (_, false, _) => (column, false),
+            (0, ..) => (0, false),
+            (_, false, _) => (column, first),
+            _ if descending == first => (column, !first),
+            _ => (0, false),
         };
         self.sort_picked(next);
     }
@@ -4141,18 +4165,18 @@ impl App {
         }
         // In the list's own order, which the shared sort counts from.
         list.sort_by_key(|(id, _)| *id);
-        let order = if column == tonearm_core::song_sort::MIX {
+        let order = if tonearm_core::song_sort::reads_analysis(column) {
             // Worked out on another thread once all the list is here; the
             // rows stay as they are until then.
-            match page.mix_places.clone().filter(|places| places.len() == list.len()) {
-                Some(places) => places,
+            match page.mix_places.clone().filter(|(sort, places)| *sort == page.sort && places.len() == list.len()) {
+                Some((_, places)) => places,
                 None => {
                     let songs: Vec<Item> = list.iter().map(|(id, _)| page.items[*id].clone()).collect();
                     let whole = page.continuation.is_none();
                     drop(page);
                     self.ui.set_sorting(true);
                     if whole {
-                        self.work_out_mix_order(songs);
+                        self.work_out_mix_order(songs, (column, descending));
                     }
                     return;
                 }
@@ -4162,6 +4186,9 @@ impl App {
                 .iter()
                 .map(|(id, data)| {
                     let item = &data.item;
+                    if column == tonearm_core::song_sort::PLAYS {
+                        return tonearm_core::song_sort::plays_key(&page.items[*id]);
+                    }
                     let adders = page.items[*id].adders();
                     tonearm_core::song_sort::key(column, &item.title, &item.subtitle, &item.album, &item.duration, adders)
                 })
@@ -4181,10 +4208,10 @@ impl App {
         self.queue_follows_sort();
     }
 
-    /// Works out the order that mixes best for `songs` (the track list in
-    /// its own order) on a worker, which reads each song's analysis, and
+    /// Works out the order of a `sort` that reads analyses for `songs` (the
+    /// track list in its own order) on a worker, which reads each song's analysis, and
     /// shows the list so when it is done.
-    fn work_out_mix_order(&self, songs: Vec<Item>) {
+    fn work_out_mix_order(&self, songs: Vec<Item>, sort: (i32, bool)) {
         let generation = {
             let mut page = self.page.borrow_mut();
             if page.mix_busy {
@@ -4194,12 +4221,12 @@ impl App {
             page.generation
         };
         self.disk.run(move || {
-            let places = tonearm_core::song_sort::mix_places(&songs);
-            on_ui(move |app| app.mix_order_ready(generation, places));
+            let places = tonearm_core::song_sort::worked_out(&songs, sort.0, sort.1);
+            on_ui(move |app| app.mix_order_ready(generation, sort, places));
         });
     }
 
-    fn mix_order_ready(self: &Rc<Self>, generation: u64, places: Vec<usize>) {
+    fn mix_order_ready(self: &Rc<Self>, generation: u64, sort: (i32, bool), places: Vec<usize>) {
         {
             let mut page = self.page.borrow_mut();
             // The page it was for is gone: the new one asks for its own.
@@ -4207,9 +4234,9 @@ impl App {
                 return;
             }
             page.mix_busy = false;
-            page.mix_places = Some(places);
+            page.mix_places = Some((sort, places));
         }
-        if self.page.borrow().sort.0 == tonearm_core::song_sort::MIX {
+        if tonearm_core::song_sort::reads_analysis(self.page.borrow().sort.0) {
             self.apply_sort();
         }
         // Unless something else was played since, or it took too long.
@@ -8509,6 +8536,7 @@ impl App {
     }
 
     fn put_lyrics(&self, generation: u64, found: Option<lyrics::Lyrics>) {
+        let clean = self.dims_cuts.get();
         let mut state = self.lyrics.borrow_mut();
         if state.generation != generation {
             return;
@@ -8575,6 +8603,7 @@ impl App {
                 }
             }
             let (start, end) = (line.start as i32, line.end as i32);
+            let cut = clean && found.synced && clean::cuts_line(line);
             for (row, (text, syllables)) in wrap(line, room / size).into_iter().enumerate() {
                 state.rows.push((start, end, y, number));
                 y += height;
@@ -8584,7 +8613,9 @@ impl App {
                     // short with "…", and right-aligned rows sit a space
                     // left of their blurred image, which doubles them.
                     text: text.trim_end().into(),
-                    syllables: syllable_data(&syllables),
+                    cut,
+                    cut_words: clean && clean::cut(&syllables).contains(&true),
+                    syllables: syllable_data(&syllables, clean),
                     start,
                     end,
                     kind: 0,
@@ -8605,7 +8636,7 @@ impl App {
                 for (text, syllables) in wrap(&backing, room / small) {
                     rows.push(LyricRow {
                         text: text.trim_end().into(),
-                        syllables: syllable_data(&syllables),
+                        syllables: syllable_data(&syllables, clean),
                         start,
                         end,
                         kind: 3,
@@ -8625,6 +8656,7 @@ impl App {
                     y += height * 0.6;
                     rows.push(LyricRow {
                         text: text.trim_end().into(),
+                        cut,
                         start,
                         end,
                         kind: 4,
@@ -8658,6 +8690,8 @@ impl App {
         if shown.row_count() != texts.len() || texts.iter().enumerate().any(|(i, t)| shown.row_data(i).as_ref() != Some(t)) {
             self.ui.set_lyrics_preview(ModelRc::new(VecModel::from(texts)));
         }
+        let cuts: Vec<bool> = found.lines.iter().map(|l| clean && found.synced && clean::cuts_line(l)).collect();
+        self.ui.set_lyrics_preview_cut(ModelRc::new(VecModel::from(cuts)));
         let scale = self.ui.window().scale_factor();
         let px = self.ui.get_lyrics_font() * scale;
         let resized = std::mem::replace(&mut state.px, px) != px;
@@ -8669,7 +8703,7 @@ impl App {
                 return;
             }
             let sung = found.lines.get(self.ui.get_lyrics_line() as usize);
-            self.ui.set_lyrics_sung(sung.map_or_else(ModelRc::default, |l| syllable_data(&l.syllables)));
+            self.ui.set_lyrics_sung(sung.map_or_else(ModelRc::default, |l| syllable_data(&l.syllables, self.dims_cuts.get())));
             shown
         } else {
             let rows = Rc::new(VecModel::from(rows));
@@ -8695,17 +8729,17 @@ impl App {
             return;
         }
         // The lines under lines (kind 4) blur too, at their smaller size.
-        let mut lines: Vec<(usize, String, f32)> = rows
+        let mut lines: Vec<(usize, String, Vec<Range<usize>>, f32)> = rows
             .iter()
             .enumerate()
             .filter(|(_, row)| (row.kind == 0 || row.kind == 4) && row.soft_height == 0.0)
-            .map(|(index, row)| (index, row.text.to_string(), if row.kind == 4 { px * 0.6 } else { px }))
+            .map(|(index, row)| (index, row.text.to_string(), cut_ranges(&row), if row.kind == 4 { px * 0.6 } else { px }))
             .collect();
         // The blurs, as standard deviations in pixels.
         let blurs = [0.9, 1.7, 3.2].map(|blur| blur * scale);
         let margin = (blurs[2] * 3.0).ceil() as u32 + 1;
-        let draw = move |text: &str, px: f32| {
-            let [soft, softer, softest] = blurs.map(|blur| blur::render(text, px, blur, margin));
+        let draw = move |text: &str, cut: &[Range<usize>], px: f32| {
+            let [soft, softer, softest] = blurs.map(|blur| blur::render(text, cut, px, blur, margin));
             Some([soft?, softer?, softest?])
         };
         let put = move |model: &VecModel<LyricRow>, index: usize, [soft, softer, softest]: [images::Pixels; 3]| {
@@ -8721,9 +8755,9 @@ impl App {
         // once, or each would flash sharp.
         if again && !resized {
             let sung = self.ui.get_lyrics_line();
-            lines.retain(|(index, text, px)| {
+            lines.retain(|(index, text, cut, px)| {
                 let near = rows.row_data(*index).is_some_and(|row| (sung - 6..=sung + 20).contains(&row.line));
-                if let Some(drawn) = near.then(|| draw(text, *px)).flatten() {
+                if let Some(drawn) = near.then(|| draw(text, cut, *px)).flatten() {
                     put(&rows, *index, drawn);
                     return false;
                 }
@@ -8734,7 +8768,7 @@ impl App {
             for chunk in lines.chunks(6) {
                 let drawn: Vec<_> = chunk
                     .iter()
-                    .filter_map(|(index, text, px)| Some((*index, draw(text, *px)?)))
+                    .filter_map(|(index, text, cut, px)| Some((*index, draw(text, cut, *px)?)))
                     .collect();
                 let keep_going = Arc::new(std::sync::atomic::AtomicBool::new(true));
                 let flag = keep_going.clone();
@@ -9113,7 +9147,7 @@ impl App {
             // gets the line's own, once as the line changes.
             if ui.get_lyrics_line() != *line {
                 let sung = lyrics.found.as_ref().and_then(|found| found.lines.get(*line as usize));
-                ui.set_lyrics_sung(sung.map_or_else(ModelRc::default, |l| syllable_data(&l.syllables)));
+                ui.set_lyrics_sung(sung.map_or_else(ModelRc::default, |l| syllable_data(&l.syllables, self.dims_cuts.get())));
             }
             ui.set_lyrics_line(*line);
         } else {
@@ -11744,6 +11778,7 @@ fn main() -> Result<(), slint::PlatformError> {
         playhead_song: RefCell::new((String::new(), Instant::now())),
         spinner_from: Cell::new(None),
 translate: Cell::new(load_translate()),
+        dims_cuts: Cell::new(false),
         fade_next: RefCell::new(None),
         mix_in: RefCell::new(None),
         fade_token: Cell::new(0),

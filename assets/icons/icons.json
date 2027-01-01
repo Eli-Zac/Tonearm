@@ -695,6 +695,22 @@
       "note": "a wave, so it isn't taken for the mix sliders"
     },
     {
+      "name": "metronome",
+      "code": "ec8e",
+      "weights": [
+        "regular"
+      ],
+      "note": "sorting by tempo"
+    },
+    {
+      "name": "piano-keys",
+      "code": "e9c8",
+      "weights": [
+        "regular"
+      ],
+      "note": "sorting by key"
+    },
+    {
       "name": "clock",
       "code": "e19a",
       "weights": [

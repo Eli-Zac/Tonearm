@@ -29,6 +29,12 @@ export global LyricFont {
     public pure function of(size: length, small: string) -> string { return size >= 20px ? "Figtree Lyrics" : small; }
 }
 
+// What Clean takes out of the song shows this much of its brightness. The
+// blurred pictures have it drawn in (`CUT` in src/blur.rs).
+export global Cut {
+    out property <float> dim: 0.35;
+}
+
 export component SyllableView inherits SyllableRoom {
     in property <int> time;
     in property <bool> active;
@@ -46,6 +52,7 @@ export component SyllableView inherits SyllableRoom {
         width: self.preferred-width;
         height: 100%;
         text: root.syllable.text;
+        opacity: root.syllable.cut ? Cut.dim : 1;
         color: !active || root.progress >= 1 ? #ffffff
             : root.progress <= 0 ? root.waiting
             : @linear-gradient(90deg, #ffffff clamp(root.reach - root.feather, 0, 1) * 100%, root.waiting clamp(root.reach, 0, 1) * 100%);
@@ -85,6 +92,8 @@ export component BlurText inherits Rectangle {
     // The clear room around the letters in each image, and its full height.
     in property <length> soft-pad;
     in property <length> soft-height;
+    // Off where the line's words are drawn sharp by themselves.
+    in property <bool> sharp: true;
     property <bool> drawn: root.soft.width > 0 && root.softer.width > 0 && root.softest.width > 0;
     // How much a step shows, `away` levels from its own.
     pure function shown(away: float) -> float { return clamp(1 - away * away, 0, 1); }
@@ -101,7 +110,7 @@ export component BlurText inherits Rectangle {
     property <length> text-width: min(measure.preferred-width, root.width);
     property <length> text-x: root.align == TextHorizontalAlignment.right ? root.width - root.text-width
         : root.align == TextHorizontalAlignment.center ? (root.width - root.text-width) / 2 : 0px;
-    if !root.drawn || root.level < 1: Text {
+    if root.sharp && (!root.drawn || root.level < 1): Text {
         width: 100%;
         height: 100%;
         text: root.text;

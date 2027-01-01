@@ -24,7 +24,8 @@ On Windows the card has presets under the slider (`karaoke/clean.rs`), for a son
 played here: Original, Clean, Instrumental and Vocals only. Clean takes the
 singing out only while a swear word is sung, by the time the lyrics give each
 word; lyrics timed by the line lose the whole line, and the card says so. A
-preset stays on for every song until Tonearm closes, as the level does.
+preset stays on for every song until Tonearm closes, as the level does. What
+Clean takes out shows dimmed in the lyrics, before, while and after it is sung.
 
 ## How
 

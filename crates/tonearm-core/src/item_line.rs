@@ -103,6 +103,18 @@ fn is_year(part: &str) -> bool {
     part.len() == 4 && part.bytes().all(|b| b.is_ascii_digit())
 }
 
+/// The number in "2.6B plays"; 0 when there is none.
+pub fn count(said: &str) -> f64 {
+    let number = said.split(' ').next().unwrap_or_default().replace(',', "");
+    let (digits, times) = match number.chars().last() {
+        Some('K') => (&number[..number.len() - 1], 1e3),
+        Some('M') => (&number[..number.len() - 1], 1e6),
+        Some('B') => (&number[..number.len() - 1], 1e9),
+        _ => (number.as_str(), 1.0),
+    };
+    digits.parse::<f64>().map_or(0.0, |n| n * times)
+}
+
 /// The pieces of an item's line, as they came.
 pub fn said(item: &Item) -> impl Iterator<Item = &str> {
     pieces(&item.subtitle)
@@ -186,14 +198,7 @@ impl Parts {
 
     /// How many times it was played or watched; 0 when the line doesn't say.
     pub fn played(&self) -> f64 {
-        let number = self.plays.split(' ').next().unwrap_or_default().replace(',', "");
-        let (digits, times) = match number.chars().last() {
-            Some('K') => (&number[..number.len() - 1], 1e3),
-            Some('M') => (&number[..number.len() - 1], 1e6),
-            Some('B') => (&number[..number.len() - 1], 1e9),
-            _ => (number.as_str(), 1.0),
-        };
-        digits.parse::<f64>().map_or(0.0, |n| n * times)
+        count(&self.plays)
     }
 
     /// The length its line gives, in seconds.

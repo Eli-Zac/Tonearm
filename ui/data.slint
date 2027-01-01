@@ -858,6 +858,8 @@ export struct SyllableData {
     space: bool,
     // When the word it is part of starts, which a click on it plays from.
     word-start: int,
+    // Clean takes it out of the song: it shows dimmed.
+    cut: bool,
 }
 
 export struct LyricRow {
@@ -881,6 +883,9 @@ export struct LyricRow {
     softest: image,
     soft-pad: length,
     soft-height: length,
+    // Clean takes out all of it, or some of its words.
+    cut: bool,
+    cut-words: bool,
 }
 
 // A place in Settings' list of what shows for the cover: 0 Spotify Canvas,

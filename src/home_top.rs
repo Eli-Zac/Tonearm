@@ -64,7 +64,7 @@ impl Words {
     fn draw(text: String, px: f32, scale: f32) -> Option<Words> {
         let blurs = hello::blurs(px);
         let margin = (blurs[hello::BLURS - 1] * 3.0).ceil() as u32 + 1;
-        let letters = blur::letters(&text, px, margin)?;
+        let letters = blur::letters(&text, &[], px, margin)?;
         let pictures = blurs.map(|blur| letters.blurred(blur));
         Some(Words { text, width: letters.width, height: letters.height, margin: margin as usize, scale, pictures })
     }

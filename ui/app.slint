@@ -48,7 +48,7 @@ import {
     DragLabel, DragList, DragNow, DragScroll, DragTouch, DropLine, Scroller, SongDrag, SongDrop,
     SongGap, SongSource,
 } from "dragging.slint";
-import { BlurText, SyllableHit, SyllableView, WaitDots } from "lyrics.slint";
+import { BlurText, Cut, SyllableHit, SyllableView, WaitDots } from "lyrics.slint";
 import { Choice, Dropdown, OpenMenu, RaisedCard } from "menus.slint";
 import {
     ArtRow, DjRow, KeyChip, MixCovers, MixPair, QueueRow, SectionLabel, SideHeading, SongRow,
@@ -1186,6 +1186,8 @@ export component AppWindow inherits Window {
     in property <float> lyrics-gap: -1;
     // Every lyric line whole, by line number, for the Now playing preview.
     in property <[string]> lyrics-preview;
+    // Which of them Clean takes out whole.
+    in property <[bool]> lyrics-preview-cut;
     // The sung line's timed syllables, for the fullscreen video's one line
     // to fill as they are sung. Empty when the line has no word timing.
     in property <[SyllableData]> lyrics-sung;
@@ -6706,7 +6708,8 @@ export component AppWindow inherits Window {
                                         animate color { duration: 300ms; }
                                         // Lines fade out as they reach the bottom.
                                         opacity: clamp(1 - (preview-line.bottom - (preview-window.height - 30px)) / 50px, 0.15, 1)
-                                            * (root.lyrics-in >= LyricsIn.whole ? 1 : LyricsIn.come(root.lyrics-in, preview-line.place));
+                                            * (root.lyrics-in >= LyricsIn.whole ? 1 : LyricsIn.come(root.lyrics-in, preview-line.place))
+                                            * (root.lyrics-preview-cut[i] ? Cut.dim : 1);
                                         font-size: 18px;
                                         font-weight: 700;
                                     }
@@ -9665,6 +9668,11 @@ export component AppWindow inherits Window {
                 // once its blur has eased away (words can't blur). The rest
                 // draw whole, so they can blur.
                 property <bool> words: row.syllables.length > 0 && (distance == 0 || (distance == 1 && self.level == 0));
+                // A line that has words dimmed draws them by themselves
+                // wherever the rest are whole and sharp, fading as
+                // BlurText's own do.
+                property <bool> undrawn: row.soft-height == 0;
+                property <bool> dimmed: !self.words && row.cut-words && (self.undrawn || self.level < 1);
                 // The sung line grows. Scaled as it is drawn: a font size or
                 // a height changing each frame laid every line out again.
                 property <float> grow: active && row.kind == 0 ? root.lyrics-grow : 1;
@@ -9768,7 +9776,7 @@ export component AppWindow inherits Window {
                 }
                 if lyric-row.near && row.kind == 0: Rectangle {
                     y: lyric-row.slip;
-                    opacity: lyric-row.fade * lyric-row.edge;
+                    opacity: lyric-row.fade * lyric-row.edge * (row.cut ? Cut.dim : 1);
                     transform-scale: lyric-row.grow;
                     transform-origin: {
                         x: row.align == 1 ? self.width - 20px : row.align == 2 ? self.width / 2 : 20px,
@@ -9776,7 +9784,8 @@ export component AppWindow inherits Window {
                     };
                     // Drawn between pixels as it slides.
                     transform-rotation: Glide.turn;
-                    if lyric-row.words: HorizontalLayout {
+                    if lyric-row.words || lyric-row.dimmed: HorizontalLayout {
+                        opacity: lyric-row.words || lyric-row.undrawn ? 1 : clamp(1 - lyric-row.level * lyric-row.level, 0, 1);
                         alignment: lyric-row.lay;
                         padding-left: 20px;
                         padding-right: 20px;
@@ -9793,6 +9802,7 @@ export component AppWindow inherits Window {
                         }
                     }
                     if !lyric-row.words: BlurText {
+                        sharp: !row.cut-words;
                         x: 20px;
                         width: parent.width - 40px;
                         height: 100%;
@@ -9819,7 +9829,7 @@ export component AppWindow inherits Window {
                     height: parent.height;
                     text: row.text;
                     text-color: Theme.text;
-                    opacity: lyric-row.fade * lyric-row.edge * 0.7;
+                    opacity: lyric-row.fade * lyric-row.edge * 0.7 * (row.cut ? Cut.dim : 1);
                     transform-rotation: Glide.turn;
                     font-size: root.lyrics-synced ? lyric-row.backing-font : 14px;
                     font-weight: 700;
@@ -9949,7 +9959,7 @@ export component AppWindow inherits Window {
                     height: 100%;
                     text: row.text;
                     text-color: Theme.text;
-                    opacity: parent.active ? 1 : 0.6;
+                    opacity: (parent.active ? 1 : 0.6) * (row.cut ? Cut.dim : 1);
                     font-size: root.lyrics-font * parent.grow;
                     font-weight: 700;
                     font-family: "Figtree";
@@ -12283,7 +12293,8 @@ export component AppWindow inherits Window {
                 // Gone by two thirds of a line away, so a line fades as it
                 // scrolls off instead of being cut along an edge.
                 opacity: max(0, 1 - abs(self.y / caption.line-height) * 1.5) * (1 - caption.gap-shown)
-                    * (i == root.lyrics-line && caption.timed ? 0 : 1) * caption.lines-on;
+                    * (i == root.lyrics-line && caption.timed ? 0 : 1) * caption.lines-on
+                    * (root.lyrics-preview-cut[i] ? Cut.dim : 1);
                 visible: self.opacity > 0;
                 text: line;
                 color: i == root.lyrics-line ? #ffffff : #ffffff80;
@@ -12765,6 +12776,7 @@ export component MiniWindow inherits Window {
                         width: lines.width;
                         text: row.text;
                         color: #ffffff;
+                        opacity: row.cut ? Cut.dim : 1;
                         font-size: root.lyrics-font;
                         font-weight: 700;
                         vertical-alignment: center;

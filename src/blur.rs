@@ -4,6 +4,7 @@
 
 use slint::{Rgba8Pixel, SharedPixelBuffer};
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::sync::{Mutex, OnceLock};
 use swash::scale::{Render, ScaleContext, Source};
 use swash::shape::ShapeContext;
@@ -81,10 +82,14 @@ fn letter_width(c: char) -> f32 {
     found.unwrap_or(1.0)
 }
 
+/// How bright words Clean takes out are, as `Cut.dim` in ui/lyrics.slint.
+const CUT: f32 = 0.35;
+
 /// Draws `text` white on clear at `px` physical pixels in bold, blurred by
-/// about `radius` pixels, with the room `Letters` leaves around it.
-pub fn render(text: &str, px: f32, radius: f32, margin: u32) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
-    let letters = letters(text, px, margin)?;
+/// about `radius` pixels, with the room `Letters` leaves around it. The
+/// stretches of it in `cut` are dimmed.
+pub fn render(text: &str, cut: &[Range<usize>], px: f32, radius: f32, margin: u32) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
+    let letters = letters(text, cut, px, margin)?;
     let mut pixels = SharedPixelBuffer::<Rgba8Pixel>::new(letters.width as u32, letters.height as u32);
     for (out, a) in pixels.make_mut_slice().iter_mut().zip(letters.blurred(radius)) {
         // Premultiplied is not asked for: Slint takes plain RGBA here.
@@ -111,8 +116,11 @@ impl Letters {
     }
 }
 
-/// Draws `text` at `px` physical pixels.
-pub fn letters(text: &str, px: f32, margin: u32) -> Option<Letters> {
+/// The screen's gamma, as Windows draws light text by.
+const GAMMA: f32 = 2.2;
+
+/// Draws `text` at `px` physical pixels, dimmed in `cut`.
+pub fn letters(text: &str, cut: &[Range<usize>], px: f32, margin: u32) -> Option<Letters> {
     let fonts: Vec<FontRef> = fonts()
         .iter()
         .filter_map(|data| FontRef::from_index(data, 0))
@@ -133,9 +141,12 @@ pub fn letters(text: &str, px: f32, margin: u32) -> Option<Letters> {
         ascent = ascent.max(metrics.ascent);
         descent = descent.max(metrics.descent);
         shaper.add_str(run);
+        let run_at = run.as_ptr() as usize - text.as_ptr() as usize;
         shaper.shape_with(|cluster| {
+            let at = run_at + cluster.source.start as usize;
+            let light = if cut.iter().any(|c| c.contains(&at)) { CUT.powf(GAMMA) } else { 1.0 };
             for glyph in cluster.glyphs {
-                glyphs.push((index, glyph.id, pen + glyph.x, glyph.y));
+                glyphs.push((index, glyph.id, pen + glyph.x, glyph.y, light));
                 pen += glyph.advance;
             }
         });
@@ -154,7 +165,7 @@ pub fn letters(text: &str, px: f32, margin: u32) -> Option<Letters> {
         .map(|(context, font)| context.builder(*font).size(px).variations(weight).hint(false).build())
         .collect();
     let sources = [Source::Outline];
-    for (index, id, x, y) in glyphs {
+    for (index, id, x, y, light) in glyphs {
         let scaler = &mut scalers[index];
         let origin_x = margin as f32 + x;
         let origin_y = baseline - y;
@@ -172,7 +183,7 @@ pub fn letters(text: &str, px: f32, margin: u32) -> Option<Letters> {
                 if tx < 0 || ty < 0 || tx >= width as i32 || ty >= height as i32 {
                     continue;
                 }
-                let a = image.data[(row * p.width as i32 + col) as usize] as f32 / 255.0;
+                let a = image.data[(row * p.width as i32 + col) as usize] as f32 / 255.0 * light;
                 let cell = &mut alpha[(ty as u32 * width + tx as u32) as usize];
                 *cell = (*cell + a).min(1.0);
             }
@@ -182,7 +193,7 @@ pub fn letters(text: &str, px: f32, margin: u32) -> Option<Letters> {
     // Windows draws light text with its edges raised by the screen's gamma.
     // Left out here, a line would thin as it goes out of focus.
     for a in &mut alpha {
-        *a = a.powf(1.0 / 2.2);
+        *a = a.powf(1.0 / GAMMA);
     }
     Some(Letters { width: width as usize, height: height as usize, alpha })
 }
@@ -246,7 +257,7 @@ mod tests {
     #[test]
     fn draws_words_without_gaps() {
         for text in ["harder", "really", "wrong"] {
-            let img = super::render(text, 24.0, 0.0, 2).expect("Segoe UI is installed");
+            let img = super::render(text, &[], 24.0, 0.0, 2).expect("Segoe UI is installed");
             let (w, h) = (img.width() as usize, img.height() as usize);
             let px = img.as_slice();
             let inked: Vec<bool> = (0..w).map(|x| (0..h).any(|y| px[y * w + x].a > 60)).collect();
@@ -263,12 +274,26 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_cut_word_is_dimmed_and_the_rest_is_not() {
+        let text = "one two one";
+        let plain = super::render(text, &[], 24.0, 0.0, 2).unwrap();
+        let cut = super::render(text, &[4..7], 24.0, 0.0, 2).unwrap();
+        let most = |img: &slint::SharedPixelBuffer<slint::Rgba8Pixel>, part: std::ops::Range<u32>| {
+            let w = img.width();
+            let third = part.start * w / 11..part.end * w / 11;
+            img.as_slice().iter().enumerate().filter(|(i, _)| third.contains(&(*i as u32 % w))).map(|(_, p)| p.a).max().unwrap()
+        };
+        assert_eq!((most(&plain, 0..3), most(&cut, 0..3)), (255, 255));
+        assert_eq!((most(&plain, 5..6), most(&cut, 5..6)), (255, (255.0 * super::CUT).round() as u8));
+    }
+
     /// Korean, Japanese and Chinese come from fallback fonts rather than
     /// Segoe UI's empty box, which would draw every letter the same.
     #[test]
     fn draws_korean_japanese_and_chinese() {
         let inked = |text: &str| {
-            let img = super::render(text, 24.0, 0.0, 2).expect("fonts are installed");
+            let img = super::render(text, &[], 24.0, 0.0, 2).expect("fonts are installed");
             img.as_slice().iter().filter(|p| p.a > 60).count()
         };
         // Two different letters ink differently; two empty boxes do not.

@@ -27,7 +27,7 @@ fn places(rows: impl Iterator<Item = LyricRow>) -> Vec<Place> {
 /// The same but for its blurred pictures.
 fn same(a: &LyricRow, b: &LyricRow) -> bool {
     a.text == b.text
-        && (a.start, a.end, a.align, a.first) == (b.start, b.end, b.align, b.first)
+        && (a.start, a.end, a.align, a.first, a.cut) == (b.start, b.end, b.align, b.first, b.cut)
         && a.syllables.row_count() == b.syllables.row_count()
         && a.syllables.iter().zip(b.syllables.iter()).all(|(a, b)| a == b)
 }

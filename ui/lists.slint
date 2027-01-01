@@ -105,7 +105,7 @@ export component TrackColumns inherits Rectangle {
     property <length> artist-end: root.key-x + ListColumns.key - ListColumns.tempo-room(root.columns.tempo);
     // The column the list is sorted by: 0 #, 1 title, 2 album, 5 length,
     // 6 artist (the title column's second click pair, or its own column),
-    // 8 who added it.
+    // 8 who added it, 9 plays, 10 BPM, 11 key.
     in property <int> sort-column;
     in property <bool> sort-descending;
     callback sort(int);
@@ -170,7 +170,9 @@ export component TrackColumns inherits Rectangle {
             width: ListColumns.tempo;
             height: parent.height;
             text: "BPM";
-            sorts: false;
+            sorts: !root.editing;
+            order: root.order(10);
+            clicked => { root.sort(10); }
         }
         if root.columns.tempo > 0: ColumnTitle {
             opacity: root.columns.tempo * root.columns.tempo;
@@ -178,7 +180,9 @@ export component TrackColumns inherits Rectangle {
             width: ListColumns.key;
             height: parent.height;
             text: "Key";
-            sorts: false;
+            sorts: !root.editing;
+            order: root.order(11);
+            clicked => { root.sort(11); }
         }
         if root.columns.votes: ColumnTitle {
             x: root.votes-x;
@@ -193,7 +197,9 @@ export component TrackColumns inherits Rectangle {
             width: ListColumns.plays;
             height: parent.height;
             text: "Plays";
-            sorts: false;
+            sorts: !root.editing;
+            order: root.order(9);
+            clicked => { root.sort(9); }
         }
         if root.columns.album: ColumnTitle {
             x: root.album-x;

@@ -756,18 +756,21 @@ impl App {
         let locked = self.sort_locked();
         let album = self.on_album();
         lines.heading("Sort by");
-        for (sort, _) in tonearm_core::song_sort::sorts(self.ui.get_header().people) {
-            let name = tonearm_core::song_sort::name(*sort, album);
-            let icon = match *sort {
+        for (sort, _) in tonearm_core::song_sort::sorts(self.ui.get_header().people, self.ui.get_list_plays(), true) {
+            let name = tonearm_core::song_sort::name(sort, album);
+            let icon = match sort {
                 tonearm_core::song_sort::MIX => lines.icons.get_mix(),
                 1 => lines.icons.get_text(),
                 6 => lines.icons.get_artist(),
                 2 => lines.icons.get_album(),
                 5 => lines.icons.get_clock(),
+                tonearm_core::song_sort::PLAYS => lines.icons.get_chart(),
+                tonearm_core::song_sort::BPM => lines.icons.get_metronome(),
+                tonearm_core::song_sort::KEY => lines.icons.get_piano_keys(),
                 tonearm_core::song_sort::ADDED_BY => lines.icons.get_users(),
                 _ => lines.icons.get_list_numbers(),
             };
-            lines.choice(name, icon, *sort == column, locked && *sort != column, Action::Sort(*sort));
+            lines.choice(name, icon, sort == column, locked && sort != column, Action::Sort(sort));
         }
         lines.heading("View as");
         let compact = tonearm_core::settings::list_compact();

@@ -10,16 +10,83 @@ pub const MIX: i32 = 7;
 /// By who added each song, only offered where they are shown.
 pub const ADDED_BY: i32 = 8;
 
+/// By how often YouTube Music says each song was played, only offered where
+/// that is shown.
+pub const PLAYS: i32 = 9;
+
+/// By tempo, and by key in the order of the Camelot wheel. Like `MIX` they
+/// read each song's analysis (`worked_out`).
+pub const BPM: i32 = 10;
+pub const KEY: i32 = 11;
+
 /// The sorts, in their menu's order: the column number both apps keep and
 /// its name. 0 is the list's own order, named by `own_order_name`; the order
 /// that mixes best comes right after it.
-const SORTS: [(i32, &str); 7] =
-    [(0, ""), (MIX, "DJ order"), (1, "Title"), (6, "Artist"), (2, "Album"), (5, "Duration"), (ADDED_BY, "Added by")];
+const SORTS: [(i32, &str); 10] = [
+    (0, ""),
+    (MIX, "DJ order"),
+    (1, "Title"),
+    (6, "Artist"),
+    (2, "Album"),
+    (5, "Duration"),
+    (PLAYS, "Plays"),
+    (BPM, "BPM"),
+    (KEY, "Key"),
+    (ADDED_BY, "Added by"),
+];
 
-/// The sorts a list offers. `adders`: it shows who added each song.
-pub fn sorts(adders: bool) -> &'static [(i32, &'static str)] {
-    // The one by who added them is last, so the rest keep their places.
-    &SORTS[..SORTS.len() - usize::from(!adders)]
+/// The sorts a list offers. `adders`: it shows who added each song. The one
+/// by who added them is last, so the rest keep their places. `plays`: it shows
+/// each song's plays. `tempo`: the app can sort by tempo and key, which the
+/// Android build can't yet.
+pub fn sorts(adders: bool, plays: bool, tempo: bool) -> Vec<(i32, &'static str)> {
+    let offered = |column| match column {
+        ADDED_BY => adders,
+        PLAYS => plays,
+        BPM | KEY => tempo,
+        _ => true,
+    };
+    SORTS.into_iter().filter(|(column, _)| offered(*column)).collect()
+}
+
+/// Whether a sort starts with the highest: the most played come first.
+pub fn falls_first(column: i32) -> bool {
+    column == PLAYS
+}
+
+/// Whether a sort reads the songs' analyses, so is for `worked_out`.
+pub fn reads_analysis(column: i32) -> bool {
+    matches!(column, MIX | BPM | KEY)
+}
+
+/// `order` for the sorts that read each song's analysis, so not for the
+/// thread that draws. Songs not analysed go last.
+pub fn worked_out(songs: &[Item], column: i32, descending: bool) -> Vec<usize> {
+    if column == MIX {
+        return mix_places(songs);
+    }
+    let ids: Vec<String> = songs.iter().filter_map(|song| song.video_id.clone()).collect();
+    let known = crate::library::summaries(&ids);
+    let keys: Vec<String> = songs
+        .iter()
+        .map(|song| song.video_id.as_ref().and_then(|id| known.get(id)).map(|summary| analysis_key(column, summary)).unwrap_or_default())
+        .collect();
+    order(&keys, column, descending)
+}
+
+/// What a song sorts by in `BPM` or `KEY`, as its row shows them.
+fn analysis_key(column: i32, summary: &crate::library::Summary) -> String {
+    let (bpm, camelot) = summary.shown();
+    match column {
+        BPM if !bpm.is_empty() => format!("{:0>4}", bpm.trim_start_matches('~')),
+        KEY if !camelot.is_empty() => format!("{camelot:0>3}"),
+        _ => String::new(),
+    }
+}
+
+/// What a song sorts by in `PLAYS`.
+pub fn plays_key(song: &Item) -> String {
+    song.plays().map(|plays| format!("{:020.0}", crate::item_line::count(plays))).unwrap_or_default()
 }
 
 /// The places of a list's `songs` in the order that mixes best: each song
@@ -111,8 +178,9 @@ mod tests {
         let keys = [by(&["Sam"]), by(&[]), by(&["alex"]), by(&["Sam"]), by(&["Alex", "Sam"])];
         assert_eq!(order(&keys, ADDED_BY, false), vec![2, 4, 0, 3, 1]);
         assert_eq!(order(&keys, ADDED_BY, true), vec![0, 3, 4, 2, 1]);
-        assert!(sorts(true).iter().any(|(column, _)| *column == ADDED_BY));
-        assert_eq!(sorts(false), &sorts(true)[..6]);
+        assert!(sorts(true, false, false).iter().any(|(column, _)| *column == ADDED_BY));
+        assert_eq!(sorts(false, false, false), &sorts(true, false, false)[..6]);
+        assert_eq!(sorts(true, true, true), SORTS);
     }
 
     #[test]
@@ -129,6 +197,25 @@ mod tests {
         assert!(mix_places(&[]).is_empty());
         // Sorted by its key like any other column it leaves the order alone.
         assert_eq!(order(&[String::new(), String::new()], MIX, false), vec![0, 1]);
+    }
+
+    #[test]
+    fn plays_sort_as_numbers() {
+        let played = |line: &str| plays_key(&Item { subtitle: line.into(), ..Item::default() });
+        let keys = [played("Eminem • 950M plays"), played("Eminem"), played("Eminem • 2.6B plays"), played("Eminem • 12K plays")];
+        assert_eq!(order(&keys, PLAYS, true), vec![2, 0, 3, 1]);
+        assert_eq!(order(&keys, PLAYS, false), vec![3, 0, 2, 1]);
+    }
+
+    #[test]
+    fn tempos_and_keys_sort_as_shown() {
+        let of = |bpm, steady, key| crate::library::Summary { bpm, steady, key, key_confidence: 0.9 };
+        // 8B, 8A and 3B.
+        let songs = [of(128.2, true, Some(0)), of(98.0, false, Some(21)), of(0.0, true, None), of(174.0, true, Some(1))];
+        let sorted = |column, falling| order(&songs.iter().map(|s| analysis_key(column, s)).collect::<Vec<_>>(), column, falling);
+        assert_eq!(sorted(BPM, false), vec![1, 0, 3, 2]);
+        assert_eq!(sorted(BPM, true), vec![3, 0, 1, 2]);
+        assert_eq!(sorted(KEY, false), vec![3, 1, 0, 2]);
     }
 
     #[test]

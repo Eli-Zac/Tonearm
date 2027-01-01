@@ -47,10 +47,10 @@ impl App {
         self.ui.set_sort_name(name.into());
     }
 
-    /// A sort picked from the sort menu, rising.
+    /// A sort picked from the sort menu, the way it starts.
     pub(crate) fn pick_sort(self: &Rc<Self>, column: i32) {
         if !self.sort_locked() {
-            self.sort_picked((column, false));
+            self.sort_picked((column, tonearm_core::song_sort::falls_first(column)));
         }
     }
 

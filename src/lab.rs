@@ -330,8 +330,12 @@ impl App {
         };
         let ui = &self.ui;
         ui.set_singing_available(vocals.is_some());
-        let Some(vocals) = vocals else { return };
         let here = self.connect_remote_vocals().is_none();
+        let cuts = here && karaoke::clean::on() && vocals.as_ref().is_some_and(|v| v.trouble.is_empty());
+        if self.dims_cuts.replace(cuts) != cuts {
+            self.rewrap_lyrics();
+        }
+        let Some(vocals) = vocals else { return };
         let presets: &[&str] = if here { &karaoke::clean::PRESETS } else { &[] };
         if ui.get_singing_presets().row_count() != presets.len() {
             ui.set_singing_presets(ModelRc::new(VecModel::from_iter(presets.iter().map(|&name| name.into()))));

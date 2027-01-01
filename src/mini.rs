@@ -3,6 +3,7 @@
 //! copied across on each tick, and its buttons press the main window's.
 
 use super::*;
+use tonearm_core::karaoke::clean;
 use slint::winit_030::{winit, WinitWindowAccessor};
 use slint::PhysicalPosition;
 
@@ -31,24 +32,27 @@ pub struct Mini {
 
 #[derive(Default)]
 struct Pieces {
-    /// The lyrics' generation and layout they were made from.
-    of: (u64, u64),
+    /// The lyrics' generation and layout they were made from, and whether
+    /// Clean's words are dimmed in them.
+    of: (u64, u64, bool),
     /// When each starts to be sung.
     starts: Vec<i32>,
 }
 
 /// `lines` in pieces of up to `LYRIC_ROWS` rows, each with its start. A
 /// line too long for one goes on in the next as its words get there; one
-/// without timed words is cut short.
-fn pieces(lines: &[lyrics::Line], room: f32) -> Vec<(i32, MiniLyric)> {
-    let row = |(text, syllables): &(String, Vec<lyrics::Syllable>)| LyricRow {
+/// without timed words is cut short. `clean` dims what Clean takes out.
+fn pieces(lines: &[lyrics::Line], room: f32, clean: bool) -> Vec<(i32, MiniLyric)> {
+    let row = |(text, syllables): &(String, Vec<lyrics::Syllable>), cut: bool| LyricRow {
+        cut,
         text: text.trim_end().into(),
-        syllables: syllable_data(syllables),
+        syllables: syllable_data(syllables, clean),
         ..LyricRow::default()
     };
     let piece = |start: u32, rows: Vec<LyricRow>| (start as i32, MiniLyric { rows: ModelRc::new(VecModel::from(rows)) });
     let mut all = Vec::new();
     for line in lines {
+        let cut = clean && clean::cuts_line(line);
         let mut rows = wrap(line, room);
         if line.syllables.is_empty() && rows.len() > LYRIC_ROWS {
             let rest: Vec<String> = rows.drain(LYRIC_ROWS - 1..).map(|(text, _)| text).collect();
@@ -56,7 +60,7 @@ fn pieces(lines: &[lyrics::Line], room: f32) -> Vec<(i32, MiniLyric)> {
         }
         for (n, rows) in rows.chunks(LYRIC_ROWS).enumerate() {
             let sung = rows[0].1.first().filter(|_| n > 0);
-            all.push(piece(sung.map_or(line.start, |s| s.start), rows.iter().map(row).collect()));
+            all.push(piece(sung.map_or(line.start, |s| s.start), rows.iter().map(|r| row(r, cut)).collect()));
         }
     }
     all
@@ -208,9 +212,9 @@ impl App {
         let mini = self.mini.borrow();
         let (Some(mini), Some(found)) = (mini.as_ref(), lyrics.found.as_ref()) else { return false };
         let to = &mini.window;
-        let of = (lyrics.generation, lyrics.layout);
+        let of = (lyrics.generation, lyrics.layout, self.dims_cuts.get());
         if mini.pieces.borrow().of != of {
-            let (starts, shown): (Vec<i32>, Vec<MiniLyric>) = pieces(&found.lines, to.get_lyrics_room()).into_iter().unzip();
+            let (starts, shown): (Vec<i32>, Vec<MiniLyric>) = pieces(&found.lines, to.get_lyrics_room(), of.2).into_iter().unzip();
             *mini.pieces.borrow_mut() = Pieces { of, starts };
             to.set_lyrics(ModelRc::new(VecModel::from(shown)));
             to.set_lyrics_space(self.ui.get_lyrics_space());
@@ -275,7 +279,7 @@ mod tests {
         let word = |n: u32| lyrics::Syllable { start: n * 100, end: n * 100 + 90, text: "word ".into() };
         let timed = lyrics::Line { start: 0, end: 1000, syllables: (0..10).map(word).collect(), ..Default::default() };
         let whole = lyrics::Line { start: 2000, end: 3000, text: "word ".repeat(10), ..Default::default() };
-        let made = pieces(&[timed, whole], 5.6);
+        let made = pieces(&[timed, whole], 5.6, false);
         let starts: Vec<i32> = made.iter().map(|(start, _)| *start).collect();
         assert_eq!(starts, [0, 400, 800, 2000]);
         assert!(made.iter().all(|(_, piece)| piece.rows.row_count() <= LYRIC_ROWS));

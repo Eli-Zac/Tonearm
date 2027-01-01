@@ -3,7 +3,7 @@
 //! the music. Lyrics timed by the line alone lose the whole line.
 
 use crate::explicit::swears;
-use crate::lyrics::{self, Lyrics, Syllable};
+use crate::lyrics::{self, Line, Lyrics, Syllable};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -94,11 +94,9 @@ fn find(lyrics: &Lyrics) -> Found {
     }
     let mut take = |from: u32, to: u32| found.spans.push((from as f64 / 1000.0 - BEFORE, to as f64 / 1000.0 + AFTER));
     for line in &lyrics.lines {
-        if line.syllables.is_empty() {
-            if line.text.split_whitespace().any(foul) {
-                take(line.start, line.end);
-                found.lines += 1;
-            }
+        if cuts_line(line) {
+            take(line.start, line.end);
+            found.lines += 1;
         }
         for (from, to) in foul_words(&line.syllables).chain(foul_words(&line.background)) {
             take(from, to);
@@ -116,13 +114,28 @@ fn find(lyrics: &Lyrics) -> Found {
     found
 }
 
-/// When each foul word of a line starts and ends. A word is every syllable up
-/// to one that ends with a space.
-fn foul_words(syllables: &[Syllable]) -> impl Iterator<Item = (u32, u32)> + '_ {
-    syllables.split_inclusive(|s| s.text.ends_with(char::is_whitespace)).filter_map(|word| {
+/// Whether all of `line` is taken out, as its words have no times.
+pub fn cuts_line(line: &Line) -> bool {
+    line.syllables.is_empty() && line.text.split_whitespace().any(foul)
+}
+
+/// Which of `syllables` are taken out, for the lyrics to show dimmed.
+pub fn cut(syllables: &[Syllable]) -> Vec<bool> {
+    words(syllables).flat_map(|(word, foul)| std::iter::repeat_n(foul, word.len())).collect()
+}
+
+/// Each word and whether it is foul. A word is every syllable up to one that
+/// ends with a space.
+fn words(syllables: &[Syllable]) -> impl Iterator<Item = (&[Syllable], bool)> {
+    syllables.split_inclusive(|s| s.text.ends_with(char::is_whitespace)).map(|word| {
         let text: String = word.iter().map(|s| s.text.as_str()).collect();
-        foul(&text).then(|| (word[0].start, word[word.len() - 1].end))
+        (word, foul(&text))
     })
+}
+
+/// When each foul word of a line starts and ends.
+fn foul_words(syllables: &[Syllable]) -> impl Iterator<Item = (u32, u32)> + '_ {
+    words(syllables).filter(|(_, foul)| *foul).map(|(word, _)| (word[0].start, word[word.len() - 1].end))
 }
 
 /// What was last worked out for a few songs, and when. Two play in a mix.
@@ -163,7 +176,6 @@ pub fn says(song: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lyrics::Line;
 
     fn syllables(parts: &[(&str, u32, u32)]) -> Vec<Syllable> {
         parts.iter().map(|&(text, start, end)| Syllable { start, end, text: text.into() }).collect()
@@ -179,6 +191,7 @@ mod tests {
             background: syllables(&[("(shit)", 6000, 6500)]),
             ..Line::default()
         };
+        assert_eq!(cut(&line.syllables), [false, false, true, true, false, false, false]);
         let found = find(&Lyrics { lines: vec![line], synced: true, source: "" });
         assert_eq!((found.words, found.lines), (2, 0));
         assert_eq!(found.spans, [(1.5 - BEFORE, 2.0 + AFTER), (6.0 - BEFORE, 6.5 + AFTER)]);

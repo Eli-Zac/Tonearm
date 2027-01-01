@@ -11,7 +11,7 @@ export enum IconRole {
     secondary,
     // buttons: the player's, a row's, a sheet's or dialog's, play in a disc; ink 16 on Windows, 21 on Android
     control,
-    // navigation: the phone's tab bar and a page's actions there, the top bar's and the side menu on Windows, search, like beside Now playing's title on Windows; ink 21
+    // navigation: the phone's tab bar and a page's actions there, the top bar's and the side menu on Windows, search, like beside Now playing's title and an artist's links on Windows; ink 21
     nav,
     // a page's own actions, the row beside its play disc: shuffle, Mix, save, download, more; ink 28 on Windows as Spotify's desktop app, the phone's as nav
     page,
@@ -221,6 +221,10 @@ export global Icons {
     out property <string> chart: "\u{e150}";
     // a wave, so it isn't taken for the mix sliders
     out property <string> equaliser: "\u{ea9a}";
+    // sorting by tempo
+    out property <string> metronome: "\u{ec8e}";
+    // sorting by key
+    out property <string> piano-keys: "\u{e9c8}";
     // sorting by duration
     out property <string> clock: "\u{e19a}";
     // three solid dots: more
@@ -238,6 +242,14 @@ export global Icons {
     out property <string> sort: "\u{e098}";
     out property <string> globe: "\u{e288}";
     out property <string> lock: "\u{e2fa}";
+    out property <string> instagram: "\u{f110}";
+    out property <string> tiktok: "\u{f111}";
+    out property <string> x-logo: "\u{f112}";
+    out property <string> facebook: "\u{f113}";
+    out property <string> youtube: "\u{f114}";
+    out property <string> soundcloud: "\u{f115}";
+    out property <string> spotify: "\u{f116}";
+    out property <string> apple-music: "\u{f117}";
 }
 
 // Marks the icon font has none of: SVG paths, filled even-odd.
